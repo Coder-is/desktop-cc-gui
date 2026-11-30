@@ -788,6 +788,11 @@ export const en: Messages = {
     chatWideLayout: "Wide canvas",
     chatWideLayoutDesc:
       "Let chat content fill the window width instead of the centered column; off keeps the current default width",
+    appendSystemPrompt: "System prompt injection (append)",
+    appendSystemPromptDesc:
+      "Appended after Claude Code's own system prompt, never replacing it; applies to Claude chat only. Leave empty to keep the default behaviour.",
+    appendSystemPromptPlaceholder:
+      "e.g. Always answer concisely and end with a short summary.",
     chatColumnWidth: "Chat column width",
     chatColumnWidthDesc:
       "Width of the centered track shared by the timeline, composer, status bar and docks; ignored while Wide canvas is on",
@@ -2608,27 +2613,6 @@ export const en: Messages = {
       toolListTruncated: "Tools ({{count}} of {{total}} shown): {{tools}}",
       checkedAt: "Checked at {{time}} · {{ms}} ms",
     },
-  },
-  ccplRanking: {
-    title: "Leaderboard",
-    desc: "Usage ranking of everyone on the signed-in ccpl server, with the same numbers and order as the admin console's usage ranking. Only token remarks and usage are shown.",
-    signedOut: "Sign in to a ccpl account on the Account page first.",
-    notSupported: "This server has no leaderboard API yet; ccpl needs an upgrade.",
-    loading: "Loading…",
-    empty: "Nobody has used it in this period.",
-    range_today: "Today",
-    range_7d: "7 days",
-    range_30d: "30 days",
-    summary: "You are #{{rank}} of {{people}}",
-    summaryAbsent: "You have no requests in this period ({{people}} people)",
-    colName: "User",
-    colCost_today: "Today",
-    colCost_7d: "7 days",
-    colCost_30d: "Weekly avg",
-    colRequests: "Requests",
-    colDays: "Active days",
-    quota: "≈ {{percent}}% weekly quota",
-    me: "(you)",
   },
   ccplAccount: {
     pool: "Pool",

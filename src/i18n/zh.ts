@@ -761,6 +761,10 @@ export const zh = {
     uiFontWeight_bold: "加粗",
     chatWideLayout: "宽幕布",
     chatWideLayoutDesc: "聊天内容占满窗口宽度，不再居中留白；关闭保持当前默认宽度",
+    appendSystemPrompt: "系统提示词注入（追加）",
+    appendSystemPromptDesc:
+      "追加到 Claude Code 自带系统提示词之后，不替换；仅对 Claude 聊天生效。留空＝不改变默认行为。",
+    appendSystemPromptPlaceholder: "例如：始终用简体中文回答，并在结尾附一句要点总结。",
     chatColumnWidth: "对话栏宽度",
     chatColumnWidthDesc:
       "时间线、输入框、状态条与各类 dock 共用的居中轨道宽度；「宽幕布」打开时此项不生效",
@@ -2539,27 +2543,6 @@ export const zh = {
     },
   },
 
-  ccplRanking: {
-    title: "排行榜",
-    desc: "登录的 ccpl 服务器上所有人的用量排行，和管理后台的「用量排行」同一份统计、同样的顺序。只显示令牌备注和用量。",
-    signedOut: "先在「账号」里登录 ccpl 账号。",
-    notSupported: "这个服务器还没有排行榜接口，需要升级 ccpl。",
-    loading: "加载中…",
-    empty: "这段时间还没有人用。",
-    range_today: "今日",
-    range_7d: "7 天",
-    range_30d: "30 天",
-    summary: "你是第 {{rank}} 名，共 {{people}} 人",
-    summaryAbsent: "你这段时间还没有请求，共 {{people}} 人",
-    colName: "使用者",
-    colCost_today: "今日用量",
-    colCost_7d: "7 天用量",
-    colCost_30d: "周均用量",
-    colRequests: "请求",
-    colDays: "活跃天数",
-    quota: "≈ 周额度 {{percent}}%",
-    me: "（你）",
-  },
   ccplAccount: {
     pool: "号池",
     poolDesc: "请求走哪个号池：总号池，或管理员给你的专属分组。切换马上生效，下一个请求就用新号池的号。",

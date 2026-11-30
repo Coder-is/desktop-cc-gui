@@ -213,6 +213,21 @@ const generalEntries: SettingsSearchEntry[] = [
     sectionKey: "settings.behavior",
     keywords: ["后台提醒", "仅未激活提醒", "unfocused"],
   },
+  {
+    page: "general",
+    anchor: "appendSystemPrompt",
+    labelKey: "settings.appendSystemPrompt",
+    sectionKey: "settings.appendSystemPrompt",
+    keywords: [
+      "system prompt",
+      "append",
+      "inject",
+      "系统提示词",
+      "提示词注入",
+      "追加",
+      "append-system-prompt",
+    ],
+  },
 ];
 
 /** 桌面宠物 (`PetSection.tsx`): row labels are 显示桌面宠物 / 角色 / 宠物大小;

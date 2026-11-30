@@ -743,6 +743,10 @@ export const ko: Messages = {
     uiFontWeight_bold: "굵게",
     chatWideLayout: "넓은 캔버스",
     chatWideLayoutDesc: "채팅 콘텐츠를 중앙 열 대신 창 너비에 맞게 펼칩니다. 끄면 현재 기본 너비를 유지합니다",
+    appendSystemPrompt: "시스템 프롬프트 주입(추가)",
+    appendSystemPromptDesc:
+      "Claude Code 기본 시스템 프롬프트 뒤에 덧붙이며 대체하지 않습니다. Claude 채팅에만 적용됩니다. 비워 두면 기본 동작이 유지됩니다.",
+    appendSystemPromptPlaceholder: "예: 항상 간결하게 답하고 마지막에 짧은 요약을 덧붙이세요.",
     chatColumnWidth: "채팅 열 너비",
     chatColumnWidthDesc:
       "타임라인·입력창·상태 표시줄·독이 공유하는 중앙 열의 너비입니다. '넓은 캔버스'가 켜져 있으면 적용되지 않습니다",
@@ -2450,27 +2454,6 @@ export const ko: Messages = {
       toolListTruncated: "도구(전체 {{total}}개 중 {{count}}개 표시): {{tools}}",
       checkedAt: "{{time}}에 확인됨 · {{ms}} ms"
     }
-  },
-  ccplRanking: {
-    title: "순위",
-    desc: "로그인한 ccpl 서버의 전체 사용량 순위입니다. 관리 콘솔의 사용량 순위와 같은 통계, 같은 순서이며 토큰 메모와 사용량만 표시합니다.",
-    signedOut: "먼저 「계정」에서 ccpl 계정에 로그인하세요.",
-    notSupported: "이 서버에는 아직 순위 API가 없습니다. ccpl 업그레이드가 필요합니다.",
-    loading: "불러오는 중…",
-    empty: "이 기간에는 사용한 사람이 없습니다.",
-    range_today: "오늘",
-    range_7d: "7일",
-    range_30d: "30일",
-    summary: "{{people}}명 중 {{rank}}위",
-    summaryAbsent: "이 기간에 요청이 없습니다 (총 {{people}}명)",
-    colName: "사용자",
-    colCost_today: "오늘 사용량",
-    colCost_7d: "7일 사용량",
-    colCost_30d: "주 평균",
-    colRequests: "요청",
-    colDays: "활동 일수",
-    quota: "≈ 주간 한도 {{percent}}%",
-    me: "(나)",
   },
   ccplAccount: {
     pool: "풀",

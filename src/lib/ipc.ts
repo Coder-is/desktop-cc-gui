@@ -626,6 +626,10 @@ export interface AppSettings {
   petScale?: number;
   /** Last desktop-pet position in logical desktop pixels. */
   petPosition?: { x: number; y: number } | null;
+  /** 系统提示词注入 (设置 → 通用): user text appended after Claude Code's own
+   *  system prompt via the claude CLI `--append-system-prompt` flag. Null/empty
+   *  = flag omitted, behaviour unchanged. Only the claude engine honors it. */
+  appendSystemPrompt?: string | null;
   /** Require a pairing key before the bridge serves a browser. */
   webAuthEnabled?: boolean | null;
   /** 8-character pairing key, minted when the switch is turned on. */
@@ -1575,8 +1579,6 @@ export const ipc = {
   /** 设置 → 账号 usage by CLI × model (local CLI logs); refused while signed out. */
   accountUsageQuery: (query: AccountUsageQuery) =>
     invoke<AccountUsageResponse>("account_usage_query", { query }),
-  /** Full ccpl usage leaderboard for the signed-in token's server. */
-  ccplRanking: (range: CcplRankRange) => invoke<CcplRanking>("ccpl_ranking", { range }),
   /** Switch the signed-in token's pool to one of `CcplMe.groups`. */
   ccplSetPool: (groupId: string) => invoke<Partial<CcplMe>>("ccpl_set_pool", { groupId }),
   // settings
@@ -2466,30 +2468,3 @@ export interface CcplMe {
   ownGroup?: string;
 }
 
-/** One person on the ccpl usage leaderboard (`GET /v1/ranking`). Only the
- *  token's remark is shown ("未备注" when it has none), never the token. */
-export interface CcplRankRow {
-  rank: number;
-  name: string;
-  /** Cost for the range (7-day average for 30d), nano USD. */
-  weekCostNano: number;
-  /** The same cost as a share of one account's weekly quota; null when the
-   *  server cannot estimate it yet. */
-  weekPercent: number | null;
-  requests: number;
-  activeDays: number;
-  kind?: string;
-  /** This is the signed-in token's own row. */
-  me?: boolean;
-}
-
-export type CcplRankRange = "today" | "7d" | "30d";
-
-export interface CcplRanking {
-  range: CcplRankRange;
-  people: number;
-  /** 0 = the signed-in token has no requests in the range. */
-  meRank: number;
-  rows: CcplRankRow[];
-  at: string;
-}
