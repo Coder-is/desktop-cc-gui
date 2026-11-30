@@ -1752,6 +1752,7 @@ mod tests {
             memory_bot: None,
             allowed_tools: None,
             no_tools: false,
+            append_system_prompt: None,
         };
         run_host_turn(
             core,
@@ -1843,6 +1844,7 @@ mod tests {
                     memory_bot: None,
                     allowed_tools: None,
                     no_tools: false,
+                    append_system_prompt: None,
                 };
                 run_host_turn(
                     core,

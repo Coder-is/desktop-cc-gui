@@ -206,6 +206,17 @@ impl Engine for ClaudeEngine {
             // reading native settings here would remap independent channels.
             cmd.arg(model);
         }
+        // 追加用户自定义系统提示词到 Claude Code 自带提示词之后（不替换）。
+        // prepare_launch 已保证非空且只在 claude 引擎填入；空即不传、行为不变。
+        if let Some(text) = req
+            .append_system_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            cmd.arg("--append-system-prompt");
+            cmd.arg(text);
+        }
         if let Some(effort) = req.effort.as_deref() {
             cmd.arg("--effort");
             cmd.arg(effort);
@@ -2070,6 +2081,7 @@ mod tests {
             memory_bot: None,
             allowed_tools: None,
             no_tools: false,
+            append_system_prompt: None,
         };
         let built = engine.build_command(&request, "claude").unwrap();
         let args: Vec<String> = built
@@ -2100,6 +2112,60 @@ mod tests {
         );
     }
 
+    /// 系统提示词注入：非空时以 --append-system-prompt 追加（不替换），
+    /// 留空/None 则完全不传该参数、行为不变。
+    #[test]
+    fn build_command_appends_system_prompt_only_when_set() {
+        let engine = ClaudeEngine::new();
+        let mut request = SendRequest {
+            session_id: None,
+            prompt: "hi".into(),
+            prompt_contributions: vec![],
+            native_compact: false,
+            images: vec![],
+            workspace: std::path::PathBuf::from("/tmp"),
+            model: None,
+            effort: None,
+            service_tier: None,
+            permission: None,
+            additional_dirs: vec![],
+            provider_id: None,
+            computer_use: None,
+            memory_bot: None,
+            allowed_tools: None,
+            no_tools: false,
+            append_system_prompt: None,
+        };
+        let args_of = |engine: &ClaudeEngine, req: &SendRequest| -> Vec<String> {
+            engine
+                .build_command(req, "claude")
+                .unwrap()
+                .command
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect()
+        };
+
+        // None ⇒ flag absent.
+        assert!(!args_of(&engine, &request)
+            .iter()
+            .any(|a| a == "--append-system-prompt"));
+
+        // Whitespace-only ⇒ still absent (treated as empty).
+        request.append_system_prompt = Some("   ".into());
+        assert!(!args_of(&engine, &request)
+            .iter()
+            .any(|a| a == "--append-system-prompt"));
+
+        // Real text ⇒ appended as a single arg after the flag, verbatim.
+        request.append_system_prompt = Some("Always answer in haiku.".into());
+        let args = args_of(&engine, &request);
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--append-system-prompt", "Always answer in haiku."]));
+    }
+
     /// 任务工作台只读节点：必须真正落到启动参数（plan 模式 + 白名单 +
     /// 显式拒绝写工具），不允许只靠节点名假装。
     #[test]
@@ -2123,6 +2189,7 @@ mod tests {
             memory_bot: None,
             allowed_tools: Some(vec!["Read".into(), "Grep".into()]),
             no_tools: false,
+            append_system_prompt: None,
         };
         let built = engine.build_command(&request, "claude").unwrap();
         let args: Vec<String> = built

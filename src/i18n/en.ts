@@ -788,6 +788,11 @@ export const en: Messages = {
     chatWideLayout: "Wide canvas",
     chatWideLayoutDesc:
       "Let chat content fill the window width instead of the centered column; off keeps the current default width",
+    appendSystemPrompt: "System prompt injection (append)",
+    appendSystemPromptDesc:
+      "Appended after Claude Code's own system prompt, never replacing it; applies to Claude chat only. Leave empty to keep the default behaviour.",
+    appendSystemPromptPlaceholder:
+      "e.g. Always answer concisely and end with a short summary.",
     chatColumnWidth: "Chat column width",
     chatColumnWidthDesc:
       "Width of the centered track shared by the timeline, composer, status bar and docks; ignored while Wide canvas is on",

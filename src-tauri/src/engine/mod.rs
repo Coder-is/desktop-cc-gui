@@ -175,6 +175,10 @@ pub struct SendRequest {
     /// MCP、不加载扩展。输入是不可信的第三方文本，必须真正零工具；引擎
     /// 不能兑现（`Engine::supports_no_tools`）时 prepare_launch 直接拒绝。
     pub no_tools: bool,
+    /// 追加到 Claude Code 自带系统提示词之后的用户自定义文本（claude CLI
+    /// `--append-system-prompt`）。None 或 trim 后为空 ⇒ 不传该参数、行为不变。
+    /// prepare_launch 只为 claude 引擎从全局设置填入，其它引擎恒为 None。
+    pub append_system_prompt: Option<String>,
 }
 pub struct BuiltCommand {
     pub command: Command,
@@ -676,6 +680,18 @@ fn prepare_launch(
             .filter(|_| engine_impl.supports_memory()),
         allowed_tools,
         no_tools,
+        // 系统提示词注入是全局设置，和 service_tier 一样在这里按引擎解析：
+        // 只有 claude CLI 有 --append-system-prompt，其它引擎拿到 None 即忽略。
+        // 零工具轮次（插件介绍翻译）排除在外：那是对不可信第三方文本的内部
+        // 工具轮，不是用户聊天，不该被用户的聊天系统提示词改写。
+        append_system_prompt: if engine == "claude" && !no_tools {
+            settings
+                .append_system_prompt
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+        } else {
+            None
+        },
     };
     let bin = engine_bin(&settings, engine);
     // Host-transport engines spawn through their driver instead: codex/grok
@@ -2323,6 +2339,7 @@ mod permission_tests {
             memory_bot: None,
             allowed_tools: None,
             no_tools: false,
+            append_system_prompt: None,
         }
     }
 

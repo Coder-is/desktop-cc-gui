@@ -250,6 +250,12 @@ pub struct AppSettings {
     /// Last screen position of the pet overlay, in logical desktop pixels.
     #[serde(default)]
     pub pet_position: Option<PetPosition>,
+    /// Extra system-prompt text appended to Claude Code's own system prompt via
+    /// the claude CLI `--append-system-prompt` flag (设置 → 对话 → 系统提示词注入).
+    /// None/empty = flag omitted, behaviour unchanged. Only the claude engine
+    /// honors it; other engines ignore the value.
+    #[serde(default)]
+    pub append_system_prompt: Option<String>,
     /// Per-engine binary overrides. flatten keeps the legacy flat shape
     /// (`"claudeBin": …`) the frontend depends on; keys stay camelCase and
     /// unknown extra fields round-trip untouched.
@@ -470,6 +476,7 @@ impl Default for AppSettings {
             pet_id: default_pet_id(),
             pet_scale: default_pet_scale(),
             pet_position: None,
+            append_system_prompt: None,
             bin_overrides: HashMap::new(),
         }
     }

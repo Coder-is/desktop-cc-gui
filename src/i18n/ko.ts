@@ -743,6 +743,10 @@ export const ko: Messages = {
     uiFontWeight_bold: "굵게",
     chatWideLayout: "넓은 캔버스",
     chatWideLayoutDesc: "채팅 콘텐츠를 중앙 열 대신 창 너비에 맞게 펼칩니다. 끄면 현재 기본 너비를 유지합니다",
+    appendSystemPrompt: "시스템 프롬프트 주입(추가)",
+    appendSystemPromptDesc:
+      "Claude Code 기본 시스템 프롬프트 뒤에 덧붙이며 대체하지 않습니다. Claude 채팅에만 적용됩니다. 비워 두면 기본 동작이 유지됩니다.",
+    appendSystemPromptPlaceholder: "예: 항상 간결하게 답하고 마지막에 짧은 요약을 덧붙이세요.",
     chatColumnWidth: "채팅 열 너비",
     chatColumnWidthDesc:
       "타임라인·입력창·상태 표시줄·독이 공유하는 중앙 열의 너비입니다. '넓은 캔버스'가 켜져 있으면 적용되지 않습니다",

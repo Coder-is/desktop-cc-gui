@@ -626,6 +626,10 @@ export interface AppSettings {
   petScale?: number;
   /** Last desktop-pet position in logical desktop pixels. */
   petPosition?: { x: number; y: number } | null;
+  /** 系统提示词注入 (设置 → 通用): user text appended after Claude Code's own
+   *  system prompt via the claude CLI `--append-system-prompt` flag. Null/empty
+   *  = flag omitted, behaviour unchanged. Only the claude engine honors it. */
+  appendSystemPrompt?: string | null;
   /** Require a pairing key before the bridge serves a browser. */
   webAuthEnabled?: boolean | null;
   /** 8-character pairing key, minted when the switch is turned on. */

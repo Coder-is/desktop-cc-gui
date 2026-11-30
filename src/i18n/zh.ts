@@ -761,6 +761,10 @@ export const zh = {
     uiFontWeight_bold: "加粗",
     chatWideLayout: "宽幕布",
     chatWideLayoutDesc: "聊天内容占满窗口宽度，不再居中留白；关闭保持当前默认宽度",
+    appendSystemPrompt: "系统提示词注入（追加）",
+    appendSystemPromptDesc:
+      "追加到 Claude Code 自带系统提示词之后，不替换；仅对 Claude 聊天生效。留空＝不改变默认行为。",
+    appendSystemPromptPlaceholder: "例如：始终用简体中文回答，并在结尾附一句要点总结。",
     chatColumnWidth: "对话栏宽度",
     chatColumnWidthDesc:
       "时间线、输入框、状态条与各类 dock 共用的居中轨道宽度；「宽幕布」打开时此项不生效",

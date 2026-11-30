@@ -6,6 +6,7 @@ import Upload from "lucide-react/dist/esm/icons/upload";
 
 import { Select, SelectItem } from "@/components/base/select/select";
 import { Input } from "@/components/base/input/input";
+import { TextArea } from "@/components/base/input/textarea";
 import { Button } from "@/components/base/buttons/button";
 import { Switch } from "@/components/base/switch/switch";
 import {
@@ -219,6 +220,17 @@ function useGeneralSettingsState() {
     useChatStore.getState().setWideLayout(wide);
     void save({ chatWideLayout: wide });
   };
+  // 系统提示词注入：追加到 Claude Code 自带系统提示词之后（claude CLI
+  // --append-system-prompt）。空字符串存为 null ⇒ 后端不传该参数、行为不变。
+  // 在失焦时提交，避免逐字写设置。
+  const onAppendSystemPromptCommit = (text: string) => {
+    if (!settings) return;
+    const trimmed = text.trim();
+    const next = trimmed.length ? trimmed : null;
+    if ((settings.appendSystemPrompt ?? null) === next) return;
+    setSettings({ ...settings, appendSystemPrompt: next });
+    void save({ appendSystemPrompt: next });
+  };
   const onNotificationPrefChange = (patch: Partial<AppSettings>) => {
     if (!settings) return;
     setSettings({ ...settings, ...patch });
@@ -319,6 +331,7 @@ function useGeneralSettingsState() {
     onFontModeChange,
     onFontFilePick,
     onNotificationPrefChange,
+    onAppendSystemPromptCommit,
   };
 }
 
@@ -940,6 +953,46 @@ function BehaviorCard({
   );
 }
 
+/** 系统提示词注入卡片：一段追加到 Claude Code 自带系统提示词之后的文本
+ *  （claude CLI --append-system-prompt），只对 Claude 聊天引擎生效，留空＝
+ *  不改变。本地草稿在失焦时提交，避免逐字写设置。 */
+const APPEND_SYSTEM_PROMPT_MAX = 20_000;
+function SystemPromptInjectCard({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (text: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState(value);
+  // 外部值变化（保存成功或重新读取）时同步草稿；编辑中的 onChange 不经过它。
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <div className="flex w-full flex-col gap-2">
+      <SettingsSectionLabel anchor="appendSystemPrompt">
+        {t("settings.appendSystemPrompt")}
+      </SettingsSectionLabel>
+      <SettingsCard>
+        <div className="flex flex-col gap-2 px-3.5 py-3">
+          <p className="text-body-2-regular text-text-secondary">
+            {t("settings.appendSystemPromptDesc")}
+          </p>
+          <TextArea
+            value={draft}
+            onChange={setDraft}
+            onBlur={() => onCommit(draft)}
+            rows={4}
+            maxLength={APPEND_SYSTEM_PROMPT_MAX}
+            placeholder={t("settings.appendSystemPromptPlaceholder")}
+            aria-label={t("settings.appendSystemPrompt")}
+          />
+        </div>
+      </SettingsCard>
+    </div>
+  );
+}
+
 /** General page: appearance (theme/language/thread limit) + behavior
  *  (composer send shortcut). */
 export function GeneralSection() {
@@ -964,6 +1017,7 @@ export function GeneralSection() {
     onFontModeChange,
     onFontFilePick,
     onNotificationPrefChange,
+    onAppendSystemPromptCommit,
   } = useGeneralSettingsState();
   return (
     <div className="flex w-full flex-col gap-6">
@@ -1000,6 +1054,12 @@ export function GeneralSection() {
           onSendShortcutChange={onSendShortcutChange}
           onThinkingAutoCollapseChange={onThinkingAutoCollapseChange}
           onNotificationPrefChange={onNotificationPrefChange}
+        />
+      )}
+      {settings && (
+        <SystemPromptInjectCard
+          value={settings.appendSystemPrompt ?? ""}
+          onCommit={onAppendSystemPromptCommit}
         />
       )}
       {settings && <PromptHistoryManager />}
