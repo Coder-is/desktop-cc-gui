@@ -156,7 +156,9 @@ describe("plugin session-run bridge", () => {
     chatState.sessions = [{ engine: "claude", sessionId: "existing", workspacePath: "/repo" }];
     chatState.bySession["claude/existing"] = { messages: [{ text: "original history" }] };
     sendMock.mockImplementation(async (_prompt, _images, options, target) => {
-      expect(selectMock).toHaveBeenCalledWith("claude", "existing", "/repo");
+      // 后台轮次 resume 走 background 加载：灌历史但不抢前台，免得把用户正在
+      // 编辑的对话框挤走、草稿看着消失。
+      expect(selectMock).toHaveBeenCalledWith("claude", "existing", "/repo", { background: true });
       expect(target.sessionId).toBe("existing");
       expect(chatState.bySession["claude/existing"].messages).toHaveLength(1);
       options.onStarted({ runId: "resume-run", sessionId: "existing" });

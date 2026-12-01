@@ -1670,18 +1670,43 @@ describe("插件续接原生会话", () => {
     useChatStore.setState({ sessions: [target] });
   });
 
-  it.each(["插件中心", "插件页签"])("从%s续接时显示聊天并保留历史", async (surface) => {
+  it.each(["插件中心", "插件页签"])("手动续接（reveal）从%s切到聊天并保留历史", async (surface) => {
     if (surface === "插件中心") usePluginHubStore.getState().openHub();
     else usePluginTabsStore.getState().openTab("plugin:board");
     vi.mocked(ipc.loadSessionPage).mockResolvedValue({
       messages: [{ seq: 1, role: "assistant", text: "已有回复", ts: null }], nextBefore: null, subagentHistory: [],
     });
 
-    await startPluginChatRun("board", def);
+    await startPluginChatRun("board", { ...def, reveal: true });
 
     expect(usePluginHubStore.getState().active).toBe(false);
     expect(usePluginTabsStore.getState().activeId).toBeNull();
     expect(useChatStore.getState().active).toMatchObject({ engine: def.engine, sessionId: def.sessionId, workspacePath: WS });
+    expect(useChatStore.getState().bySession[key].messages.map((message) => message.text)).toEqual(["已有回复", def.prompt]);
+    expect(ipc.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ sessionId: target.sessionId }));
+    await interruptPluginChatRun("board", def);
+  });
+
+  it("自动续接（默认后台）不抢前台：用户正在编辑的空白会话保持 active，历史照常灌入", async () => {
+    // 复现用户反馈的 bug：排队任务续接已有会话时，默认不得把前台从用户正在
+    // 编辑的新对话框切走（否则 composer 跟着切、草稿看着消失）。
+    usePluginHubStore.getState().openHub();
+    const draftTab = { engine: "codex", sessionId: null, workspacePath: "/elsewhere" };
+    useChatStore.setState({
+      active: draftTab,
+      drafts: { "new:codex:/elsewhere": "我正在打的字" },
+    });
+    vi.mocked(ipc.loadSessionPage).mockResolvedValue({
+      messages: [{ seq: 1, role: "assistant", text: "已有回复", ts: null }], nextBefore: null, subagentHistory: [],
+    });
+
+    await startPluginChatRun("board", def);
+
+    // 前台没被抢：插件中心还开着，active 还是用户正在编辑的空白会话，草稿还在。
+    expect(usePluginHubStore.getState().active).toBe(true);
+    expect(useChatStore.getState().active).toMatchObject(draftTab);
+    expect(useChatStore.getState().drafts["new:codex:/elsewhere"]).toBe("我正在打的字");
+    // 但任务会话历史照常灌入、本轮照常发送。
     expect(useChatStore.getState().bySession[key].messages.map((message) => message.text)).toEqual(["已有回复", def.prompt]);
     expect(ipc.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ sessionId: target.sessionId }));
     await interruptPluginChatRun("board", def);
