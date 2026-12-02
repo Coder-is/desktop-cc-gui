@@ -1367,6 +1367,8 @@ export const ko: Messages = {
     openInBrowser: "브라우저에서 열기",
     htmlPreviewUnavailable: "미리 볼 수 없습니다: 파일이 등록된 작업공간 밖에 있거나 이동되었습니다. 「브라우저에서 열기」를 사용해 보세요",
     copyLink: "링크 복사",
+    copyToFolder: "폴더에 복사…",
+    saveAs: "다른 이름으로 저장…",
     revealInFinder: "Finder에서 보기",
     revealInExplorer: "탐색기에서 보기",
     revealInFileManager: "파일 관리자에서 보기",

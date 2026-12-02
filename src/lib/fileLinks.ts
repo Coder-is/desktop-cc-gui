@@ -14,6 +14,9 @@ const WINDOWS_ABSOLUTE_PATH_PATTERN = String.raw`[A-Za-z]:[\\/](?![\\/])[^\s\`"'
 const FILE_PATH_PATTERN = new RegExp(
   String.raw`(${SPACED_POSIX_FILE_PATH_PATTERN}|${WINDOWS_ABSOLUTE_PATH_PATTERN}|\/[^\s\`"'<>]+|~\/[^\s\`"'<>]+|\.{1,2}\/[^\s\`"'<>]+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)`,
 );
+/** Global-flagged version for scanning plain-text nodes (see remark-file-links):
+ *  the non-global pattern above is for whole-string matches. */
+export const FILE_PATH_PATTERN_GLOBAL = new RegExp(FILE_PATH_PATTERN.source, "g");
 const FILE_PATH_MATCH = new RegExp(`^${FILE_PATH_PATTERN.source}$`);
 const WINDOWS_ABSOLUTE_PATH_MATCH = new RegExp(`^${WINDOWS_ABSOLUTE_PATH_PATTERN}$`);
 

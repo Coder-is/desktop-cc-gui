@@ -450,6 +450,22 @@ describe("Markdown images", () => {
     expect(container.querySelector("a.md-file-link")?.getAttribute("href")).toBe("src/main.ts");
   });
 
+  it("turns a plain-text path (no backticks, no markdown link) into a file link", async () => {
+    await renderMarkdown("见 C:\\work\\123123\\report.md 这里");
+
+    const link = container.querySelector("a.md-file-link");
+    expect(link?.textContent).toBe("C:\\work\\123123\\report.md");
+    expect(link?.getAttribute("href")).toBe("ccgui-file:C%3A%5Cwork%5C123123%5Creport.md");
+    // Surrounding prose stays plain text, not swallowed into the link.
+    expect(container.textContent).toContain("见 ");
+    expect(container.textContent).toContain(" 这里");
+  });
+
+  it("leaves CJK prose and slash-commands alone (no false file links)", async () => {
+    await renderMarkdown("请运行 /commit 并查看 文档/说明 内容");
+    expect(container.querySelector("a.md-file-link")).toBeNull();
+  });
+
   it("still blanks scheme-bearing link and image targets", async () => {
     await renderMarkdown("[a](javascript:alert(1)) [b](file:///etc/passwd) ![c](file:///etc/c.png)");
     await act(async () => {});

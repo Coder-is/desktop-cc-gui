@@ -9,7 +9,7 @@ import { PluginBoundary } from "@/features/plugins/boundary/PluginBoundary";
 import { ContextMenu, type ContextMenuEntry } from "@/components/context-menu";
 import { copyText } from "@/lib/clipboard";
 import { ipc } from "@/lib/ipc";
-import { isWeb } from "@/lib/platform";
+import { isWeb, pickDirectory, pickSavePath } from "@/lib/platform";
 import { canOpenInBrowser } from "@/features/files/editor-view-mode";
 import { useFilesStore } from "@/features/files/store";
 import { resolveChatFileLink } from "@/features/chat/file-link-resolution";
@@ -190,6 +190,38 @@ export function FileLinkContextMenu({
         act((path) => {
           const link = path.startsWith("/") ? `file://${path}` : path;
           void copyText(link);
+        }),
+    },
+    {
+      id: "copy-to-folder",
+      label: t("files.copyToFolder"),
+      icon: <FolderOpen className="size-4" aria-hidden />,
+      disabled: !resolved,
+      onSelect: () =>
+        act((path) => {
+          void (async () => {
+            const dir = await pickDirectory(t("files.copyToFolder"));
+            if (dir) await ipc.pasteItem(path, dir).catch(() => {});
+          })();
+        }),
+    },
+    {
+      id: "save-as",
+      label: t("files.saveAs"),
+      icon: <FileText className="size-4" aria-hidden />,
+      disabled: !resolved,
+      onSelect: () =>
+        act((path) => {
+          void (async () => {
+            const name = path.split(/[/\\]/).pop() || "file";
+            const target = await pickSavePath(t("files.saveAs"), name);
+            if (!target) return;
+            // 走 fs 复制（二进制安全）：先复制到目标目录，再按选的名字重命名。
+            const dir = target.replace(/[/\\][^/\\]*$/, "") || target;
+            const res = await ipc.pasteItem(path, dir).catch(() => null);
+            const copied = (res as { path?: string } | null)?.path;
+            if (copied && copied !== target) await ipc.renameItem(copied, target).catch(() => {});
+          })();
         }),
     },
   ];
