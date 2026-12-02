@@ -1491,6 +1491,8 @@ export const en: Messages = {
     htmlPreviewUnavailable:
       "Can't preview: the file is outside the registered workspaces or was moved. Try Open in Browser instead",
     copyLink: "Copy Link",
+    copyToFolder: "Copy to Folder…",
+    saveAs: "Save As…",
     revealInFinder: "Reveal in Finder",
     revealInExplorer: "Reveal in Explorer",
     revealInFileManager: "Reveal in File Manager",

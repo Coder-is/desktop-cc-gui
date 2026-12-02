@@ -1423,6 +1423,8 @@ export const zh = {
     openInBrowser: "在浏览器中打开",
     htmlPreviewUnavailable: "无法预览：文件不在已登记的工作区内，或已被移动。可改用「在浏览器中打开」",
     copyLink: "复制链接",
+    copyToFolder: "复制到文件夹…",
+    saveAs: "另存为…",
     revealInFinder: "在访达中显示",
     revealInExplorer: "在资源管理器中显示",
     revealInFileManager: "在文件管理器中显示",

@@ -15,6 +15,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { remarkDisplayMath } from "./remark-display-math";
 import { isAlertClassName, remarkGithubAlerts } from "./remark-github-alerts";
+import { remarkFileLinks } from "./remark-file-links";
 import { AlertTitle } from "./github-alerts";
 import {
   prepareMathText,
@@ -48,7 +49,7 @@ import {
   toFileLink,
 } from "@/lib/fileLinks";
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkDisplayMath, remarkGithubAlerts];
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkDisplayMath, remarkGithubAlerts, remarkFileLinks];
 /** ReactMarkdown's plugin-list prop type, derived here instead of importing
  * `PluggableList` from unified (a transitive dep we don't declare). */
 type PluginListProp = NonNullable<
