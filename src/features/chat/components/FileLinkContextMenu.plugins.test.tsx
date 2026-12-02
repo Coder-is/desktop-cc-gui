@@ -136,7 +136,8 @@ describe("file-link menu plugin entries", () => {
     register({ id: "plugin:broken", visible: () => { throw Error("visibility failed"); } });
     await render();
     expect(row("Open in VS Code")).toBeDefined();
-    expect(rows()).toHaveLength(4);
+    // Built-ins only: open file, open in app, reveal, copy link, copy to folder, save as.
+    expect(rows()).toHaveLength(6);
   });
   it("catches asynchronous plugin action failures", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
