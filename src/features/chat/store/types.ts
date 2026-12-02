@@ -156,6 +156,10 @@ export interface ChatStore {
     engine: string,
     sessionId: string,
     workspacePath: string,
+    /** background：只加载会话（历史/模型/未读保持），不切前台 active、不发
+     *  激活事件。供不占标签页的后台轮次（如 flows 任务 resume 已有会话）使用，
+     *  免得把用户正开着、正在编辑的对话框挤到后台、草稿看起来凭空消失。 */
+    options?: { background?: boolean },
   ) => Promise<void>;
   /** Re-read one native transcript without changing the active tab or composer. */
   reloadSession: (session: SessionMeta) => Promise<void>;

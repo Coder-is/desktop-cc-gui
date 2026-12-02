@@ -1016,7 +1016,7 @@ export function createSessionActions(
       ensureUsableEngine(engines);
     },
 
-    selectSession: async (engine, sessionId, workspacePath) => {
+    selectSession: async (engine, sessionId, workspacePath, options) => {
       const key = sessionKey(engine, sessionId, workspacePath);
       // The session remembers the model it ran, and our own record is the
       // only place that carries the provider ("agentrouter qunyou/x", while
@@ -1043,24 +1043,30 @@ export function createSessionActions(
       if (rememberedProvider && !get().bySession[key]?.activeProvider) {
         patchSession(set, key, { activeProvider: rememberedProvider });
       }
-      const syncEngine = engine !== get().activeEngine;
+      // background：只加载会话，不抢前台。后台轮次（flows 任务 resume）借
+      // selectSession 把历史灌进 bySession、读会话记忆的模型/强度，但绝不能切
+      // active——那会把用户正在编辑的新对话框挤到后台，草稿看着就没了。
+      const background = options?.background ?? false;
+      const syncEngine = !background && engine !== get().activeEngine;
       if (syncEngine) writeStored(ENGINE_PREF_KEY, engine);
-      set((s) => {
-        // Native sessions read effort from SessionState/database. Strip the
-        // legacy per-tab field so an old localStorage value cannot shadow it.
-        const stored = s.openTabs.find((t) =>
-          sameTab(t, engine, sessionId, workspacePath),
-        );
-        const tab: ActiveSession = stored
-          ? { ...stored, effort: undefined, provider: undefined }
-          : { engine, sessionId, workspacePath };
-        const openTabs = stored
-          ? s.openTabs.map((t) => (t === stored ? tab : t))
-          : [...s.openTabs, tab];
-        persistTabs(openTabs, tab);
-        const unseen = key in s.unseen ? omitKey(s.unseen, key) : s.unseen;
-        return { openTabs, active: tab, unseen, activeEngine: engine };
-      });
+      if (!background) {
+        set((s) => {
+          // Native sessions read effort from SessionState/database. Strip the
+          // legacy per-tab field so an old localStorage value cannot shadow it.
+          const stored = s.openTabs.find((t) =>
+            sameTab(t, engine, sessionId, workspacePath),
+          );
+          const tab: ActiveSession = stored
+            ? { ...stored, effort: undefined, provider: undefined }
+            : { engine, sessionId, workspacePath };
+          const openTabs = stored
+            ? s.openTabs.map((t) => (t === stored ? tab : t))
+            : [...s.openTabs, tab];
+          persistTabs(openTabs, tab);
+          const unseen = key in s.unseen ? omitKey(s.unseen, key) : s.unseen;
+          return { openTabs, active: tab, unseen, activeEngine: engine };
+        });
+      }
       // A selection restores the session whether or not its messages are
       // already cached (e.g. reopened after a tab close): the hook fires once
       // per frontend lifetime, before any load.
@@ -1068,11 +1074,13 @@ export function createSessionActions(
         set((s) => ({ restoredSessionKeys: { ...s.restoredSessionKeys, [key]: true } }));
         dispatchSessionRestored({ ...sessionLifecycleBase(get, { engine, sessionId, workspacePath }), sessionId });
       }
-      emitSessionActivated(
-        engine,
-        sessionId,
-        sessionSelection(get(), engine, sessionId, workspacePath),
-      );
+      if (!background) {
+        emitSessionActivated(
+          engine,
+          sessionId,
+          sessionSelection(get(), engine, sessionId, workspacePath),
+        );
+      }
       const existing = get().bySession[key];
       if (existing?.loading) return;
       if (existing && existing.messages.length > 0) {

@@ -952,6 +952,13 @@ function onSession(
   // otherwise fall back to the active tab's workspace.
   const tab =
     owner ?? (pendingCandidates.length === 1 ? pendingCandidates[0] : undefined);
+  // 这个 session 事件是否有一个明确的发起标签页。没有（owner 缺失、也没有唯一
+  // 的待发候选）时，下面解析出的 workspacePath 是回落到「前台 active 的目录」猜
+  // 出来的——这类 run（典型是不占标签页的后台/插件任务轮次）绝不能去认领前台
+  // active 正开着的待发标签页，否则会把用户正在打字的空白新会话劫持成这个任务
+  // 会话：active.sessionId 从 null 变成任务的 native id，composer 跟着切到别的
+  // 键，正在敲的草稿凭空消失。
+  const hasOwningTab = tab !== undefined;
   // 插件轮次（ctx.sessions.startRun）不占标签页：工作区要从轮次路由键
   // （`new:<engine>:<workspacePath>`）取。回落成「当前激活工作区」会让新行
   // 先挂在用户正看着的仓库下（点同步才归位），还可能把前台的待发标签页
@@ -969,6 +976,7 @@ function onSession(
   // emitSessionSelectionChanged matches the retained payload on
   // engine+sessionId — so it needs a fresh activation emit below.
   const activeAdoptsPending =
+    hasOwningTab &&
     state.active?.engine === event.engine &&
     state.active.sessionId === null &&
     state.active.workspacePath === workspacePath;
@@ -1080,6 +1088,7 @@ function onSession(
     const streamingByKey = moveStreamingFlag(s.streamingByKey, fromKey, newKey);
     const retryingByKey = moveRetryingFlag(s.retryingByKey, fromKey, newKey);
     const activeNext =
+      hasOwningTab &&
       s.active &&
       s.active.engine === event.engine &&
       s.active.sessionId === null &&
@@ -1105,6 +1114,7 @@ function onSession(
     const openTabs = dedupeTabs(
       s.openTabs.map((t) => {
         if (
+          !hasOwningTab ||
           stamped ||
           t.engine !== event.engine ||
           t.sessionId !== null ||

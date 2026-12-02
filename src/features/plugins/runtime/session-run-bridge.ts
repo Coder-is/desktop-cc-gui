@@ -26,6 +26,14 @@ export interface PluginChatRunDef {
   effort?: string | null;
   providerId?: string | null;
   sessionId?: string | null;
+  /**
+   * reveal：续接已有会话时是否把它切到前台展示（并收起插件中心/浏览器中心面）。
+   * 默认 false——自动排队/后台轮次 resume 时**不抢前台**，免得把用户正在编辑的
+   * 新对话框挤到后台、草稿看着凭空消失（历史照样灌进会话、侧栏照常带运行状态、
+   * 停止按钮照常可用，只是不切当前界面）。用户手动「打开/续接」才传 true。
+   * 新建会话（不传 sessionId）本就不切前台，此开关对它无意义。
+   */
+  reveal?: boolean;
 }
 
 export interface PluginChatRunHandle {
@@ -142,8 +150,15 @@ export async function startPluginChatRun(
   let handle: PluginChatRunHandle | null = null;
   try {
     if (sessionId) {
-      dismissCenterSurfaces();
-      await store.selectSession(engine, sessionId, workspacePath);
+      if (def.reveal) {
+        // 用户主动「打开/续接」：切到聊天前台、收起中心面，展示这一轮。
+        dismissCenterSurfaces();
+        await store.selectSession(engine, sessionId, workspacePath);
+      } else {
+        // 默认后台：灌历史、校验未忙，但不抢前台——自动排队任务 resume 时把
+        // 用户正在编辑的对话框挤走、草稿看着消失，正是要修的问题。
+        await store.selectSession(engine, sessionId, workspacePath, { background: true });
+      }
       const current = chat.useChatStore.getState();
       if (current.streamingByKey[resumeKey!] || current.bySession[resumeKey!]?.loading) {
         throw new Error("session_busy: the session is already running or loading");
