@@ -166,6 +166,9 @@ export interface SessionPage {
   nextBefore: number | null;
   /** Delegation metadata before this page, restored from the session file. */
   subagentHistory: Message[];
+  /** Newest usage before this page, present only when no row on the page
+   *  carries one (the byte budget can cut a page to a single large row). */
+  latestUsage?: unknown;
 }
 
 /** Complete native source, or an editable native-record view for database CLIs. */
@@ -1773,9 +1776,13 @@ export const ipc = {
    *  clipboard still carries the item (Linux has no native bridge). */
   setClipboardFilePaths: (paths: string[]) =>
     invoke<void>("clipboard_set_file_paths", { paths }),
-  listEngineModels: (engine: string, workspace?: string) =>
+  listEngineModels: (engine: string, workspace?: string, force?: boolean) =>
     withGrantRetry(() =>
-      invoke<EngineCatalog>("list_engine_models", { engine, workspace: workspace ?? null }),
+      invoke<EngineCatalog>("list_engine_models", {
+        engine,
+        workspace: workspace ?? null,
+        ...(force ? { force: true } : {}),
+      }),
     ),
   // history
   listSessions: () => invoke<SessionMeta[]>("list_sessions"),
@@ -1797,6 +1804,11 @@ export const ipc = {
     beforeSeq?: number | null,
     forceReload?: boolean,
   ) => invoke<SessionPage>("load_session_page", { engine, sessionId, limit, beforeSeq, forceReload }),
+  /** History pages carry `ccgui-image:<sha>.<ext>` references instead of
+   *  base64. `full` returns the original for the lightbox; otherwise a
+   *  bounded thumbnail is generated once and cached by the backend. */
+  loadSessionImage: (reference: string, full?: boolean) =>
+    invoke<string>("load_session_image", { reference, full }),
   /** Full-text search over message bodies (⌘L palette). FTS5 trigram when
    *  every token is ≥3 chars, exact AND-substring LIKE otherwise. */
   searchMessages: (

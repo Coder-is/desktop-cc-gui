@@ -37,6 +37,7 @@ vi.mock("@/lib/ipc", () => ({
     loadSessionPage: vi.fn(async () => ({ messages: [], nextBefore: null, subagentHistory: [] })),
     loadRemoteSessionPage: vi.fn(async () => ({ messages: [], nextBefore: null, subagentHistory: [] })),
     deleteSession: vi.fn(async () => {}),
+    renameSession: vi.fn(async () => {}),
     deleteRemoteSession: vi.fn(async () => {}),
     // 回显被要求分叉的那个会话（真后端就是这样返回的）。
     forkSession: vi.fn(async (_engine: string, sessionId: string) => ({
@@ -50,7 +51,6 @@ vi.mock("@/lib/ipc", () => ({
     getAppSettings: vi.fn(async () => ({})),
     updateAppSettings: vi.fn(async () => {}),
     rescanSessions: vi.fn(async () => {}),
-    renameSession: vi.fn(async () => {}),
     getCliConfig: vi.fn(async () => null),
   },
 }));
@@ -541,6 +541,31 @@ describe("compactContext and refreshSessionUsage", () => {
     await useChatStore.getState().deleteSession("omp", "local-1");
     expect(ipc.deleteSession).toHaveBeenCalledWith("omp", "local-1");
     expect(useChatStore.getState().sessions).toEqual([]);
+  });
+
+  it("preserves the active Claude session when native deletion or rename is refused", async () => {
+    const meta: SessionMeta = {
+      engine: "claude", sessionId: "busy-native", workspacePath: WS,
+      filePath: "/tmp/busy-native.jsonl", fileSize: 1, fileMtimeMs: 1,
+      title: "原名", customTitle: null, preview: "", createdAt: 1, updatedAt: 1,
+      messageCount: 1, pinned: false,
+    };
+    const key = "claude/busy-native";
+    const current = { ...EMPTY_SESSION, streaming: true };
+    const tab = { engine: "claude", sessionId: "busy-native", workspacePath: WS };
+    useChatStore.setState({ sessions: [meta], openTabs: [tab], active: tab,
+      bySession: { [key]: current }, streamingByKey: { [key]: true } });
+    vi.mocked(ipc.deleteSession).mockRejectedValueOnce("CCGUI_SESSION_NATIVE_BUSY: running");
+    await useChatStore.getState().deleteSession("claude", "busy-native");
+    expect(useChatStore.getState().sessions).toEqual([meta]);
+    expect(useChatStore.getState().openTabs).toEqual([tab]);
+    expect(useChatStore.getState().bySession[key]).toBe(current);
+    expect(useChatStore.getState().streamingByKey[key]).toBe(true);
+    expect(useChatStore.getState().actionError).toBeTruthy();
+    vi.mocked(ipc.renameSession).mockRejectedValueOnce("CCGUI_SESSION_NATIVE_BUSY: saving");
+    await useChatStore.getState().renameSession("claude", "busy-native", "新名");
+    expect(useChatStore.getState().sessions[0].title).toBe("原名");
+    expect(useChatStore.getState().actionError).toBeTruthy();
   });
 
   it("archiveSession hides the row, closes its tab, and remembers the key", async () => {
@@ -2166,5 +2191,68 @@ describe("renameSession for a conversation not indexed yet", () => {
     await useChatStore.getState().renameSession("claude", "s-1", "新名字");
     expect(ipc.rescanSessions).not.toHaveBeenCalled();
     expect(useChatStore.getState().actionError).toBe("disk full");
+  });
+});
+
+describe("selectSession tab-switch stability", () => {
+  it("preserves openTabs and stored tab references when switching between open tabs", async () => {
+    const tabA = { engine: "codex", sessionId: "s-a", workspacePath: "/ws" };
+    const tabB = { engine: "codex", sessionId: "s-b", workspacePath: "/ws" };
+    useChatStore.setState({
+      openTabs: [tabA, tabB],
+      active: tabA,
+      activeEngine: "codex",
+      restoredSessionKeys: { "codex/s-a": true, "codex/s-b": true },
+      bySession: {
+        "codex/s-a": {
+          ...EMPTY_SESSION,
+          messages: [{ seq: 1, role: "user", text: "hi A", ts: null }],
+        },
+        "codex/s-b": {
+          ...EMPTY_SESSION,
+          messages: [{ seq: 1, role: "user", text: "hi B", ts: null }],
+        },
+      },
+    });
+    const openTabsBefore = useChatStore.getState().openTabs;
+    await useChatStore.getState().selectSession("codex", "s-b", "/ws");
+    expect(useChatStore.getState().openTabs).toBe(openTabsBefore);
+    expect(useChatStore.getState().active).toBe(tabB);
+  });
+
+  // 后台轮次（flows 任务 resume）借 selectSession 灌历史：只补会话记忆的模型 /
+  // 强度 / 渠道与 restored 记账，绝不切 active、改页签、换引擎或清未读。
+  it("a background select loads remembered fields without touching tabs, active, engine or unseen", async () => {
+    const draftTab = { engine: "claude", sessionId: null, workspacePath: WS };
+    const bgKey = sessionKey("codex", "s-bg", WS);
+    const meta: SessionMeta = {
+      engine: "codex", sessionId: "s-bg", workspacePath: WS,
+      filePath: "/tmp/s-bg.jsonl", fileSize: 1, fileMtimeMs: 1,
+      title: "后台", customTitle: null, preview: "", createdAt: 1, updatedAt: 1,
+      messageCount: 1, pinned: false,
+      model: "bg-model", effort: "high", provider: "bg-channel",
+    };
+    useChatStore.setState({
+      activeEngine: "claude",
+      openTabs: [draftTab],
+      active: draftTab,
+      sessions: [meta],
+      unseen: { [bgKey]: true },
+    });
+    const before = useChatStore.getState();
+
+    await useChatStore.getState().selectSession("codex", "s-bg", WS, { background: true });
+
+    const s = useChatStore.getState();
+    expect(s.active).toBe(before.active);
+    expect(s.openTabs).toBe(before.openTabs);
+    expect(s.activeEngine).toBe("claude");
+    expect(s.unseen).toBe(before.unseen);
+    expect(s.restoredSessionKeys[bgKey]).toBe(true);
+    expect(s.bySession[bgKey]).toMatchObject({
+      activeModel: "bg-model",
+      activeEffort: "high",
+      activeProvider: "bg-channel",
+    });
   });
 });
