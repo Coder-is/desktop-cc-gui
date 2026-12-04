@@ -1753,6 +1753,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         run_host_turn(
             core,
@@ -1845,6 +1846,7 @@ mod tests {
                     allowed_tools: None,
                     no_tools: false,
                     append_system_prompt: None,
+                    browser: None,
                 };
                 run_host_turn(
                     core,

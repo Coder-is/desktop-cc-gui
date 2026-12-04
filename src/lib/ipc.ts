@@ -311,6 +311,9 @@ export interface EngineInfo {
    *  session still gets MEMORY/USER injected, but the prompt omits the
    *  记忆使用说明 (it would instruct a tool that does not exist). */
   supportsMemory?: boolean;
+  /** Whether a conversation with 「让 Agent 使用浏览器」 on can send on this
+   *  engine (it must mount the app's browser MCP server for one launch). */
+  supportsBrowserUse?: boolean;
   /** Permission modes the engine honors at spawn ("auto" | "manual" |
    * "plan" | "bypass"); the composer picker greys out the rest. */
   permissions: string[];
@@ -1667,6 +1670,8 @@ export const ipc = {
     /** 记忆：把 memory MCP 工具挂给本次会话并绑定到这个 Bot（仅当这个 Bot
      *  开启了记忆、引擎支持挂载时传）。 */
     memoryBot?: string | null;
+    /** 让 Agent 使用浏览器：本次运行可以驱动的浏览器页 id（令牌只绑这一页）。 */
+    browserTab?: string | null;
   }) => invoke<SendResult>("send_message", args),
   interruptSession: (sessionId: string) =>
     invoke<boolean>("interrupt_session", { sessionId }),
@@ -1684,6 +1689,11 @@ export const ipc = {
   /** Arm/disarm the global Esc-to-stop while a computer-use run is active. */
   computerUseSetActive: (active: boolean) =>
     invoke<void>("computer_use_set_active", { active }),
+  /** 接管控制 / 交还：用户接管期间，Agent 对这一页的所有操作都被后端拒绝。 */
+  browserAgentSetUserControl: (id: string, active: boolean) =>
+    invoke<void>("browser_agent_set_user_control", { id, active }),
+  /** 运行结束但页面留着给用户看：立刻作废这一页的运行令牌。 */
+  browserAgentRevoke: (id: string) => invoke<void>("browser_agent_revoke", { id }),
   /** 任务工作台 agent 节点：原生桥（事件走 mission-agent://event）。 */
   missionAgentStart: (args: {
     /** 前端预生成的 runId（mission- 前缀）；先注册监听再 invoke。 */
@@ -2000,6 +2010,8 @@ export const ipc = {
     providerId: string | null;
     permissionMode: string;
     memoryBot: string | null;
+    /** 例行任务运行前用户确认过的浏览器页；不用浏览器时省略。 */
+    browserTab?: string | null;
   }) => invoke<BotTurnStarted>("bot_agent_start", args),
   /** 一句话 → 定时任务草稿：零工具纯文本轮次（runId 前缀 botteam-parse-）。 */
   botTeamParseStart: (args: {

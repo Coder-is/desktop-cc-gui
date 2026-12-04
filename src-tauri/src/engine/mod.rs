@@ -179,6 +179,10 @@ pub struct SendRequest {
     /// `--append-system-prompt`）。None 或 trim 后为空 ⇒ 不传该参数、行为不变。
     /// prepare_launch 只为 claude 引擎从全局设置填入，其它引擎恒为 None。
     pub append_system_prompt: Option<String>,
+    /// 让 Agent 使用浏览器：本次运行可以驱动的那一个应用内浏览器页（令牌
+    /// 只绑定这一页，见 browser_agent.rs）。只有用户在对话里开启并且引擎
+    /// 能挂 MCP 时才由 prepare_launch 填入；引擎兑现不了直接拒绝。
+    pub browser: Option<crate::browser_agent::BrowserBinding>,
 }
 pub struct BuiltCommand {
     pub command: Command,
@@ -271,6 +275,12 @@ pub trait Engine: Send + Sync {
     /// one launch. Same mechanism as computer use; a false answer means the
     /// prompt block still carries MEMORY/USER but no tool claims to write.
     fn supports_memory(&self) -> bool {
+        false
+    }
+    /// Whether the engine can mount the app's agent-browser MCP server
+    /// (`--browser-mcp`) for one launch, with the run token in the server's
+    /// env. Same launch-flag mechanism as memory.
+    fn supports_browser_use(&self) -> bool {
         false
     }
     /// Mount the user's「按需启动」MCP entries for this launch: re-point each
@@ -421,6 +431,9 @@ pub struct EngineInfo {
     /// Whether the engine can mount the per-bot memory tool. The send path
     /// reads it so a bot's memory guide only promises a tool that exists.
     pub supports_memory: bool,
+    /// Whether a browser-enabled conversation can send on this engine
+    /// (the composer refuses up front instead of a silent text-only turn).
+    pub supports_browser_use: bool,
     /// Whether this engine supports reasoning effort configuration.
     pub supports_effort: bool,
     /// Whether this engine can enforce a per-call tool whitelist (mission
@@ -511,6 +524,7 @@ fn list_engines_blocking() -> Vec<EngineInfo> {
                 supports_images: engine.supports_images(),
                 supports_computer_use: engine.supports_computer_use(),
                 supports_memory: engine.supports_memory(),
+                supports_browser_use: engine.supports_browser_use(),
                 supports_effort: engine.supports_effort(),
                 supports_tool_constraints: engine.supports_tool_constraints(),
                 permissions: engine
@@ -571,6 +585,7 @@ fn prepare_launch(
     provider_id: Option<String>,
     computer_use: Option<bool>,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
     allowed_tools: Option<Vec<String>>,
     no_tools: bool,
     wsl: bool,
@@ -585,6 +600,22 @@ fn prepare_launch(
     // 拒绝,而不是挂一个起不来的服务器让模型自己发现工具不存在。
     if wsl && memory_bot.as_deref().is_some_and(|id| !id.trim().is_empty()) {
         return Err("记忆工具不支持远程工作区(WSL):注入的是本机程序".into());
+    }
+    let browser_tab = browser_tab
+        .map(|tab| tab.trim().to_string())
+        .filter(|tab| !tab.is_empty());
+    // 浏览器工具同理：用户明确开了它，引擎或场景兑现不了就直接拒绝，不能
+    // 静默退化成一轮看不到浏览器的普通对话。
+    if browser_tab.is_some() {
+        if wsl {
+            return Err("浏览器工具不支持远程工作区(WSL):注入的是本机程序".into());
+        }
+        if !engine_impl.supports_browser_use() {
+            return Err(format!("engine {engine} cannot use the in-app browser"));
+        }
+        if no_tools || allowed_tools.is_some() {
+            return Err("read-only or tool-less runs cannot use the in-app browser".into());
+        }
     }
     // 工具白名单是硬约束：引擎不能兑现就直接拒绝启动（不降级为无约束）。
     let allowed_tools = match allowed_tools {
@@ -692,6 +723,12 @@ fn prepare_launch(
         } else {
             None
         },
+        // Issued only after the checks above: issuing revokes the previous
+        // run's token for this tab, which a refused send must not do.
+        browser: browser_tab
+            .as_deref()
+            .map(crate::browser_agent::issue_binding)
+            .transpose()?,
     };
     let bin = engine_bin(&settings, engine);
     // Host-transport engines spawn through their driver instead: codex/grok
@@ -789,6 +826,7 @@ pub async fn send_message(
     run_id: Option<String>,
     computer_use: Option<bool>,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
 ) -> Result<SendResult, String> {
     send_message_inner(
         &state,
@@ -806,6 +844,7 @@ pub async fn send_message(
         run_id,
         computer_use,
         memory_bot,
+        browser_tab,
     )
     .await
 }
@@ -849,6 +888,7 @@ pub(crate) async fn plugin_agent_send(
         permission,
         provider_id,
         Some(run_id),
+        None,
         None,
         None,
         allowed_tools,
@@ -914,6 +954,7 @@ pub(crate) async fn mission_agent_send(
         Some(run_id),
         None,
         None,
+        None,
         allowed_tools,
         false,
     )
@@ -944,6 +985,7 @@ pub(crate) async fn bot_team_agent_send(
     provider_id: Option<String>,
     run_id: String,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
     allowed_tools: Option<Vec<String>>,
 ) -> Result<SendResult, String> {
     send_message_inner_with_sink(
@@ -963,6 +1005,7 @@ pub(crate) async fn bot_team_agent_send(
         Some(run_id),
         None,
         memory_bot,
+        browser_tab,
         allowed_tools,
         false,
     )
@@ -1002,6 +1045,7 @@ pub(crate) async fn translate_text_send(
         None,
         None,
         None,
+        None,
         true,
     )
     .await
@@ -1024,6 +1068,7 @@ pub async fn send_message_inner(
     run_id: Option<String>,
     computer_use: Option<bool>,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
 ) -> Result<SendResult, String> {
     send_message_inner_with_sink(
         state,
@@ -1042,6 +1087,7 @@ pub async fn send_message_inner(
         run_id,
         computer_use,
         memory_bot,
+        browser_tab,
         None,
         false,
     )
@@ -1066,6 +1112,7 @@ async fn send_message_inner_with_sink(
     run_id: Option<String>,
     computer_use: Option<bool>,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
     allowed_tools: Option<Vec<String>>,
     no_tools: bool,
 ) -> Result<SendResult, String> {
@@ -1075,7 +1122,11 @@ async fn send_message_inner_with_sink(
     // Chat sends only: plugin and mission turns report on their own event
     // streams, and the idle process reports on the chat one. Computer-use
     // sends must launch fresh — the driver is mounted via launch flags.
-    if engine == "claude" && Arc::ptr_eq(&sink, &state.sink) && computer_use != Some(true) {
+    if engine == "claude"
+        && Arc::ptr_eq(&sink, &state.sink)
+        && computer_use != Some(true)
+        && browser_tab.is_none()
+    {
         let workspace = PathBuf::from(&workspace_path);
         let images = image_paths.clone().unwrap_or_default();
         let effective = effective_prompt(&prompt, prompt_contributions.clone());
@@ -1086,8 +1137,9 @@ async fn send_message_inner_with_sink(
             provider_id: provider_id.clone(),
             memory_bot: memory_bot.clone(),
             allowed_tools: allowed_tools.clone(),
-            // Only non-computer-use sends reach this branch.
+            // Only non-computer-use, non-browser sends reach this branch.
             computer_use: false,
+            browser_tab: None,
         };
         if let Some(live_run) = deliver_to_idle_followup(
             &state.processes,
@@ -1168,6 +1220,7 @@ async fn send_message_inner_with_sink(
         reader_abort,
         computer_use,
         memory_bot,
+        browser_tab,
         allowed_tools,
         no_tools,
     )
@@ -1235,6 +1288,7 @@ async fn send_reserved(
     reader_abort: Arc<std::sync::OnceLock<tokio::task::AbortHandle>>,
     computer_use: Option<bool>,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
     allowed_tools: Option<Vec<String>>,
     no_tools: bool,
 ) -> Result<SendResult, String> {
@@ -1263,6 +1317,7 @@ async fn send_reserved(
         provider_id,
         computer_use,
         memory_bot,
+        browser_tab,
         allowed_tools,
         no_tools,
         wsl_tp.is_some(),
@@ -1493,6 +1548,7 @@ async fn send_reserved(
                     memory_bot: launch.req.memory_bot.clone(),
                     allowed_tools: launch.req.allowed_tools.clone(),
                     computer_use: launch.req.computer_use == Some(true),
+                    browser_tab: launch.req.browser.as_ref().map(|b| b.tab_id.clone()),
                 }
             }),
         },
@@ -2236,6 +2292,7 @@ mod codebuddy_launch_tests {
             None,
             None,
             None,
+            None,
             false,
             false,
         )
@@ -2340,6 +2397,7 @@ mod permission_tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         }
     }
 
@@ -2571,6 +2629,66 @@ mod permission_tests {
         assert!(!off.iter().any(|a| a.starts_with("mcp__")));
     }
 
+    /// 浏览器工具：令牌在 MCP 条目的 env 里，必须经私有文件交给
+    /// --mcp-config，绝不出现在 argv；工具预批准；文件随运行结束清理。
+    #[test]
+    fn claude_browser_mounts_through_a_private_file_and_keeps_the_token_off_argv() {
+        // app_home() follows HOME; hold the lock other tests take while they
+        // point HOME at a scratch directory.
+        let _home = crate::paths::HOME_ENV_LOCK.lock();
+        let binding = crate::browser_agent::issue_binding("engine-test-tab").unwrap();
+        let mut request = req(None);
+        request.browser = Some(binding.clone());
+        let built = claude::ClaudeEngine::new()
+            .build_command(&request, "fake-bin")
+            .unwrap();
+        let args: Vec<String> = built
+            .command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            !args.iter().any(|a| a.contains(&binding.token)),
+            "run token leaked to argv: {args:?}"
+        );
+        let at = args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .unwrap_or_else(|| panic!("{args:?}"));
+        let path = PathBuf::from(&args[at + 1]);
+        assert!(built.cleanup_files.contains(&path), "staged file must be cleaned up");
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let server = &config["mcpServers"]["ccgui-browser"];
+        assert_eq!(server["args"], serde_json::json!(["--browser-mcp"]));
+        assert_eq!(
+            server["env"][crate::browser_agent::TOKEN_ENV],
+            binding.token.as_str()
+        );
+        let tools_at = args
+            .iter()
+            .position(|a| a == "--allowedTools")
+            .unwrap_or_else(|| panic!("{args:?}"));
+        assert!(
+            args[tools_at + 1..].contains(&"mcp__ccgui-browser".to_string()),
+            "{args:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+        crate::browser_agent::revoke_tab("engine-test-tab");
+        // Off by default.
+        let off = claude::ClaudeEngine::new()
+            .build_command(&req(None), "fake-bin")
+            .unwrap();
+        assert!(off.cleanup_files.is_empty());
+    }
+
+    #[test]
+    fn engines_that_cannot_mount_mcp_do_not_claim_browser_support() {
+        assert!(claude::ClaudeEngine::new().supports_browser_use());
+        assert!(!pi_family::pi().supports_browser_use());
+        assert!(!pi_family::omp().supports_browser_use());
+    }
+
     #[test]
     fn codex_memory_mounts_tool_mcp_through_process_overrides() {
         let mut request = req(None);
@@ -2615,6 +2733,7 @@ mod permission_tests {
             supports_images: true,
             supports_computer_use: true,
             supports_memory: true,
+            supports_browser_use: false,
             supports_effort: true,
             supports_tool_constraints: false,
             permissions: vec!["auto".into()],
@@ -3043,6 +3162,7 @@ mod retry_lifecycle_tests {
             memory_bot: None,
             allowed_tools: None,
             computer_use: false,
+            browser_tab: None,
         }
     }
 
@@ -3595,6 +3715,40 @@ mod retry_lifecycle_tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("parked computer-use run was not killed");
+    }
+
+    /// Same rule for the agent browser: the tools and the run token are
+    /// launch-time state, so a send without (or with another) browser tab
+    /// must not be written into a process that has them mounted.
+    #[tokio::test]
+    async fn plain_send_never_reuses_a_parked_browser_process() {
+        let registry = Arc::new(ProcessRegistry::default());
+        let mut child = idle_followup_child_with(
+            &registry,
+            "browser-run",
+            "s-browser",
+            registry::FollowupPrefs {
+                browser_tab: Some("tab-1".into()),
+                ..test_followup_prefs()
+            },
+        )
+        .await;
+        let delivered =
+            deliver_to_idle_followup(&registry, Some("s-browser"), &test_followup_prefs(), || {
+                panic!("the prompt must not reach the browser-enabled process")
+            })
+            .await
+            .unwrap();
+        assert_eq!(delivered, None);
+        let killed = registry.get("browser-run").unwrap().killed;
+        for _ in 0..100 {
+            if killed.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = child.kill().await;
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("parked browser run was not killed");
     }
 
     /// The first turn settles at its own result even with a task pending, so

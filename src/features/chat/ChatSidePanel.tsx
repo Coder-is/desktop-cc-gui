@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { PluginBoundary } from "@/features/plugins/boundary/PluginBoundary";
 import { pluginIdFromRegistryKey } from "@ccgui/plugin-sdk";
 import { cx } from "@/utils/cx";
-import { ChangesTab } from "./panel-tabs";
+import { AgentBrowserTab, ChangesTab } from "./panel-tabs";
 import { resolveActivePanelTab, useSortedPanelTabs } from "./use-panel-tabs";
 import type { ActiveSession } from "./store";
 
@@ -76,8 +76,11 @@ export function ChatSidePanel({
       >
         {panelTabs.map((tab) => {
           const TabComponent = tab.component;
+          const tabVisible = !panelCollapsed && activeTab === tab.id;
           const panel = tab.id === "changes" && TabComponent === ChangesTab ? (
-            <ChangesTab workspacePath={active.workspacePath} visible={!panelCollapsed && activeTab === tab.id} />
+            <ChangesTab workspacePath={active.workspacePath} visible={tabVisible} />
+          ) : TabComponent === AgentBrowserTab ? (
+            <AgentBrowserTab workspacePath={active.workspacePath} visible={tabVisible} />
           ) : (
             <TabComponent workspacePath={active.workspacePath} />
           );

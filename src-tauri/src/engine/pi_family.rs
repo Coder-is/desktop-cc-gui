@@ -1421,6 +1421,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         }
     }
 
@@ -2572,6 +2573,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = engine.build_command(&req, "omp").unwrap();
         let args: Vec<String> = built
@@ -2604,6 +2606,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = engine.build_command(&req, "omp").unwrap();
         let payload = built.stdin_payload.expect("rpc stdin payload");
@@ -2663,6 +2666,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = engine.build_command(&req, "omp").unwrap();
         let args: Vec<String> = built

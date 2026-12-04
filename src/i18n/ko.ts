@@ -1277,7 +1277,28 @@ export const ko: Messages = {
     goForward: "앞으로",
     reload: "새로고침",
     openExternal: "시스템 브라우저에서 열기",
-    desktopOnly: "브라우저 탭은 데스크톱에서만 사용할 수 있습니다"
+    desktopOnly: "브라우저 탭은 데스크톱에서만 사용할 수 있습니다",
+    agentTab: "브라우저",
+    agentToggle: "에이전트가 브라우저 사용",
+    agentOffDescription:
+      "켜면 이 대화의 에이전트가 여기에서 웹페이지를 열고, 내용을 읽고, 클릭하고 양식을 채울 수 있습니다. 모든 단계를 볼 수 있으며 언제든지 직접 제어할 수 있습니다.",
+    agentRiskNote:
+      "에이전트는 이 브라우저에 로그인된 계정을 사용하며, 페이지의 글이 에이전트를 속이려 할 수도 있습니다. 결제, 삭제, 게시, 메시지 전송처럼 되돌릴 수 없는 작업 전에는 먼저 묻도록 지시되어 있지만, 작업을 계속 지켜봐 주세요.",
+    agentReady: "에이전트가 이 페이지를 사용할 수 있음",
+    agentWorking: "에이전트가 작업 중…",
+    agentUserControl: "직접 제어 중, 에이전트 일시 중지",
+    agentTakeOver: "직접 제어",
+    agentHandBack: "에이전트에게 돌려주기",
+    agentControlFailed: "제어 전환 실패: {{error}}",
+    agentNoSession: "대화를 열면 여기에서 에이전트가 브라우저를 사용하게 할 수 있습니다.",
+    agentDesktopOnly: "에이전트 브라우저는 데스크톱에서만 사용할 수 있습니다.",
+    agentUnsupportedEngine:
+      "현재 엔진은 브라우저 도구를 사용할 수 없습니다. Claude Code, CodeBuddy 또는 Codex로 전환하거나 브라우저 패널에서 「에이전트가 브라우저 사용」을 끄세요.",
+    agentSourceLabel: "브라우저 출처",
+    agentSourceConversation: "현재 대화",
+    agentSourceRoutine: "루틴: {{name}}",
+    agentRoutineFinished: "루틴이 끝나 에이전트가 더 이상 이 페이지를 사용하지 않습니다",
+    agentRoutineClose: "페이지 닫기"
   },
   files: {
     tab: "파일",
@@ -2683,6 +2704,16 @@ export const ko: Messages = {
     confirmClear: "“{{name}}”의 모든 메시지를 지울까요? 멤버는 처음부터 다시 시작하며 이전 맥락은 사라집니다.",
     confirmDeleteGroup: "그룹 채팅 “{{name}}”과 모든 메시지를 삭제할까요? 되돌릴 수 없습니다.",
     confirmDeleteRoutine: "루틴 “{{name}}”과 실행 기록을 삭제할까요? 되돌릴 수 없습니다.",
+    routineUsesBrowser: "브라우저 사용",
+    routineUsesBrowserDesc:
+      "실행 중에 봇이 브라우저 패널에서 웹페이지를 열고, 클릭하고 양식을 채울 수 있으며, 앱 내 브라우저에 로그인된 계정을 사용합니다. 매번 실행 전에 확인을 요청하며, 10분 안에 응답이 없으면 그 실행은 건너뜁니다.",
+    browserNeedsWrite: "읽기 전용 봇은 브라우저를 사용할 수 없습니다. 이 봇의 권한을 자동(안전) 또는 전체로 바꾸세요.",
+    browserDeclined: "브라우저 사용이 확인되지 않아 이번 실행을 건너뛰었습니다.",
+    browserConfirmTitle: "“{{bot}}”이(가) 루틴 “{{routine}}”에서 브라우저를 사용하도록 허용할까요?",
+    browserConfirmDetail:
+      "브라우저 패널에서 웹페이지를 조작하며, 앱 내 브라우저에 로그인된 계정을 사용합니다. 언제든지 직접 제어할 수 있습니다. 이번 실행에만 적용되며, 10분 안에 응답이 없으면 실행을 건너뜁니다.",
+    browserConfirmAllow: "이번 실행 허용",
+    browserConfirmNotify: "루틴이 브라우저를 사용하려고 확인을 기다리고 있습니다.",
     needsYou: "확인 필요",
     needsYouShort: "답장",
     you: "나",

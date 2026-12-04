@@ -2012,6 +2012,7 @@ pub(crate) async fn run_plan_decision(
         allowed_tools: None,
         no_tools: false,
         append_system_prompt: None,
+        browser: None,
     };
     let mut built = super::codex::CodexEngine.host_command(&req, &bin)?;
     built.command.current_dir(&req.workspace);
@@ -2357,6 +2358,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         assert!(crate::engine::codex::CodexEngine
             .build_command(&request, &bin)
@@ -2444,6 +2446,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = BuiltCommand {
             command,
@@ -2814,6 +2817,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
                 allowed_tools: None,
                 no_tools: false,
                 append_system_prompt: None,
+                browser: None,
             };
             let decision = (mode == "decision").then(|| DecisionCheck {
                 mode: "default",

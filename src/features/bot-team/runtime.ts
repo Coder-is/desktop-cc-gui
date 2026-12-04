@@ -8,6 +8,16 @@ import { buildBotPromptBlock } from "@/features/bots/bot-block";
 import { engineSupportsMemory } from "@/features/bots/memory";
 import { useChatStore } from "@/features/chat/store";
 import { BotTurnCancelled, runBotTurn } from "./agent-run";
+import { confirmRoutineBrowser } from "./browser-confirm";
+import {
+  AGENT_BROWSER_PANEL_MIN_WIDTH,
+  AGENT_BROWSER_PANEL_TAB,
+  agentBrowserRefusalKey,
+  beginRoutineBrowser,
+  endRoutineBrowser,
+  getRoutineBrowser,
+} from "@/features/browser/agent-browser";
+import { requestPanelTab } from "@/features/chat/use-layout-panels";
 import { runRotation, USER_HANDLE, type GroupMember } from "./group-chat";
 import { dueSlot } from "./schedule";
 import { useBotTeamStore } from "./store";
@@ -134,6 +144,29 @@ async function executeRoutine(routine: BotRoutine, trigger: RoutineTrigger): Pro
     return;
   }
   const engine = routine.engine || defaultEngineFor(bot);
+  // 使用浏览器（例行任务设置里开启）：每次运行前先问用户，拒绝或超时就
+  // 记为取消，不会在没人确认的情况下用已登录的浏览器去操作网页。
+  let browserTab: string | null = null;
+  if (getRoutineBrowser(routine.id).enabled) {
+    const mode = bot.runtime.permissionMode;
+    if (!mode || mode === "ask") {
+      await finish("error", "", i18n.t("botTeam.browserNeedsWrite"), null);
+      return;
+    }
+    const refusal = agentBrowserRefusalKey(engines(), engine);
+    if (refusal) {
+      await finish("error", "", i18n.t(refusal), null);
+      return;
+    }
+    void notifyBrowserConfirm(`${bot.name} · ${routine.name}`);
+    const allowed = await confirmRoutineBrowser({ botName: bot.name, routineName: routine.name });
+    if (!allowed) {
+      await finish("cancelled", "", i18n.t("botTeam.browserDeclined"), null);
+      return;
+    }
+    browserTab = beginRoutineBrowser(routine.id, `${bot.name} · ${routine.name}`);
+    requestPanelTab(AGENT_BROWSER_PANEL_TAB, { minWidth: AGENT_BROWSER_PANEL_MIN_WIDTH });
+  }
   let handle: ReturnType<typeof runBotTurn> | null = null;
   try {
     const block = await botPromptBlock(bot, engine);
@@ -146,6 +179,7 @@ async function executeRoutine(routine: BotRoutine, trigger: RoutineTrigger): Pro
       providerId: routine.providerId ?? null,
       permissionMode: bot.runtime.permissionMode,
       memoryBot: memoryBotFor(bot, engine),
+      browserTab,
     });
     useBotTeamStore.getState().setRunning(routine.id, { runId: run.id, interrupt: handle.interrupt });
     const result = await handle.promise;
@@ -158,6 +192,26 @@ async function executeRoutine(routine: BotRoutine, trigger: RoutineTrigger): Pro
     }
     await finish("error", "", errorText(error), null);
     void notify("error", `${bot.name} · ${routine.name}`, errorText(error), `routine-${routine.id}`);
+  } finally {
+    // The run is over either way: its token dies now; the page stays for
+    // the user to look at until they close it.
+    if (browserTab) endRoutineBrowser(browserTab);
+  }
+}
+
+/** The run is waiting for the user's OK: say so even if the app is in the
+ *  background (same switch as other "needs your answer" notifications). */
+async function notifyBrowserConfirm(title: string): Promise<void> {
+  try {
+    const prefs = await getNotificationPreferences();
+    if (!prefs.enabled || !prefs.onQuestion) return;
+    await sendOSNotification({
+      title,
+      body: i18n.t("botTeam.browserConfirmNotify"),
+      tag: `routine-browser-${title}`,
+    });
+  } catch (error) {
+    console.warn("[bot-team] notification failed", error);
   }
 }
 

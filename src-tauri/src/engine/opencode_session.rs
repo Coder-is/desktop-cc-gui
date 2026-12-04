@@ -944,6 +944,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let turn = tokio::spawn(run_server_turn_with_probe_port(
             core,

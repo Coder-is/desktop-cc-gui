@@ -17,7 +17,7 @@ pub const NAV_EVENT: &str = "browser-tab-nav";
 /// Document title changes (fires on load and on SPA title updates).
 pub const TITLE_EVENT: &str = "browser-tab-title";
 
-fn label(id: &str) -> String {
+pub(crate) fn label(id: &str) -> String {
     format!("{LABEL_PREFIX}{id}")
 }
 /// The embedded browser has no window to open into, so links that ask for
@@ -56,7 +56,7 @@ const LINK_ROUTING_SCRIPT: &str = r#"
 
 /// Webview labels are global per app; keep ids to a safe alphabet so a
 /// malformed id can never collide with another webview's label.
-fn validate_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.len() > 64
         || !id
@@ -164,6 +164,9 @@ fn create_browser_webview(
 #[tauri::command]
 pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
     validate_id(&id)?;
+    // A closed tab can no longer be driven by an agent run: drop its tokens
+    // (and any takeover flag) before the webview goes away.
+    crate::browser_agent::revoke_tab(&id);
     // Closing an already-closed tab is fine (React unmount races a tab
     // close from another entry point).
     if let Some(webview) = app.get_webview(&label(&id)) {

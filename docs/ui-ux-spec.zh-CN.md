@@ -92,6 +92,9 @@
 
 - **电脑操控逐次开启，不做全局开关**：`/ccgui-cua <任务>`（`app-commands.ts` 的 `parseAppCommand`）只为那一次发送挂载驱动（`send` 的 `SendOptions.computerUse`），排队消息带着同一标志（`QueuedMessage.computerUse`）——机器输入被预授权，不能从一条普通消息间接触达。设置页 `ComputerUseSection.tsx` 只给权限状态与授权引导，不放 on/off 开关。
 - **引擎不支持电脑操控时必须明说**：`engineSupportsComputerUse` 读引擎能力位（`EngineInfo.supportsComputerUse`），为假时发送前拒绝并在会话错误条给出原因，不静默降级成普通对话；设置页按引擎列出支持情况（判定用精确文案，不能按“支持”子串误判“不支持”）。
+- **让 Agent 使用浏览器：按对话开启，开着就必须兑现**：开关在聊天右侧面板「浏览器」页签（`AgentBrowserPanel.tsx`），按会话保存（`agent-browser.ts` 的 `ccgui-next.chat.agentBrowserBySession`，首次发送换成原生会话 id 时由 `migrateAgentBrowser` 跟过去），每个对话一个独立页面。开着时每次发送都带上该页 id（`sendMessage` 的 `browserTab`），引擎不能挂浏览器工具（`EngineInfo.supportsBrowserUse` 为假）或在 Web 访问端时，发送前拒绝并在会话错误条给出原因，不静默降级成看不到浏览器的普通对话（`agentBrowserRefusalKey`）。关闭开关会关闭该页（后端同时作废运行令牌）。正在看的对话发送或 Agent 在它的页面上动作时，面板自动展开并切到「浏览器」页签，宽度至少 `AGENT_BROWSER_PANEL_MIN_WIDTH`（560px，面板最大宽度因此放宽到 900px）；后台对话不抢面板。回归：`agent-browser-send.test.ts`、`agent-browser.test.ts`。
+- **接管控制必须由后端兑现后才显示**：状态条三态（Agent 可以操作 / Agent 正在操作… / 你正在控制，Agent 已暂停），文字 + 圆点，不只靠颜色；「正在操作」由后端每次动作的 `browser-agent-activity` 事件点亮，`AGENT_ACTIVITY_WINDOW_MS`（4 秒）后自动熄灭。「接管控制 / 交还给 Agent」先调 `browser_agent_set_user_control`，成功后才改界面；失败保持原状态并显示错误（`role=alert`），不能出现界面说已接管而后端仍放行的情况。回归：`AgentBrowserPanel.test.tsx`。
+- **例行任务使用浏览器：每次运行都先确认**：例行任务编辑器的「使用浏览器」开关只表示意图（只读权限的 Bot 置灰并说明原因）；每次运行前弹 `RoutineBrowserConfirmHost` 确认框（打开时不聚焦「允许这次运行」，防止误按 Enter 把已登录的浏览器交给后台任务），并按「提问」通知开关发系统通知；10 分钟（`ROUTINE_BROWSER_CONFIRM_TIMEOUT_MS`）无人确认按拒绝处理，本次运行记为取消，不会挂住同一个 Bot 后面的任务。允许后该运行的页面出现在「浏览器」页签顶部的来源切换里（当前对话 / 例行任务：名称），运行结束立即作废令牌，页面保留并标「已结束」，由用户「关闭页面」。回归：`browser-confirm.test.ts`、`AgentBrowserPanel.test.tsx`。
 - **权限行读真实系统状态**：`computer_use_permission_status` 决定已授权/未授权，`osPermissionsRequired` 为假（Windows/Linux）时显示“无需额外授权”而非未授权行，不追一条系统从不要的授权；macOS 的授权入口是「打开系统设置」按钮深链到对应面板（`computer_use_open_permission_settings`），页面不提供拖拽 App 图标的引导，也不暗示点一下就能自动授予。
 - **虚拟光标由 App 强制显示，不是设置项**：运行期间 `cu_overlay.rs` 跟随每个动作目标显示指针，模型侧没有可关闭它的工具；提示词只能说明它存在（独立驱动程序 `ccgui-computer-use` 中 mcp.rs 的 MCP `instructions`），不能决定其可见性。
 - **急停只在电脑操控回合期间武装**：`computerUseSetActive` 在发送时武装、回合终止（`engine-events.ts` 的 `done`/`error`）时解除，全局 Esc 不超出它的运行期。
@@ -369,6 +372,7 @@ Windows 桌面端在「发送系统通知」下提供「通知提示音」开关
 | 刷新用量 | `src/components/application/agent-limits/agent-limits-card.tsx` | `useRunningFeedback(refreshing)` | 带文字标签的卡片按钮，图标区放反馈 |
 | 模型目录 | `src/components/application/ai-chat/engine-model-panel.tsx` | `useActionFeedback` | — |
 | 浏览器刷新 | `src/features/browser/BrowserPane.tsx` | `useActionFeedback` | webview 无加载完成事件，对号 = 指令已下发 |
+| Agent 浏览器刷新 | `src/features/browser/AgentBrowserPanel.tsx`（复用 `BrowserPane`） | `useActionFeedback` | 右侧面板「浏览器」页签工具条，与浏览器页签同一实现；URL 写回按对话 / 例行任务保存（`onUrlChange`） |
 | HTML 预览刷新 | `src/features/files/FileEditorHeader.tsx` | `useActionFeedback({ spin: true })` | 重挂载 iframe 重新读盘；iframe 同样没有可等待的加载完成事件，对号 = 指令已下发 |
 | 文件编码切换并重读 | `src/features/files/FileEditorHeader.tsx`、`EditorPane.tsx` | 编辑器内容区加载态 | 从磁盘原始字节按选择的 UTF-8 / GBK 重读；有未保存改动时禁用 |
 | 状态栏「立即同步」 | `src/components/application/app-status-bar/app-status-bar.tsx` | `useRunningFeedback(syncing)` | 进度由 `scan://progress` 事件驱动 |
@@ -405,6 +409,7 @@ Windows 桌面端在「发送系统通知」下提供「通知提示音」开关
 
 | 版本 | 时间 | 内容 |
 |---|---|---|
+| v1.40 | 2026-12-03 | 让 Agent 使用浏览器：聊天右侧面板新增「浏览器」页签，按对话开启后 Agent 可在该页打开网页、读取页面、点击与填写表单，状态条显示 Agent 可以操作 / 正在操作 / 你正在控制，可随时「接管控制 / 交还给 Agent」（后端兑现后才改界面）；引擎不支持时发送前拒绝；面板最大宽度放宽到 900px，打开浏览器页签时至少 560px。例行任务可开「使用浏览器」，每次运行前确认、10 分钟无人确认即跳过，运行页面出现在来源切换里，结束后作废令牌、页面保留待关闭。见 §3、§7。 |
 | v1.39 | 2026-11-23 | 工具生成的图片直接显示在对话里，覆盖所有引擎：出图类工具的图片在折叠的工具组下方直接显示，其它工具的图片在展开详情里显示缩略图并隐去 base64；新增只读命令 `read_tool_image`（位图、各引擎专用出图目录，不放行引擎 home）；Codex 历史还原生成图片。§3 补规则 |
 | v1.38 | 2026-11-22 | 账号：侧栏左下角「设置」行换成账号入口（头像 + 名字 / 登录 / 注册），菜单含个人资料、设置、退出登录，打开菜单不发请求；设置分区「ccpl 账号」改名「账号」，登录后显示个人资料头部、用量统计条、Token 活动热力图与按 CLI / 模型明细（本机 CLI 日志，未登录后端拒绝查询）。§3 补两条规则，§7 登记「刷新统计」 |
 | v1.37 | 2026-11-20 | 新增内测「Bot 团队」：Bot 定时任务（每 N 分钟 / 每天 / 每周、一句话创建、运行记录、错过补跑、多窗口认领）、Bot 群聊（@ 点名、`[PASS]`、@user 停下、轮数与条数上限、停止与暂停成员）、周日历；后台轮次按 Bot 权限映射（「每次询问」只读、做不到就拒绝）；关闭开关不挂调度器。中心区互斥清单加入 Bot 团队。§3 补规则 |

@@ -804,6 +804,9 @@ pub(super) async fn dispatch(
                 a.run_id,
                 remote_computer_use(a.computer_use),
                 a.memory_bot,
+                // The agent browser is a desktop panel the user watches and
+                // can take over; a remote client never mounts it.
+                None,
             )
             .await)
         }

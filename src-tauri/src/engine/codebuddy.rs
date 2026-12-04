@@ -210,6 +210,10 @@ impl Engine for CodeBuddyEngine {
         true
     }
 
+    fn supports_browser_use(&self) -> bool {
+        true
+    }
+
     fn supports_memory(&self) -> bool {
         true
     }
@@ -283,6 +287,13 @@ impl Engine for CodeBuddyEngine {
             let spec = crate::memory::mcp::bound_spec(bot_id)?;
             mcp_servers.insert(spec.name.clone(), crate::computer_use::mcp_server_json(&spec));
             preapproved.push("mcp__ccgui-memory");
+        }
+        // Agent browser: the run token rides the server env; this whole
+        // config is staged in a private file below, never on argv.
+        if let Some(binding) = req.browser.as_ref() {
+            let spec = crate::browser_agent::mcp_spec(binding)?;
+            mcp_servers.insert(spec.name.clone(), crate::computer_use::mcp_server_json(&spec));
+            preapproved.push("mcp__ccgui-browser");
         }
         if !mcp_servers.is_empty() {
             let config = serde_json::json!({ "mcpServers": mcp_servers });
@@ -475,6 +486,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         }
     }
 

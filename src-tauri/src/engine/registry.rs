@@ -66,6 +66,10 @@ pub(crate) struct FollowupPrefs {
     /// computer-use send may continue it; any other send gets a fresh
     /// process, so the driver never outlives the send that opted in.
     pub computer_use: bool,
+    /// The browser tab the run's `ccgui-browser` server is bound to. A send
+    /// with a different (or no) tab gets a fresh process: the tools and the
+    /// run token are launch-time state.
+    pub browser_tab: Option<String>,
 }
 /// A settled run kept alive for the CLI's self-started follow-up turn.
 #[derive(Debug, Clone)]
@@ -682,6 +686,7 @@ mod registry_tests {
             memory_bot: None,
             allowed_tools: None,
             computer_use: false,
+            browser_tab: None,
         };
         registry.set_awaiting_followup("s-1", "run-1", prefs());
         registry.set_awaiting_followup("s-2", "run-2", prefs());
@@ -900,6 +905,7 @@ mod registry_tests {
             memory_bot: None,
             allowed_tools: None,
             computer_use: false,
+            browser_tab: None,
         };
         registry.set_awaiting_followup("session-b", "run-b", prefs);
         assert!(registry.live_run_ids(&asked).is_empty());

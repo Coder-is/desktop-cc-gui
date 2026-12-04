@@ -1,4 +1,11 @@
 import { ipc } from "@/lib/ipc";
+import {
+  AGENT_BROWSER_PANEL_MIN_WIDTH,
+  AGENT_BROWSER_PANEL_TAB,
+  agentBrowserRefusalKey,
+  agentBrowserTabFor,
+} from "@/features/browser/agent-browser";
+import { requestPanelTab } from "../use-layout-panels";
 import { errorText } from "@/lib/errors";
 import { newId } from "@/lib/id";
 import i18n from "@/lib/i18n";
@@ -248,6 +255,16 @@ export function createMessagingActions(
       patchSession(set, key, { error: i18n.t(cuaRefusal) });
       return;
     }
+    // 让 Agent 使用浏览器: read from the conversation's toggle at send time,
+    // so queued and re-sent messages follow the current setting. Same rule as
+    // computer use: refuse rather than run a turn without the browser the
+    // user turned on. Native compaction is housekeeping, never a browser turn.
+    const browserTab = options?.nativeCompact ? null : agentBrowserTabFor(key);
+    const browserRefusal = browserTab ? agentBrowserRefusalKey(get().engines, engine) : null;
+    if (browserRefusal) {
+      patchSession(set, key, { error: i18n.t(browserRefusal) });
+      return;
+    }
     // Resolve BEFORE the optimistic rows land: the patch below writes
     // activeModel, and a resolver reading it afterwards would see its own
     // write instead of the session's history.
@@ -424,6 +441,16 @@ export function createMessagingActions(
         workspace,
         occurredAt: new Date().toISOString(),
       });
+      // Bring the browser into view when the agent of the conversation the
+      // user is looking at gets it; a background send leaves the panel alone.
+      const activeTab = get().active;
+      if (
+        browserTab &&
+        activeTab &&
+        sessionKey(activeTab.engine, activeTab.sessionId, activeTab.workspacePath) === key
+      ) {
+        requestPanelTab(AGENT_BROWSER_PANEL_TAB, { minWidth: AGENT_BROWSER_PANEL_MIN_WIDTH });
+      }
       const result = await ipc.sendMessage({
         runId: requestedRunId,
         engine,
@@ -443,6 +470,7 @@ export function createMessagingActions(
         providerId: provider,
         computerUse: options?.computerUse === true,
         memoryBot: memoryToolAvailable ? pinnedBot.id : null,
+        browserTab,
       });
       confirmPromptContributions(promptContributions);
       if (switchEvent) {
