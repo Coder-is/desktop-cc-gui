@@ -42,3 +42,19 @@ if (needsPolyfill) {
     });
   }
 }
+
+// jsdom has no Tauri, so any test that imports ipc.ts opens the web bridge,
+// whose reconnect timer would fire after the environment is torn down
+// ("location is not defined"). Tear it down at the end of every test file.
+// Files that vi.mock the transport get the mock here; a missing export on a
+// mock factory throws, hence the try.
+import { afterAll } from "vitest";
+
+afterAll(async () => {
+  try {
+    const transport = await import("@/lib/transport");
+    transport.disposeWebBridgeForTests?.();
+  } catch {
+    // Mocked transport without the helper: nothing real to dispose.
+  }
+});

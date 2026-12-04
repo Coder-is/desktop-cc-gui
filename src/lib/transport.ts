@@ -60,9 +60,12 @@ class WebBridge {
   private retryMs = 1000;
   private versionValue: string | null = null;
   private versionWaiters: ((v: string | null) => void)[] = [];
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
   /** Connect if needed; resolves once the socket is open. */
   private ensure(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
@@ -150,7 +153,27 @@ class WebBridge {
     // Keep retrying: the desktop may have restarted the bridge.
     const delay = this.retryMs;
     this.retryMs = Math.min(this.retryMs * 2, RETRY_MAX_MS);
-    setTimeout(() => void this.ensure(), delay);
+    if (this.disposed) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.ensure();
+    }, delay);
+  }
+
+  /** Stop reconnecting and close the socket; the bridge is unusable after. */
+  dispose() {
+    this.disposed = true;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    const ws = this.ws;
+    this.ws = null;
+    this.openGate = null;
+    this.openResolve?.();
+    this.openResolve = null;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      ws.close();
+    }
   }
 
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -208,6 +231,16 @@ export function listen<T>(
 ): Promise<UnlistenFn> {
   if (!isWeb) return tauriListen<T>(name, cb);
   return (bridge ??= new WebBridge()).listen(name, (payload) => cb({ payload: payload as T }));
+}
+
+/**
+ * Test-only: tear down the web bridge (socket + reconnect timer). Under jsdom
+ * there is no Tauri, so importing ipc.ts opens a bridge whose retry timer
+ * would otherwise fire after the test environment is gone.
+ */
+export function disposeWebBridgeForTests() {
+  bridge?.dispose();
+  bridge = null;
 }
 
 /** Version reported by the bridge hello frame; null when unavailable. */
