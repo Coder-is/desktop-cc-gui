@@ -3368,6 +3368,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             session_id: None,
             workspace: std::env::temp_dir(),
             prompt: "Delegate to a sub-agent".into(),
+            append_system_prompt: None,
             prompt_contributions: Vec::new(),
             native_compact: false,
             images: Vec::new(),
@@ -3379,6 +3380,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             provider_id: None,
             computer_use: None,
             memory_bot: None,
+            browser: None,
             allowed_tools: None,
             no_tools: false,
         };
