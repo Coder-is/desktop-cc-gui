@@ -9,6 +9,7 @@ import { ActionFeedbackIcon, useActionFeedback } from "@/components/base/action-
 import { openExternal } from "@/lib/platform";
 import { isWeb } from "@/lib/transport";
 import { cx } from "@/utils/cx";
+import { onZoomChange, readZoomPct } from "@/lib/zoom";
 import { useBrowserStore, type BrowserTab } from "./store";
 import { normalizeAddress } from "./address";
 import { useBrowserOccluded } from "./occlusion";
@@ -82,9 +83,15 @@ function useWebviewSync(
     if (!el || !visible) return;
 
     let disposed = false;
+    // getBoundingClientRect is in CSS px of the main webview, but the native
+    // child webview is placed in window logical px. With interface zoom
+    // (webview.setZoom) the two differ by the zoom factor; unscaled, the page
+    // drifts over the toolbar and tab strip, and since nothing HTML can paint
+    // over a native webview the back / close buttons become unclickable.
     const rectOf = () => {
       const r = el.getBoundingClientRect();
-      return { x: r.left, y: r.top, width: r.width, height: r.height };
+      const z = readZoomPct() / 100;
+      return { x: r.left * z, y: r.top * z, width: r.width * z, height: r.height * z };
     };
     const sync = () => {
       if (disposed) return;
@@ -124,11 +131,15 @@ function useWebviewSync(
     const observer = new ResizeObserver(sync);
     observer.observe(el);
     window.addEventListener("resize", sync);
+    // A zoom change rescales CSS px against logical px; the CSS rect may not
+    // change enough for ResizeObserver to fire, so re-sync explicitly.
+    const offZoom = onZoomChange(() => requestAnimationFrame(sync));
 
     return () => {
       disposed = true;
       observer.disconnect();
       window.removeEventListener("resize", sync);
+      offZoom();
       // Hidden, not closed: the page (scroll position, login, media state)
       // survives tab switches. Closing happens in the store's closeTab.
       void setBrowserWebviewVisible(id, false);

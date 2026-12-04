@@ -31,6 +31,9 @@ export function createBrowserWebview(id: string, url: string, rect: WebviewRect)
 
 export async function closeBrowserWebview(id: string): Promise<void> {
   if (isWeb) return Promise.resolve();
+  // Hide first so the page stops covering the app right away, even if the
+  // pending create below is slow to settle.
+  void invoke<void>("browser_set_visible", { id, visible: false }).catch(() => {});
   // Creating is async now; a tab can be closed before add_child settles. Wait
   // for that create so the new native webview cannot outlive its tab.
   await pendingCreates.get(id)?.catch(() => {});

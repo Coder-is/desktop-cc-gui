@@ -31,6 +31,7 @@ vi.mock("./webview", () => ({
 }));
 
 import { BrowserPane } from "./BrowserPane";
+import { ZOOM_KEY } from "@/lib/zoom";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -133,6 +134,33 @@ describe("BrowserPane webview sync while the native create is pending", () => {
 
     expect(mocks.setBounds).toHaveBeenLastCalledWith("b1", { x: 0, y: 44, width: 900, height: 600 });
     expect(mocks.setVisible).toHaveBeenLastCalledWith("b1", true);
+  });
+
+  it("places the native webview in logical px when the interface is zoomed", async () => {
+    // Regression: at 125% zoom the CSS rect was sent as-is, so the page sat
+    // up-left of the pane and covered the toolbar and tab close button.
+    localStorage.setItem(ZOOM_KEY, "125");
+    try {
+      const creation = deferred();
+      mocks.create.mockReturnValue(creation.promise);
+      render(true);
+      await land(creation);
+
+      expect(mocks.create).toHaveBeenCalledWith("b1", TAB.url, {
+        x: 12.5,
+        y: 25,
+        width: 800,
+        height: 600,
+      });
+      expect(mocks.setBounds).toHaveBeenLastCalledWith("b1", {
+        x: 12.5,
+        y: 25,
+        width: 800,
+        height: 600,
+      });
+    } finally {
+      localStorage.removeItem(ZOOM_KEY);
+    }
   });
 
   it("does not report the expected not-found from a resize before the create lands", async () => {

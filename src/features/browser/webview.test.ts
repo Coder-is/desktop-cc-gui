@@ -55,17 +55,24 @@ describe("browser webview IPC", () => {
           finish = resolve;
         }),
       )
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
     const creation = createBrowserWebview("tab-close-race", "https://example.com", rect);
     const closing = closeBrowserWebview("tab-close-race");
 
-    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    // Hidden immediately so the page stops covering the app, but the close
+    // itself waits for the create.
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "browser_set_visible", {
+      id: "tab-close-race",
+      visible: false,
+    });
     finish();
     await creation;
     await closing;
 
-    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "browser_close", { id: "tab-close-race" });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(3, "browser_close", { id: "tab-close-race" });
   });
 
   it("navigates only after a pending create lands", async () => {
