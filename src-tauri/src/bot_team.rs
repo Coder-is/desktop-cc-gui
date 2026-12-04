@@ -734,6 +734,8 @@ pub struct BotTurnRequest {
     /// Bot 的权限设置："ask" | "auto-safe" | "full"。
     pub permission_mode: String,
     pub memory_bot: Option<String>,
+    /// 用户在运行前确认过的浏览器页（定时任务「使用浏览器」）；None = 不挂。
+    pub browser_tab: Option<String>,
 }
 
 /// 启动一个 Bot 后台轮次。只依赖 AppState（命令与集成测试共用，测试用
@@ -752,6 +754,7 @@ pub async fn start_bot_turn(
         provider_id,
         permission_mode,
         memory_bot,
+        browser_tab,
     } = req;
     if !owns_run_id(&run_id) || run_id.starts_with(PARSE_RUN_ID_PREFIX) {
         return Err(format!("run id {run_id:?} is not a bot team run id"));
@@ -773,6 +776,11 @@ pub async fn start_bot_turn(
         .filter(|b| !b.trim().is_empty())
         .filter(|_| plan.memory);
     let memory = memory_bot.is_some();
+    let browser_tab = browser_tab.filter(|tab| !tab.trim().is_empty());
+    // 只读档（白名单 / Codex 只读）不能点网页：明说拒绝，不静默去掉浏览器。
+    if browser_tab.is_some() && !plan.memory {
+        return Err("read-only bots cannot use the browser; set the bot to auto-safe or full".into());
+    }
     let result = engine::bot_team_agent_send(
         state,
         engine,
@@ -784,6 +792,7 @@ pub async fn start_bot_turn(
         provider_id.filter(|p| !p.trim().is_empty()),
         run_id,
         memory_bot,
+        browser_tab,
         plan.allowed_tools,
     )
     .await?;
@@ -810,6 +819,7 @@ pub async fn bot_agent_start(
     provider_id: Option<String>,
     permission_mode: String,
     memory_bot: Option<String>,
+    browser_tab: Option<String>,
 ) -> Result<BotTurnStarted, String> {
     let state = app.state::<crate::AppState>();
     start_bot_turn(
@@ -824,6 +834,7 @@ pub async fn bot_agent_start(
             provider_id,
             permission_mode,
             memory_bot,
+            browser_tab,
         },
     )
     .await

@@ -103,6 +103,38 @@ fn apply_memory(cmd: &mut tokio::process::Command, req: &SendRequest) -> Result<
     Ok(())
 }
 
+/// Mount the agent-browser tools on this one launch, same `-c` mechanism.
+/// Known limit: `-c` is argv, so the per-run token is visible to same-user
+/// processes while the run lives (as the computer-use overlay token is). It
+/// is bound to one tab and dies on the next send or when the panel closes.
+fn apply_browser(cmd: &mut tokio::process::Command, req: &SendRequest) -> Result<(), String> {
+    let Some(binding) = req.browser.as_ref() else {
+        return Ok(());
+    };
+    let spec = crate::browser_agent::mcp_spec(binding)?;
+    let name = spec.name;
+    let args = spec
+        .args
+        .iter()
+        .map(|arg| toml_string(arg))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut overrides = vec![
+        format!("mcp_servers.{name}.command={}", toml_string(&spec.command)),
+        format!("mcp_servers.{name}.args=[{args}]"),
+    ];
+    for (key, value) in &spec.env {
+        overrides.push(format!(
+            "mcp_servers.{name}.env.{key}={}",
+            toml_string(value)
+        ));
+    }
+    for value in overrides {
+        cmd.arg("-c").arg(value);
+    }
+    Ok(())
+}
+
 /// Process-scoped equivalents of the provider keys formerly written into
 /// config.toml/auth.json. Explicit model/effort picks still win.
 pub(super) fn apply_channel(
@@ -282,6 +314,7 @@ impl Engine for CodexEngine {
         let mut cmd = command_for_binary(bin);
         apply_computer_use(&mut cmd, req)?;
         apply_memory(&mut cmd, req)?;
+        apply_browser(&mut cmd, req)?;
         // The native client identity (codex_app::initialize_params) makes Codex
         // treat this client as first-party, which unlocks skill MCP-dependency
         // auto-install: with approval "never" and full access, naming a skill
@@ -327,6 +360,9 @@ impl Engine for CodexEngine {
     /// The driver mounts through `-c mcp_servers.…`, which both the
     /// app-server and the exec subcommand accept (see apply_computer_use).
     fn supports_computer_use(&self) -> bool {
+        true
+    }
+    fn supports_browser_use(&self) -> bool {
         true
     }
     fn supports_memory(&self) -> bool {
@@ -697,6 +733,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         }
     }
 

@@ -153,6 +153,8 @@ export interface BotTurnOptions {
   providerId: string | null;
   permissionMode: string;
   memoryBot: string | null;
+  /** 用户为这一次运行确认过的浏览器页；省略 = 不挂浏览器工具。 */
+  browserTab?: string | null;
 }
 
 /** 一个 Bot 后台轮次（定时任务 / 群聊成员）。 */

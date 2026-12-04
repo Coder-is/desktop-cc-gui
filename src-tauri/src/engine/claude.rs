@@ -63,6 +63,9 @@ impl Engine for ClaudeEngine {
     fn supports_computer_use(&self) -> bool {
         true
     }
+    fn supports_browser_use(&self) -> bool {
+        true
+    }
     fn supports_memory(&self) -> bool {
         true
     }
@@ -194,6 +197,22 @@ impl Engine for ClaudeEngine {
             cmd.arg("--mcp-config");
             cmd.arg(config.to_string());
         }
+        // Agent browser: its run token rides the server env, so the entry goes
+        // through a private file instead of the inline JSON above (argv is
+        // readable for the child's whole lifetime). `--mcp-config` is
+        // repeatable. Pre-approved like computer use: the user opted in for
+        // this conversation and can take over the panel at any time.
+        let mut cleanup_files = Vec::new();
+        if let Some(binding) = req.browser.as_ref() {
+            let spec = crate::browser_agent::mcp_spec(binding)?;
+            let mut servers = serde_json::Map::new();
+            servers.insert(spec.name.clone(), crate::computer_use::mcp_server_json(&spec));
+            let path = crate::mcp::launch::stage_mcp_config(servers, "claude-staging", "browser")?;
+            cleanup_files.push(path.clone());
+            cmd.arg("--mcp-config");
+            cmd.arg(path);
+            preapproved.push("mcp__ccgui-browser");
+        }
         if !preapproved.is_empty() {
             cmd.arg("--allowedTools");
             for tool in preapproved {
@@ -262,7 +281,7 @@ impl Engine for ClaudeEngine {
             command: cmd,
             stdin_payload: Some(stdin_payload),
             keep_stdin_open: true,
-            cleanup_files: Vec::new(),
+            cleanup_files,
             mcp_restore: None,
             preassigned_session_id: None,
         })
@@ -2082,6 +2101,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = engine.build_command(&request, "claude").unwrap();
         let args: Vec<String> = built
@@ -2135,6 +2155,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let args_of = |engine: &ClaudeEngine, req: &SendRequest| -> Vec<String> {
             engine
@@ -2190,6 +2211,7 @@ mod tests {
             allowed_tools: Some(vec!["Read".into(), "Grep".into()]),
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = engine.build_command(&request, "claude").unwrap();
         let args: Vec<String> = built

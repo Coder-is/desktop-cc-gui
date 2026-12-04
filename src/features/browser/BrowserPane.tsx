@@ -57,7 +57,13 @@ export function useBrowserNavSync() {
  * hidden whenever the tab is not in view. Overlays register in
  * occlusion.ts and hide it the same way, since no z-index can lift HTML
  * over a native webview. */
-function useWebviewSync(id: string, url: string, active: boolean, placeholderRef: React.RefObject<HTMLDivElement | null>) {
+function useWebviewSync(
+  id: string,
+  url: string,
+  active: boolean,
+  placeholderRef: React.RefObject<HTMLDivElement | null>,
+  onUrlChange: (id: string, url: string) => void,
+) {
   // HTML overlays (modals, menus) can't paint over the native webview, so
   // an open overlay hides it like a tab switch would.
   const occluded = useBrowserOccluded();
@@ -131,24 +137,34 @@ function useWebviewSync(id: string, url: string, active: boolean, placeholderRef
 
   // SPA pushState navigations never fire the native nav event; poll the
   // real URL while the tab is active so the address bar follows.
-  const setUrl = useBrowserStore((s) => s.setUrl);
   useEffect(() => {
     if (isWeb || !active) return;
     const timer = setInterval(() => {
       void browserCurrentUrl(id).then((current) => {
-        if (current && current !== "about:blank") setUrl(id, current);
+        if (current && current !== "about:blank") onUrlChange(id, current);
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [id, active, setUrl]);
+  }, [id, active, onUrlChange]);
 }
 
 /** One browser tab: toolbar chrome + the placeholder rect the native
  * webview paints over. Stays mounted while the tab is open; `active`
- * controls both visibility and the webview's show/hide. */
-export function BrowserPane({ tab, active }: { tab: BrowserTab; active: boolean }) {
+ * controls both visibility and the webview's show/hide. `onUrlChange`
+ * defaults to the center tab store; the agent browser panel passes its own
+ * per-conversation storage. */
+export function BrowserPane({
+  tab,
+  active,
+  onUrlChange,
+}: {
+  tab: BrowserTab;
+  active: boolean;
+  onUrlChange?: (id: string, url: string) => void;
+}) {
   const { t } = useTranslation();
-  const setUrl = useBrowserStore((s) => s.setUrl);
+  const storeSetUrl = useBrowserStore((s) => s.setUrl);
+  const setUrl = onUrlChange ?? storeSetUrl;
   const placeholderRef = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState(tab.url);
   const [addressFocused, setAddressFocused] = useState(false);
@@ -156,7 +172,7 @@ export function BrowserPane({ tab, active }: { tab: BrowserTab; active: boolean 
   const reloadAction = useActionFeedback({ spin: true });
   const reloading = reloadAction.feedback === "running";
 
-  useWebviewSync(tab.id, tab.url, active, placeholderRef);
+  useWebviewSync(tab.id, tab.url, active, placeholderRef, setUrl);
 
   // Follow external URL changes (nav events, polling) unless the user is
   // mid-edit in the address bar.

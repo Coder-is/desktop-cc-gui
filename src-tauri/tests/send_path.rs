@@ -117,6 +117,7 @@ async fn send_message_streams_events_end_to_end() {
         None,
         None,
         None,
+        None,
     )
     .await
     .expect("send_message must succeed");
@@ -220,6 +221,7 @@ sleep 60
         None,
         "hi".to_string(),
         Vec::new(),
+        None,
         None,
         None,
         None,
@@ -411,6 +413,7 @@ echo '{"type":"agent_end"}'
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -511,6 +514,7 @@ async fn codebuddy_question_round(
         Some("auto".into()),
         None,
         Some(run_id.clone()),
+        None,
         None,
         None,
     )

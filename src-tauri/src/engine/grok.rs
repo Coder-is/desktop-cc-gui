@@ -688,6 +688,7 @@ mod tests {
             allowed_tools: None,
             no_tools: false,
             append_system_prompt: None,
+            browser: None,
         };
         let built = GrokEngine.build_command(&req, "grok").unwrap();
         let args: Vec<String> = built

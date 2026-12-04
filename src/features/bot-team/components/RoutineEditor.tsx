@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/base/buttons/button";
 import { ModalShell } from "@/components/dialogs";
+import { Switch } from "@/components/base/switch/switch";
+import { getRoutineBrowser, setRoutineBrowserEnabled } from "@/features/browser/agent-browser";
 import type { BotConfig, BotRoutine, RoutineSchedule } from "@/lib/ipc";
 import { useChatStore } from "@/features/chat/store";
 import { engineDisplayName } from "@/features/mission/components/execution-format";
@@ -38,6 +40,10 @@ export function RoutineEditor({
   const [engine, setEngine] = useState(base?.engine ?? defaultEngineFor(bot));
   const [workspacePath, setWorkspacePath] = useState(base?.workspacePath ?? defaultWorkspaceFor(bot));
   const [missedPolicy, setMissedPolicy] = useState<BotRoutine["missedPolicy"]>(base?.missedPolicy ?? "run_once");
+  // 使用浏览器：存在前端（按例行任务 id），每次运行前仍要用户确认。只读档
+  // 的 Bot 不能点网页，开关禁用并说明原因。
+  const browserBlocked = !bot.runtime.permissionMode || bot.runtime.permissionMode === "ask";
+  const [browserOn, setBrowserOn] = useState(() => (base ? getRoutineBrowser(base.id).enabled : false));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,8 +60,9 @@ export function RoutineEditor({
           : { kind, time, weekdays };
     setSaving(true);
     try {
+      const id = base?.id ?? newId("routine");
       await saveRoutine({
-        id: base?.id ?? newId("routine"),
+        id,
         botId: bot.id,
         name,
         prompt,
@@ -73,6 +80,8 @@ export function RoutineEditor({
         lastStatus: base?.lastStatus ?? null,
         lastError: base?.lastError ?? null,
       });
+      const wantBrowser = browserOn && !browserBlocked;
+      if (wantBrowser !== getRoutineBrowser(id).enabled) setRoutineBrowserEnabled(id, wantBrowser);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -198,6 +207,21 @@ export function RoutineEditor({
             ))}
           </select>
         </label>
+        <div className="flex flex-col gap-1 rounded-2lg border border-separator-border px-3 py-2">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-body-2-regular text-text-primary">{t("botTeam.routineUsesBrowser")}</span>
+            <Switch
+              size="sm"
+              aria-label={t("botTeam.routineUsesBrowser")}
+              isSelected={browserOn && !browserBlocked}
+              isDisabled={browserBlocked}
+              onChange={setBrowserOn}
+            />
+          </div>
+          <p className="text-caption-1-regular text-text-secondary">
+            {browserBlocked ? t("botTeam.browserNeedsWrite") : t("botTeam.routineUsesBrowserDesc")}
+          </p>
+        </div>
         <p className="text-caption-1-regular text-text-tertiary">
           {t(`botTeam.permissionNote_${bot.runtime.permissionMode}`)}
         </p>

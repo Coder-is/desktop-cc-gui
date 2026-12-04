@@ -5,6 +5,7 @@ pub mod bot_team;
 pub mod bots;
 pub mod baidu_tongji;
 pub mod browser;
+pub mod browser_agent;
 pub mod cc_switch;
 pub mod ccpl_account;
 pub mod cli_lifecycle;
@@ -105,6 +106,16 @@ pub fn run() {
     if std::env::args().any(|arg| arg == "--memory-mcp") {
         if let Err(error) = memory::mcp::serve_stdio() {
             eprintln!("[memory] MCP server exited: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // MCP server mode: the agent browser tools (`--browser-mcp`, see
+    // browser_agent/mcp.rs). Forwards to this app's loopback channel only;
+    // same stdout rule.
+    if std::env::args().any(|arg| arg == browser_agent::MCP_FLAG) {
+        if let Err(error) = browser_agent::mcp::serve_stdio() {
+            eprintln!("[browser-agent] MCP server exited: {error}");
             std::process::exit(1);
         }
         return;
@@ -223,6 +234,12 @@ pub fn run() {
             // blue pointer can follow the agent.
             if let Err(error) = cu_overlay::init(app.handle()) {
                 eprintln!("[cu-overlay] init failed (overlay disabled): {error}");
+            }
+            // Agent browser control channel: the `--browser-mcp` child of a
+            // browser-enabled send forwards tool calls here (token-bound to
+            // one tab, see browser_agent.rs).
+            if let Err(error) = browser_agent::init(app.handle()) {
+                eprintln!("[browser-agent] init failed (agent browser disabled): {error}");
             }
             // One Baidu Tongji page view per launch, built and sent by the
             // backend; no remote script ever runs in a webview.
@@ -410,6 +427,8 @@ pub fn run() {
             browser::browser_go_forward,
             browser::browser_reload,
             browser::browser_current_url,
+            browser_agent::browser_agent_set_user_control,
+            browser_agent::browser_agent_revoke,
             // cc-switch interop
             cc_switch::check_cc_switch,
             cc_switch::dismiss_cc_switch,

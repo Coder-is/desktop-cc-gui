@@ -20,6 +20,7 @@ import { planRevisionStatus, turnAwaitsUser, turnReplyText } from "./turn-notice
 import { migrateSessionContributions } from "./session-contributions";
 import { moveComposerState } from "./attachments";
 import { migrateAutoCompactSettings } from "../auto-compact-context";
+import { migrateAgentBrowser } from "@/features/browser/agent-browser";
 import {
   EMPTY_SESSION,
   appendToolMessages,
@@ -1164,6 +1165,9 @@ function onSession(
     sessionKey(event.engine, null, workspacePath),
     newKey,
   );
+  // So does the agent browser: the page the agent is working on (and the
+  // toggle) belongs to this conversation, not to the pending draft key.
+  migrateAgentBrowser(sessionKey(event.engine, null, workspacePath), newKey);
   // Sidebar row + tab title pick the new session up immediately instead of
   // waiting for the post-turn rescan.
   const firstUser = (deps.get().bySession[newKey]?.messages ?? []).find(

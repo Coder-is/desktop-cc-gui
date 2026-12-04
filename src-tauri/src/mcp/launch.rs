@@ -273,11 +273,23 @@ pub(crate) fn stage_claude_config(
     for server in servers {
         map.insert(server.name.clone(), server.claude_json()?);
     }
-    let content = serde_json::to_vec(&serde_json::json!({ "mcpServers": map }))
-        .map_err(|e| format!("serialize on-demand MCP config: {e}"))?;
+    stage_mcp_config(map, staging_dir, "mcp-on-demand")
+}
+
+/// Write `{"mcpServers": servers}` to a private (0600 on unix) file under the
+/// app home for a `--mcp-config <path>` flag: entries whose env carries a
+/// secret (the agent-browser run token) must not sit on argv for the child's
+/// whole lifetime. The caller removes the file when the run exits.
+pub(crate) fn stage_mcp_config(
+    servers: serde_json::Map<String, serde_json::Value>,
+    staging_dir: &str,
+    prefix: &str,
+) -> Result<std::path::PathBuf, String> {
+    let content = serde_json::to_vec(&serde_json::json!({ "mcpServers": servers }))
+        .map_err(|e| format!("serialize MCP config: {e}"))?;
     let directory = crate::paths::app_home().join(staging_dir);
     std::fs::create_dir_all(&directory).map_err(|e| format!("create {staging_dir}: {e}"))?;
-    let path = directory.join(format!("mcp-on-demand-{}.json", uuid::Uuid::new_v4()));
+    let path = directory.join(format!("{prefix}-{}.json", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -289,7 +301,7 @@ pub(crate) fn stage_claude_config(
     if let Err(error) = std::io::Write::write_all(&mut file, &content) {
         drop(file);
         let _ = std::fs::remove_file(&path);
-        return Err(format!("write on-demand MCP config: {error}"));
+        return Err(format!("write MCP config: {error}"));
     }
     Ok(path)
 }

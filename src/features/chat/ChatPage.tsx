@@ -14,7 +14,14 @@ import { useTerminalStore } from "@/features/terminal/store";
 import { useGitStore } from "@/features/git/store";
 import { cx } from "@/utils/cx";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { useLayoutPanels } from "./use-layout-panels";
+import { requestPanelTab, useLayoutPanels } from "./use-layout-panels";
+import { sessionKey } from "./store/persistence";
+import {
+  AGENT_BROWSER_PANEL_MIN_WIDTH,
+  AGENT_BROWSER_PANEL_TAB,
+  agentBrowserTabFor,
+  useAgentBrowserActivity,
+} from "@/features/browser/agent-browser";
 import {
   useChatPageLifecycle,
   useChatShortcutHandlers,
@@ -200,6 +207,19 @@ export default function ChatPage() {
   // 调度器不挂载——不只是藏起入口。
   const betaBotTeam = useBetaFeature("botTeam") && !isWeb;
   useRoutineScheduler(betaBotTeam);
+
+  // 让 Agent 使用浏览器: when the agent acts on the page of the conversation
+  // in view, bring that page into view (the user must be able to watch and
+  // take over). Pages of other conversations act without stealing focus.
+  const onAgentBrowserActivity = useCallback((tabId: string) => {
+    const current = useChatStore.getState().active;
+    if (!current) return;
+    const key = sessionKey(current.engine, current.sessionId, current.workspacePath);
+    if (agentBrowserTabFor(key) === tabId) {
+      requestPanelTab(AGENT_BROWSER_PANEL_TAB, { minWidth: AGENT_BROWSER_PANEL_MIN_WIDTH });
+    }
+  }, []);
+  useAgentBrowserActivity(onAgentBrowserActivity);
 
   // ⌘W: close the tab in view, same path as the tab strip's × (a dirty file
   // still routes through the save-confirm dialog — unsaved edits are never

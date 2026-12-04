@@ -3,7 +3,9 @@ import { MOBILE_MEDIA } from "@/hooks/use-media-query";
 import { readStoredBool, readStoredNumber, writeStored } from "@/lib/storage";
 
 const PANEL_MIN_WIDTH = 300;
-const PANEL_MAX_WIDTH = 560;
+// Wide enough for the agent browser tab to show a real page; the other tabs
+// still open at the default width.
+const PANEL_MAX_WIDTH = 900;
 // Open at the narrowest usable width; users can widen via the resize grip.
 const PANEL_DEFAULT_WIDTH = PANEL_MIN_WIDTH;
 const SIDEBAR_MIN_WIDTH = 200;
@@ -18,6 +20,24 @@ const SIDEBAR_WIDTH_KEY = "ccgui-next.sidebarWidth";
 function readStoredWidth(key: string, min: number, max: number, fallback: number): number {
   const raw = readStoredNumber(key, fallback);
   return raw >= min && raw <= max ? raw : fallback;
+}
+
+const OPEN_PANEL_TAB_EVENT = "ccgui-next:open-panel-tab";
+
+interface OpenPanelTabRequest {
+  id: string;
+  /** Widen the panel to at least this many px (clamped to the max). */
+  minWidth?: number;
+}
+
+/** Bring a side-panel tab into view from outside the layout (e.g. the agent
+ * started using the browser): expands a collapsed panel and selects the tab.
+ * Handled by the mounted useLayoutPanels; a no-op when none is mounted. */
+export function requestPanelTab(id: string, options: { minWidth?: number } = {}): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<OpenPanelTabRequest>(OPEN_PANEL_TAB_EVENT, { detail: { id, minWidth: options.minWidth } }),
+  );
 }
 
 /** Sidebar + side-panel chrome: persisted widths and collapse flags, the
@@ -57,6 +77,28 @@ export function useLayoutPanels() {
   const [dragging, setDragging] = useState<"sidebar" | "panel" | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => readStoredWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_DEFAULT_WIDTH));
   const [panelTab, setPanelTab] = useState("files");
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const request = (event as CustomEvent<OpenPanelTabRequest>).detail;
+      if (!request || typeof request.id !== "string" || !request.id) return;
+      setPanelTab(request.id);
+      const minWidth = request.minWidth;
+      if (typeof minWidth === "number" && Number.isFinite(minWidth)) {
+        setPanelWidth((prev) => {
+          const next = Math.min(PANEL_MAX_WIDTH, Math.max(prev, minWidth));
+          if (next !== prev) writeStored(PANEL_WIDTH_KEY, next);
+          return next;
+        });
+      }
+      setPanelCollapsed((prev) => {
+        if (!prev) return prev;
+        writeStored(PANEL_COLLAPSED_KEY, "0");
+        return false;
+      });
+    };
+    window.addEventListener(OPEN_PANEL_TAB_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_PANEL_TAB_EVENT, onOpen);
+  }, []);
   const widthAtDragStart = useRef(PANEL_DEFAULT_WIDTH);
   const dragStartX = useRef(0);
   const dragWidth = useRef(PANEL_DEFAULT_WIDTH);
