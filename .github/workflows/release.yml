@@ -23,6 +23,11 @@ jobs:
   preflight:
     name: verify version input
     runs-on: ubuntu-latest
+    # Same environment as the builds, so the signing check sees environment
+    # secrets as well as repository secrets.
+    environment: release
+    outputs:
+      macos: ${{ steps.signing.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,11 +54,38 @@ jobs:
           fi
           echo "version check ok: v${INPUT_VERSION}"
 
+      # Apple signing + notarization is optional: without a Developer ID the
+      # macOS jobs are skipped and the release ships Windows + Linux only
+      # (latest.json then lists no darwin platform). The updater signing key
+      # is mandatory — every platform's update package is verified with it.
+      - name: Check signing configuration
+        id: signing
+        env:
+          TAURI_SIGNING_PRIVATE_KEY_B64: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_B64 }}
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_API_PRIVATE_KEY_B64: ${{ secrets.APPLE_API_PRIVATE_KEY_B64 }}
+          CODESIGN_IDENTITY: ${{ vars.CODESIGN_IDENTITY }}
+          NOTARY_PROFILE_NAME: ${{ vars.NOTARY_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_B64" ]; then
+            echo "::error::缺少 Secret TAURI_SIGNING_PRIVATE_KEY_B64（更新签名私钥），终止发版"
+            exit 1
+          fi
+          if [ -n "$APPLE_CERTIFICATE_P12" ] && [ -n "$APPLE_API_PRIVATE_KEY_B64" ] \
+            && [ -n "$CODESIGN_IDENTITY" ] && [ -n "$NOTARY_PROFILE_NAME" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未配置 Apple 签名与公证，本次跳过 macOS 构建，只发布 Windows 与 Linux"
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build_macos:
     name: macos (${{ matrix.arch }})
     runs-on: ${{ matrix.platform }}
     environment: release
     needs: preflight
+    if: needs.preflight.outputs.macos == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -559,6 +591,13 @@ jobs:
       - build_macos
       - build_linux
       - build_windows
+    # A skipped macOS build (no Apple signing configured) must not block the
+    # release; a failed or cancelled one still does.
+    if: >-
+      !cancelled()
+      && needs.build_linux.result == 'success'
+      && needs.build_windows.result == 'success'
+      && (needs.build_macos.result == 'success' || needs.build_macos.result == 'skipped')
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -567,6 +606,7 @@ jobs:
           fetch-tags: true
 
       - name: Download macOS artifacts
+        if: needs.build_macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           pattern: macos-*
@@ -605,8 +645,6 @@ jobs:
           PY
           )
 
-          SIGNATURE_AARCH64=$(cat release-artifacts/ccgui_aarch64.app.tar.gz.sig)
-          SIGNATURE_X86_64=$(cat release-artifacts/ccgui_x86_64.app.tar.gz.sig)
           LAST_TAG=$(git tag --sort=-version:refname \
             | grep -v "^v${VERSION}$" \
             | head -n 1 || true)
@@ -662,16 +700,16 @@ jobs:
           notes = Path("release-artifacts/release-notes.md").read_text().strip()
           artifacts_dir = Path("release-artifacts")
 
-          platforms = {
-            "darwin-aarch64": {
-              "url": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/ccgui_aarch64.app.tar.gz",
-              "signature": "${SIGNATURE_AARCH64}",
-            },
-            "darwin-x86_64": {
-              "url": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/ccgui_x86_64.app.tar.gz",
-              "signature": "${SIGNATURE_X86_64}",
-            }
-          }
+          platforms = {}
+
+          # macOS bundles exist only when Apple signing was configured.
+          for arch in ("aarch64", "x86_64"):
+            sig_path = artifacts_dir / f"ccgui_{arch}.app.tar.gz.sig"
+            if sig_path.exists():
+              platforms[f"darwin-{arch}"] = {
+                "url": f"https://github.com/${{ github.repository }}/releases/download/v${VERSION}/ccgui_{arch}.app.tar.gz",
+                "signature": sig_path.read_text().strip(),
+              }
 
           appimages = list(artifacts_dir.rglob("*.AppImage"))
 
@@ -711,6 +749,12 @@ jobs:
                 "signature": sig_path.read_text().strip(),
               }
               break
+
+          # Every client polls this file; a manifest without the Windows
+          # package would silently strand the main platform on the old version.
+          if "windows-x86_64" not in platforms:
+            raise SystemExit("latest.json 缺少 windows-x86_64（找不到带 .sig 的安装包），终止发布")
+          print("latest.json platforms:", ", ".join(sorted(platforms)))
 
           payload = {
             "version": "${VERSION}",
