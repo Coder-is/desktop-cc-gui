@@ -4,6 +4,7 @@ import { dismissCenterSurfaces } from "@/features/chat/center-surfaces";
 import { useShortcutsStore } from "@/features/shortcuts/store";
 import { usePluginHubStore } from "@/features/plugins/hub/store";
 import { useReleaseNotesTabStore } from "@/features/update/notes-tab";
+import { setChatViewMode, type ChatViewMode } from "@/features/chat/view-mode";
 
 /**
  * Builtin palette commands, registered through the same commandRegistry the
@@ -77,3 +78,13 @@ commandRegistry.register({
     useShortcutsStore.getState().setGuideOpen(true);
   },
 });
+
+// 对话详略: one palette command per mode.
+for (const mode of ["verbose", "normal", "summary"] as ChatViewMode[]) {
+  commandRegistry.register({
+    id: `builtin:chatView:${mode}`,
+    title: () => i18n.t("commands.chatView", { mode: i18n.t(`settings.chatView${mode[0].toUpperCase()}${mode.slice(1)}`) }),
+    keywords: keywords("commands.chatViewKeywords"),
+    run: () => setChatViewMode(mode),
+  });
+}

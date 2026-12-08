@@ -1,4 +1,5 @@
 import { parseTextReferenceLocation } from "@/features/files/text-reference";
+import { useChatViewMode } from "../view-mode";
 import { joinPath, useFilesStore } from "@/features/files/store";
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
@@ -1013,7 +1014,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const items = session.messages;
-  const rows = useMemo(() => buildRows(items), [items]);
+  const viewMode = useChatViewMode();
+  const allRows = useMemo(() => buildRows(items), [items]);
+  // 只看结果: drop thinking / tool groups, except the one of a turn still
+  // running (its progress is the only sign the agent is working).
+  const rows = useMemo(
+    () => (viewMode === "summary" ? summaryRows(allRows, session.streaming) : allRows),
+    [allRows, viewMode, session.streaming],
+  );
   // 分叉锚点在这里一趟算好（而不是每行各算一次）：`Map` 只在消息列表变化时重建，
   // 每行拿到的是自己的 `{text, seq}`——行级 memo 因此仍然有效。详见
   // `resolveForkAnchors` 的注释。
@@ -1332,11 +1340,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                     turnLive={turnLive}
                     turnStartSeq={turnStartSeq}
                     autoExpand={
+                      viewMode === "verbose" ||
                       rowKey(rows[item.index]) === lastProcessKey ||
                       item.index === currentSearchRow
                     }
                     answered={processAnswered[item.index]}
-                    thinkingAutoCollapse={thinkingAutoCollapse}
+                    // 完整: groups stay open after their turn settles.
+                    thinkingAutoCollapse={viewMode === "verbose" ? false : thinkingAutoCollapse}
                     seenTools={seenTools}
                     searchTarget={item.index === currentSearchRow ? processSearchTarget : undefined}
                     forkAnchor={forkAnchorFor(rows[item.index], forkAnchors)}
@@ -1353,3 +1363,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     </TimelineVisibleContext.Provider>
   );
 });
+
+/** 只看结果 rows: no process groups, except the last one while the turn runs. */
+export function summaryRows<R extends { kind: string }>(rows: R[], streaming: boolean): R[] {
+  let keep = -1;
+  if (streaming) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].kind === "process") {
+        keep = i;
+        break;
+      }
+    }
+  }
+  return rows.filter((row, index) => row.kind !== "process" || index === keep);
+}

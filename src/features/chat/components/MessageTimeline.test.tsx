@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDuration } from "./format-duration";
-import { MessageRow, MessageTimeline, resolveForkAnchors } from "./MessageTimeline";
+import { MessageRow, MessageTimeline, resolveForkAnchors, summaryRows } from "./MessageTimeline";
+import { setChatViewMode } from "../view-mode";
 import { buildBotBlock } from "./agent-block";
 import { useChatStore } from "../store";
 import { useBotStore } from "@/features/bots/bot-store";
@@ -1235,5 +1236,64 @@ describe("scroll position preservation and modal dialog cleanup across tab switc
     // Hiding the timeline must close/unmount the modal dialog so the page never goes inert.
     await renderView(false);
     expect(container.querySelector("dialog")).toBeNull();
+  });
+});
+
+describe("conversation view modes", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    await i18n.changeLanguage("zh");
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    setChatViewMode("normal");
+  });
+
+  const messages: Message[] = [
+    { seq: 1, role: "user", text: "改一下按钮", ts: null },
+    { seq: 2, role: "tool", text: "读取 Button.tsx", ts: null },
+    { seq: 3, role: "assistant", text: "已经改好了", ts: null },
+  ];
+
+  async function show(streaming: boolean, list = messages) {
+    await act(async () => {
+      root.render(
+        <MessageTimeline session={{ ...EMPTY_SESSION, messages: list, streaming }} streaming={streaming} onLoadEarlier={() => {}} workspacePath="/ws" />,
+      );
+    });
+  }
+  const processRows = () => container.querySelectorAll('button[aria-expanded]').length;
+
+  it("只看结果 hides settled thinking / tool groups and keeps the conversation text", async () => {
+    await show(false);
+    expect(processRows()).toBe(1);
+    await act(async () => setChatViewMode("summary"));
+    expect(processRows()).toBe(0);
+    expect(container.textContent).toContain("已经改好了");
+    expect(container.textContent).toContain("改一下按钮");
+  });
+
+  it("只看结果 keeps the group of a turn still running", () => {
+    const rows = [{ kind: "message" }, { kind: "process" }, { kind: "message" }, { kind: "process" }];
+    expect(summaryRows(rows, false)).toEqual([{ kind: "message" }, { kind: "message" }]);
+    expect(summaryRows(rows, true)).toEqual([{ kind: "message" }, { kind: "message" }, { kind: "process" }]);
+  });
+
+  it("完整 keeps a settled group expanded; 普通 folds it", async () => {
+    await show(false);
+    const expanded = () => container.querySelector('button[aria-expanded]')?.getAttribute("aria-expanded");
+    expect(expanded()).toBe("false");
+    await act(async () => setChatViewMode("verbose"));
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await show(false);
+    expect(expanded()).toBe("true");
   });
 });

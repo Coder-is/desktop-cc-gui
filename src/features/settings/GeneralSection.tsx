@@ -43,6 +43,7 @@ import { changeZoom, onZoomChange, readZoomPct, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } 
 import { PromptHistoryManager, PromptHistoryToggleRow } from "./PromptHistorySettings";
 import { FileTreeHideIgnoredRow } from "./FileTreeHideIgnoredRow";
 import { useChatStore } from "@/features/chat/store";
+import { setChatViewMode, useChatViewMode, type ChatViewMode } from "@/features/chat/view-mode";
 import { applyChatColumnWidth, useChatColumnWidth } from "@/features/chat/chat-column";
 import {
   ensureNotificationPermission,
@@ -844,6 +845,7 @@ function BehaviorCard({
           </Select>
         </SettingsRow>
 
+        <ChatViewModeRow />
         <SettingsRow
           anchor="thinkingAutoCollapse"
           label={t("settings.thinkingAutoCollapse")}
@@ -1064,5 +1066,25 @@ export function GeneralSection() {
       )}
       {settings && <PromptHistoryManager />}
     </div>
+  );
+}
+
+/** 对话详略: a per-device display preference (features/chat/view-mode.ts). */
+function ChatViewModeRow() {
+  const { t } = useTranslation();
+  const viewMode = useChatViewMode();
+  return (
+    <SettingsRow anchor="chatViewMode" label={t("settings.chatViewMode")} description={t("settings.chatViewModeDesc")}>
+      <Select
+        aria-label={t("settings.chatViewMode")}
+        selectedKey={viewMode}
+        onSelectionChange={(key) => key != null && setChatViewMode(String(key) as ChatViewMode)}
+        triggerClassName={SELECT_TRIGGER}
+      >
+        <SelectItem id="verbose">{t("settings.chatViewVerbose")}</SelectItem>
+        <SelectItem id="normal">{t("settings.chatViewNormal")}</SelectItem>
+        <SelectItem id="summary">{t("settings.chatViewSummary")}</SelectItem>
+      </Select>
+    </SettingsRow>
   );
 }
