@@ -88,6 +88,9 @@ function loadPrefs(): WorktreePrefs {
 interface WorktreeStore {
   pending: PendingCreation[];
   prefs: WorktreePrefs;
+  /** Parent workspace id whose 清理 Worktree dialog is open (null = closed). */
+  cleanupFor: string | null;
+  openCleanup: (parentWorkspaceId: string | null) => void;
   /** 侧栏「WORKTREES · n」分组的折叠集（key = 父工作区 id），持久化。 */
   collapsedGroups: Record<string, true>;
   toggleGroupCollapsed: (parentWorkspaceId: string) => void;
@@ -161,6 +164,8 @@ export const useWorktreeStore = create<WorktreeStore>((set, get) => {
   return {
     pending: [],
     prefs: loadPrefs(),
+    cleanupFor: null,
+    openCleanup: (parentWorkspaceId) => set({ cleanupFor: parentWorkspaceId }),
     collapsedGroups: loadCollapsedGroups(),
 
     toggleGroupCollapsed: (parentWorkspaceId) => {

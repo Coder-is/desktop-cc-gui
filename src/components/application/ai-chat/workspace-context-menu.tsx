@@ -7,6 +7,7 @@ import ArchiveRestore from "lucide-react/dist/esm/icons/archive-restore";
 import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import FolderPlus from "lucide-react/dist/esm/icons/folder-plus";
 import GitBranchPlus from "lucide-react/dist/esm/icons/git-branch-plus";
+import BrushCleaning from "lucide-react/dist/esm/icons/brush-cleaning";
 import Link2 from "lucide-react/dist/esm/icons/link-2";
 import Cpu from "lucide-react/dist/esm/icons/cpu";
 import Pencil from "lucide-react/dist/esm/icons/pencil";
@@ -88,6 +89,14 @@ function buildWorkspaceMenuEntries({
       icon: <GitBranchPlus className="size-4" aria-hidden />,
       onSelect: () => onNewWorktree(menu.workspaceId),
     });
+    if (!isWorktree) {
+      entries.push({
+        id: "cleanup-worktrees",
+        label: t("worktree.cleanupMenu"),
+        icon: <BrushCleaning className="size-4" aria-hidden />,
+        onSelect: () => useWorktreeStore.getState().openCleanup(menu.workspaceId),
+      });
+    }
   }
   if (onSetAlias) {
     entries.push({

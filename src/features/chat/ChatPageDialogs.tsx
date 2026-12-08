@@ -5,6 +5,8 @@ import { ConfirmDialog, ConfirmPopover, PromptDialog } from "@/components/dialog
 import { fileName, useFilesStore } from "@/features/files/store";
 import { WorktreeCreateDialog } from "@/features/worktree/WorktreeCreateDialog";
 import { DeleteWorktreeDialog } from "@/features/worktree/DeleteWorktreeDialog";
+import { CleanupWorktreesDialog } from "@/features/worktree/CleanupWorktreesDialog";
+import { useWorktreeStore } from "@/features/worktree/store";
 import { useTerminalStore } from "@/features/terminal/store";
 import { worktreeMetaOf, type SessionMeta } from "@/lib/ipc";
 import { useChatStore } from "./store";
@@ -36,6 +38,7 @@ export function ChatPageDialogs({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const cleanupFor = useWorktreeStore((s) => s.cleanupFor);
   const { renameSession, removeWorkspace, setWorkspaceAlias, setWorkspaceArchived } = useChatStore(
     useShallow((s) => ({
       renameSession: s.renameSession,
@@ -101,6 +104,18 @@ export function ChatPageDialogs({
           const parent = workspaces.find((w) => w.id === dialog.workspaceId);
           return parent ? (
             <WorktreeCreateDialog parent={parent} onClose={onClose} />
+          ) : null;
+        })()}
+      {cleanupFor &&
+        (() => {
+          const parent = workspaces.find((w) => w.id === cleanupFor);
+          const close = () => useWorktreeStore.getState().openCleanup(null);
+          return parent ? (
+            <CleanupWorktreesDialog
+              parent={parent}
+              worktrees={workspaces.filter((w) => w.parentId === parent.id && w.kind === "worktree")}
+              onClose={close}
+            />
           ) : null;
         })()}
       {dialog?.kind === "deleteWorktree" &&
