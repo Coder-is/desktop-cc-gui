@@ -1,3 +1,5 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineInfo } from "@/lib/ipc";
 
@@ -9,6 +11,13 @@ const mocks = vi.hoisted(() => ({
   setUserControl: vi.fn(async () => {}),
   revoke: vi.fn(async () => {}),
   close: vi.fn(async () => {}),
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+vi.mock("@/lib/transport", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.listeners.set(name, handler);
+    return () => mocks.listeners.delete(name);
+  }),
 }));
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -31,6 +40,7 @@ const {
   setAgentBrowserEnabled,
   setAgentBrowserUrl,
   setRoutineBrowserEnabled,
+  useAgentBrowserActivity,
   useAgentBrowserRuntime,
 } = await import("./agent-browser");
 
@@ -148,5 +158,34 @@ describe("routine pages", () => {
     setRoutineBrowserEnabled("routine-2", false);
     expect(mocks.close).toHaveBeenCalledWith(tabId);
     expect(useAgentBrowserRuntime.getState().routineRuns[tabId]).toBeUndefined();
+  });
+});
+
+describe("agent browser events", () => {
+  it("tracks activity and requests from the backend, and brings the panel into view for both", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    resetAgentBrowserForTests();
+    const onActivity = vi.fn();
+    function Probe() {
+      useAgentBrowserActivity(onActivity);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe />));
+    const emit = (name: string, payload: unknown) => act(() => mocks.listeners.get(name)!({ payload }));
+
+    emit("browser-agent-activity", { id: "ab1", action: "click" });
+    expect(useAgentBrowserRuntime.getState().activity.ab1?.action).toBe("click");
+    emit("browser-agent-gate", { id: "ab1", gateId: "g1", kind: "fill_in", field: "password", label: "PW", url: "u" });
+    expect(useAgentBrowserRuntime.getState().gates.ab1).toMatchObject({ gateId: "g1", kind: "fill_in", field: "password" });
+    expect(onActivity).toHaveBeenCalledTimes(2);
+    // A stale clear (another request id) leaves the open one alone.
+    emit("browser-agent-gate", { id: "ab1", gateId: "old", cleared: true });
+    expect(useAgentBrowserRuntime.getState().gates.ab1?.gateId).toBe("g1");
+    emit("browser-agent-gate", { id: "ab1", gateId: "g1", cleared: true });
+    expect(useAgentBrowserRuntime.getState().gates.ab1).toBeUndefined();
+
+    act(() => root.unmount());
+    expect(mocks.listeners.size).toBe(0);
   });
 });

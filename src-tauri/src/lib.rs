@@ -437,6 +437,7 @@ pub fn run() {
             browser::browser_current_url,
             browser_agent::browser_agent_set_user_control,
             browser_agent::browser_agent_revoke,
+            browser_agent::browser_agent_resolve_gate,
             // cc-switch interop
             cc_switch::check_cc_switch,
             cc_switch::dismiss_cc_switch,

@@ -153,6 +153,104 @@
     return el.tagName.toLowerCase() === "input" && (el.getAttribute("type") || "").toLowerCase() === "password";
   }
 
+  // Fields whose value must never reach the model: the Rust side refuses to
+  // type into them and asks the user to fill them in the panel instead, and
+  // the snapshot hides their value. type=password / autocomplete are firm
+  // signals; the name/label hint is best effort (page content).
+  var SENSITIVE_HINT =
+    /(password|passwd|passcode|\bpin\b|\botp\b|one[- ]?time|verification code|verify code|security code|captcha|\bcvv\b|\bcvc\b|card ?number|credit ?card|密码|口令|验证码|校验码|动态码|安全码|卡号|信用卡)/i;
+  var CODE_HINT = /(\botp\b|one[- ]?time|verification|verify code|captcha|验证码|校验码|动态码)/i;
+  var CARD_HINT = /(\bcvv\b|\bcvc\b|card ?number|credit ?card|security code|安全码|卡号|信用卡)/i;
+  var NON_TEXT_INPUTS = /^(checkbox|radio|submit|button|reset|image|file|hidden|range|color)$/;
+
+  function sensitiveKind(el) {
+    if (!el || !el.tagName) return null;
+    var tag = el.tagName.toLowerCase();
+    if (tag === "input") {
+      if (isPassword(el)) return "password";
+      if (NON_TEXT_INPUTS.test((el.getAttribute("type") || "").toLowerCase())) return null;
+    } else if (tag !== "textarea" && !isEditable(el)) {
+      return null;
+    }
+    var auto = (el.getAttribute("autocomplete") || "").toLowerCase();
+    if (/\bone-time-code\b/.test(auto)) return "code";
+    if (/\bcc-(number|csc|exp)/.test(auto)) return "card";
+    if (/password/.test(auto)) return "password";
+    var hint = [
+      el.getAttribute("name"),
+      el.getAttribute("id"),
+      el.getAttribute("placeholder"),
+      el.getAttribute("aria-label"),
+      labelOf(el),
+    ].join(" ");
+    if (!SENSITIVE_HINT.test(hint)) return null;
+    if (CODE_HINT.test(hint)) return "code";
+    if (CARD_HINT.test(hint)) return "card";
+    return "password";
+  }
+
+  // What a click would do that the user asked to confirm first. Best effort
+  // on the element's own label: a page can always name a button innocently.
+  var RISK_PAYMENT =
+    /(\bpay\b|payment|checkout|check out|place order|purchase|\bbuy\b|top[- ]?up|recharge|subscribe|支付|付款|下单|购买|结算|充值|提交订单|订阅|开通会员)/i;
+  var RISK_DESTRUCTIVE =
+    /(delete|remove|destroy|deactivate|close account|terminate|\bwipe\b|erase|删除|移除|注销|销毁|清空|重置|解绑|永久)/i;
+  var RISK_SEND = /(\bsend\b|publish|\bpost\b|\breply\b|e-?mail|broadcast|发送|发布|回复|群发|发邮件|发短信|推送)/i;
+
+  function riskOf(el) {
+    var text = [labelOf(el), el.getAttribute("title"), el.getAttribute("value")].join(" ");
+    if (RISK_PAYMENT.test(text)) return "payment";
+    if (RISK_DESTRUCTIVE.test(text)) return "destructive";
+    if (RISK_SEND.test(text)) return "send";
+    return null;
+  }
+
+  // GET forms (search boxes) have no side effects by HTTP semantics; only
+  // other methods count as submitting something to the site.
+  function changesSite(form, submitter) {
+    if (!form) return false;
+    var method = (submitter && submitter.getAttribute && submitter.getAttribute("formmethod")) || form.getAttribute("method") || "get";
+    return method.toLowerCase() !== "get";
+  }
+
+  function clickSubmits(el) {
+    var tag = el.tagName.toLowerCase();
+    var type = (el.getAttribute("type") || "").toLowerCase();
+    var submitter = (tag === "button" && (type === "" || type === "submit")) || (tag === "input" && (type === "submit" || type === "image"));
+    return submitter && changesSite(el.form, el);
+  }
+
+  function isLocalHost(host) {
+    host = String(host || "").toLowerCase();
+    return host === "localhost" || host === "[::1]" || host === "::1" || /^127\./.test(host) || /\.localhost$/.test(host);
+  }
+
+  // Classify an action before the Rust side runs it (see browser_agent gates).
+  function inspect(input) {
+    var intent = String(input.intent || "");
+    var el = intent === "press" ? document.activeElement || document.body : resolve(input);
+    var result = {
+      ok: true,
+      label: clip(labelOf(el) || roleOf(el), MAX_LABEL),
+      sensitive: null,
+      risk: null,
+      submits: false,
+      remote: !isLocalHost(location.hostname),
+      url: location.href,
+    };
+    if (intent === "type") {
+      result.sensitive = sensitiveKind(el);
+      result.submits = !!input.submit && changesSite(el.form, null);
+    } else if (intent === "press") {
+      var enter = String(input.key || "").toLowerCase() === "enter";
+      result.submits = enter && el && el.tagName && el.tagName.toLowerCase() === "input" && changesSite(el.form, null);
+    } else if (intent === "click") {
+      result.risk = riskOf(el);
+      result.submits = clickSubmits(el);
+    }
+    return result;
+  }
+
   function describe(ref, el) {
     var parts = ["[" + ref + "]", roleOf(el)];
     var label = labelOf(el);
@@ -162,8 +260,9 @@
       var type = (el.getAttribute("type") || "").toLowerCase();
       if (type === "checkbox" || type === "radio") {
         parts.push(el.checked ? "(checked)" : "(unchecked)");
-      } else if (isPassword(el)) {
-        parts.push(el.value ? "(password, filled)" : "(password, empty)");
+      } else if (sensitiveKind(el)) {
+        // Never echo the value: the user fills these in themselves.
+        parts.push("(" + sensitiveKind(el) + ", " + (el.value ? "filled" : "empty") + ")");
       } else if (el.value) {
         parts.push("value=" + JSON.stringify(clip(el.value, MAX_LABEL)));
       }
@@ -490,6 +589,7 @@
     press: press,
     scroll: scroll,
     probe: probe,
+    inspect: inspect,
   };
   var handler = Object.prototype.hasOwnProperty.call(handlers, action) ? handlers[action] : null;
   if (!handler) return { ok: false, error: "Unknown action " + JSON.stringify(action) };

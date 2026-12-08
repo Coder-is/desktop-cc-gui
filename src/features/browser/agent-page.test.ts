@@ -90,6 +90,65 @@ describe("agent browser page script", () => {
     expect(JSON.stringify(reply)).not.toContain("hunter2");
   });
 
+  it("hides the value of one-time-code and card fields too", () => {
+    document.body.innerHTML = `
+      <input autocomplete="one-time-code" aria-label="Code" value="483920">
+      <input name="cardNumber" placeholder="卡号" value="4111111111111111">
+      <input aria-label="City" value="Paris">`;
+    const reply = snapshot();
+    expect(reply.elements).toContain("(code, filled)");
+    expect(reply.elements).toContain("(card, filled)");
+    expect(reply.elements).toContain('value="Paris"');
+    expect(JSON.stringify(reply)).not.toContain("483920");
+    expect(JSON.stringify(reply)).not.toContain("4111111111111111");
+  });
+
+  it("classifies fields and clicks for the gates the app enforces", () => {
+    document.body.innerHTML = `
+      <form method="post" action="/login">
+        <input aria-label="Email">
+        <input type="password" aria-label="Password">
+        <input placeholder="短信验证码">
+        <button>登录</button>
+      </form>
+      <form action="/search"><input aria-label="Search"><button>Search</button></form>
+      <button>立即支付</button>
+      <button>Delete project</button>
+      <button>发送邮件</button>
+      <button>Remove filter tag</button>
+      <button>Save</button>`;
+    const { elements, snapshot: n } = snapshot();
+    const inspect = (intent: string, needle: string, extra: Record<string, unknown> = {}) =>
+      call("inspect", { intent, ref: refOf(elements, needle), snapshot: n, ...extra });
+
+    expect(inspect("type", '"Email"').sensitive).toBeNull();
+    expect(inspect("type", '"Password"').sensitive).toBe("password");
+    expect(inspect("type", "短信验证码").sensitive).toBe("code");
+    // jsdom's location is localhost: a POST submit here is not remote.
+    const login = inspect("click", '"登录"');
+    expect(login.submits).toBe(true);
+    expect(login.remote).toBe(false);
+    // A GET search form changes nothing on the site.
+    expect(inspect("click", '"Search"').submits).toBe(false);
+    expect(inspect("type", '"Email"', { submit: true }).submits).toBe(true);
+
+    expect(inspect("click", "立即支付").risk).toBe("payment");
+    expect(inspect("click", "Delete project").risk).toBe("destructive");
+    expect(inspect("click", "发送邮件").risk).toBe("send");
+    expect(inspect("click", '"Save"').risk).toBeNull();
+    // Keyword matching errs on the side of asking (documented best effort).
+    expect(inspect("click", "Remove filter tag").risk).toBe("destructive");
+  });
+
+  it("inspects Enter against the focused field", () => {
+    document.body.innerHTML = `<form method="post"><input aria-label="Name"></form><input aria-label="Loose">`;
+    (document.querySelector('[aria-label="Name"]') as HTMLInputElement).focus();
+    expect(call("inspect", { intent: "press", key: "enter" }).submits).toBe(true);
+    expect(call("inspect", { intent: "press", key: "tab" }).submits).toBe(false);
+    (document.querySelector('[aria-label="Loose"]') as HTMLInputElement).focus();
+    expect(call("inspect", { intent: "press", key: "enter" }).submits).toBe(false);
+  });
+
   it("reaches controls inside open shadow roots", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);

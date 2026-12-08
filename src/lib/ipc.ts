@@ -1697,6 +1697,9 @@ export const ipc = {
     invoke<void>("browser_agent_set_user_control", { id, active }),
   /** 运行结束但页面留着给用户看：立刻作废这一页的运行令牌。 */
   browserAgentRevoke: (id: string) => invoke<void>("browser_agent_revoke", { id }),
+  /** 回答面板里等待用户的请求：填写类给 done / deny，确认类给 approve / deny。 */
+  browserAgentResolveGate: (id: string, gateId: string, decision: "approve" | "deny" | "done") =>
+    invoke<void>("browser_agent_resolve_gate", { id, gateId, decision }),
   /** 任务工作台 agent 节点：原生桥（事件走 mission-agent://event）。 */
   missionAgentStart: (args: {
     /** 前端预生成的 runId（mission- 前缀）；先注册监听再 invoke。 */

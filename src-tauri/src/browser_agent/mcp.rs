@@ -17,8 +17,9 @@ use rmcp::{schemars, tool, tool_handler, tool_router, ServerHandler, ServiceExt}
 
 use super::{ActReply, Action, CONTROL_ENV, SERVER_NAME, TOKEN_ENV};
 
-/// Longer than the app's own bound for one action (30s waits + eval slack).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longer than the app's own bound for one call: a user-approval wait
+/// (25s) plus the approved action (30s waits + eval slack).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct SnapshotParams {
@@ -177,7 +178,9 @@ impl BrowserServer {
         self.call(Action::Navigate { url: params.url }).await
     }
 
-    #[tool(description = "Click an element by its ref from the latest browser_snapshot.")]
+    #[tool(
+        description = "Click an element by its ref from the latest browser_snapshot. Paying, deleting, sending/publishing and submitting a form on a remote site first wait for the user to approve in the panel."
+    )]
     async fn browser_click(
         &self,
         Parameters(params): Parameters<RefParams>,
@@ -190,7 +193,7 @@ impl BrowserServer {
     }
 
     #[tool(
-        description = "Enter text into a text field by ref (replaces its value unless clear=false). Set submit=true to press Enter afterwards. Only type passwords or other secrets the user explicitly gave you for this site."
+        description = "Enter text into a text field by ref (replaces its value unless clear=false). Set submit=true to press Enter afterwards. Password, one-time-code and card fields are refused: the user fills those in the panel themselves, so never ask for or type secrets."
     )]
     async fn browser_type(
         &self,
@@ -257,6 +260,13 @@ impl BrowserServer {
         self.call(Action::Reload).await
     }
 
+    #[tool(
+        description = "Keep waiting for the user to handle the request shown in the browser panel (fill in a sensitive field, or approve / decline a step). Call this when a tool says the user's answer is still pending; every other browser tool is refused until then."
+    )]
+    async fn browser_await_user(&self) -> Result<CallToolResult, McpError> {
+        self.call(Action::AwaitUser).await
+    }
+
     #[tool(description = "Wait until some text appears on the page (e.g. after submitting a form or a slow dialog).")]
     async fn browser_wait_for(
         &self,
@@ -288,8 +298,11 @@ impl ServerHandler for BrowserServer {
              or secrets into a page unless the user asked for exactly that. \
              The user can take control of the panel at any time; when a tool says so, stop, \
              tell the user what you were about to do, and wait. \
-             Ask the user before irreversible steps on a site (purchases, deletions, publishing, \
-             sending messages) unless they already told you to do that exact step."
+             Some steps are handed to the user by the app itself: password, one-time-code and \
+             card fields are filled in by the user in the panel (never ask for or type secrets), \
+             and paying, deleting, sending / publishing or submitting a form on a remote site \
+             waits for the user's approval. When a tool says the user's answer is pending, call \
+             browser_await_user until it is settled; do not retry or work around it."
                 .into(),
         );
         info

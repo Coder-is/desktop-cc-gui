@@ -78,7 +78,116 @@ struct Bindings {
     /// Tabs the user has taken over: agent actions are refused until
     /// handed back.
     user_control: HashSet<String>,
+    /// tab id -> the one request waiting for the user on that tab.
+    gates: HashMap<String, Gate>,
 }
+
+// ---- Gates: steps the user handles or approves ----
+//
+// Some actions never run on the agent's word alone. Typing into a password /
+// one-time-code / card field is refused outright and handed to the user, who
+// fills the field in the panel (its value never reaches the model). Clicks
+// that look like paying, deleting or sending, and submitting a form on a
+// remote (non-loopback) site, wait for the user to approve them first.
+//
+// Engines bound one MCP tool call (Codex: 60s by default), so a call waits at
+// most GATE_WAIT; while the request is still open it returns telling the
+// agent to call `browser_await_user`, which waits again. Every other action
+// on the tab is refused until the request is settled.
+
+/// Emitted when a request opens (`gate`) or goes away (`cleared`).
+pub const GATE_EVENT: &str = "browser-agent-gate";
+/// Per call. Approval plus the approved action (≤ MAX_WAIT + eval) must stay
+/// inside the engines' 60s MCP tool timeout.
+const GATE_WAIT: Duration = Duration::from_secs(25);
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateKind {
+    /// Sensitive field: the user types it themselves.
+    FillIn,
+    Payment,
+    Destructive,
+    Send,
+    RemoteSubmit,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateDecision {
+    /// Confirm kinds: run the action.
+    Approve,
+    /// Any kind: do not.
+    Deny,
+    /// FillIn: the user has filled the field.
+    Done,
+}
+
+struct Gate {
+    id: String,
+    kind: GateKind,
+    /// FillIn: password / code / card.
+    field: Option<String>,
+    /// Element label as the page shows it (untrusted page content).
+    label: String,
+    url: String,
+    /// Confirm kinds: what runs on approval.
+    action: Action,
+    decision: Option<GateDecision>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+}
+
+/// Page-side classification of an action (`agent.js` `inspect`).
+#[derive(Debug, Default, Deserialize)]
+struct Inspection {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    sensitive: Option<String>,
+    #[serde(default)]
+    risk: Option<String>,
+    #[serde(default)]
+    submits: bool,
+    #[serde(default)]
+    remote: bool,
+    #[serde(default)]
+    url: String,
+}
+
+/// Which gate, if any, `action` must pass given the page's classification.
+fn gate_kind(action: &Action, info: &Inspection) -> Option<(GateKind, Option<String>)> {
+    if let (Action::Type { .. }, Some(field)) = (action, info.sensitive.as_deref()) {
+        return Some((GateKind::FillIn, Some(field.to_string())));
+    }
+    match info.risk.as_deref() {
+        Some("payment") => return Some((GateKind::Payment, None)),
+        Some("destructive") => return Some((GateKind::Destructive, None)),
+        Some("send") => return Some((GateKind::Send, None)),
+        _ => {}
+    }
+    (info.submits && info.remote).then_some((GateKind::RemoteSubmit, None))
+}
+
+fn emit_gate_cleared(tab_id: &str, gate_id: &str) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit(
+            GATE_EVENT,
+            serde_json::json!({ "id": tab_id, "gateId": gate_id, "cleared": true }),
+        );
+    }
+}
+
+/// Withdraw a tab's open request (new run, tab closed): nobody is waiting
+/// for its answer any more.
+fn drop_gate(guard: &mut Bindings, tab_id: &str) {
+    if let Some(gate) = guard.gates.remove(tab_id) {
+        gate.notify.notify_one();
+        emit_gate_cleared(tab_id, &gate.id);
+    }
+}
+
+pub const STILL_WAITING_MESSAGE: &str = "Still waiting for the user to handle the request shown in the browser panel. \
+     Call browser_await_user to keep waiting; do not retry the action or try another way around it.";
 
 static BINDINGS: OnceLock<Mutex<Bindings>> = OnceLock::new();
 /// Port of the control channel (None before init, e.g. unit tests).
@@ -96,6 +205,8 @@ pub fn issue_binding(tab_id: &str) -> Result<BrowserBinding, String> {
     let token = uuid::Uuid::new_v4().to_string();
     let mut guard = bindings().lock();
     guard.tokens.retain(|_, tab| tab != tab_id);
+    // A request left open by the previous run has no one to answer to.
+    drop_gate(&mut guard, tab_id);
     if guard.tokens.len() >= MAX_BINDINGS {
         return Err("too many browser-enabled conversations; close some browser panels".into());
     }
@@ -111,6 +222,7 @@ pub fn revoke_tab(tab_id: &str) {
     let mut guard = bindings().lock();
     guard.tokens.retain(|_, tab| tab != tab_id);
     guard.user_control.remove(tab_id);
+    drop_gate(&mut guard, tab_id);
 }
 
 fn tab_for_token(token: &str) -> Option<String> {
@@ -161,6 +273,39 @@ pub fn browser_agent_set_user_control(id: String, active: bool) -> Result<(), St
 pub fn browser_agent_revoke(id: String) -> Result<(), String> {
     crate::browser::validate_id(&id)?;
     revoke_tab(&id);
+    Ok(())
+}
+
+/// The user's answer to the request shown in the panel. A fill-in takes
+/// `done` / `deny`; a confirmation takes `approve` / `deny`. Settling a
+/// fill-in also hands the page back to the agent.
+#[tauri::command]
+pub fn browser_agent_resolve_gate(id: String, gate_id: String, decision: GateDecision) -> Result<(), String> {
+    crate::browser::validate_id(&id)?;
+    resolve_gate(&id, &gate_id, decision)
+}
+
+fn resolve_gate(tab_id: &str, gate_id: &str, decision: GateDecision) -> Result<(), String> {
+    let mut guard = bindings().lock();
+    let gate = guard
+        .gates
+        .get_mut(tab_id)
+        .filter(|gate| gate.id == gate_id)
+        .ok_or("this request is no longer waiting")?;
+    let fits = match gate.kind {
+        GateKind::FillIn => decision != GateDecision::Approve,
+        _ => decision != GateDecision::Done,
+    };
+    if !fits {
+        return Err("invalid answer for this request".into());
+    }
+    gate.decision = Some(decision);
+    // notify_one keeps a permit when nobody is waiting yet, so an answer that
+    // lands between two browser_await_user calls is not lost.
+    gate.notify.notify_one();
+    if gate.kind == GateKind::FillIn {
+        guard.user_control.remove(tab_id);
+    }
     Ok(())
 }
 
@@ -220,6 +365,8 @@ pub enum Action {
         #[serde(default)]
         timeout_ms: Option<u64>,
     },
+    /// Keep waiting for the user to settle the open request.
+    AwaitUser,
 }
 
 impl Action {
@@ -236,6 +383,21 @@ impl Action {
             Action::Forward => "forward",
             Action::Reload => "reload",
             Action::WaitFor { .. } => "wait_for",
+            Action::AwaitUser => "await_user",
+        }
+    }
+
+    /// `agent.js` `inspect` arguments for actions that may need a gate.
+    fn inspect_args(&self) -> Option<Value> {
+        match self {
+            Action::Click { ref_id, snapshot } => {
+                Some(serde_json::json!({ "intent": "click", "ref": ref_id, "snapshot": snapshot }))
+            }
+            Action::Type { ref_id, snapshot, submit, .. } => Some(serde_json::json!({
+                "intent": "type", "ref": ref_id, "snapshot": snapshot, "submit": submit.unwrap_or(false),
+            })),
+            Action::Press { key } => Some(serde_json::json!({ "intent": "press", "key": key })),
+            _ => None,
         }
     }
 }
@@ -328,6 +490,12 @@ async fn act_handler(
 
 /// Run one agent action on `tab_id`.
 pub async fn act(tab_id: &str, action: Action) -> ActReply {
+    // An open request blocks the tab: only waiting on it is allowed, and an
+    // answer that is already in is delivered before anything else runs.
+    let gate_open = bindings().lock().gates.contains_key(tab_id);
+    if matches!(action, Action::AwaitUser) || gate_open {
+        return await_gate(tab_id, matches!(action, Action::AwaitUser)).await;
+    }
     if user_has_control(tab_id) {
         return ActReply::err(USER_CONTROL_MESSAGE);
     }
@@ -341,9 +509,153 @@ pub async fn act(tab_id: &str, action: Action) -> ActReply {
         ACTIVITY_EVENT,
         serde_json::json!({ "id": tab_id, "action": action.name() }),
     );
+    if let Some(args) = action.inspect_args() {
+        // Classified by our own script in the page; a stale ref fails here
+        // exactly as the action itself would.
+        let info: Inspection = match page_call(&webview, "inspect", args).await {
+            Ok(value) => serde_json::from_value(value).unwrap_or_default(),
+            Err(error) => return ActReply::err(error),
+        };
+        if let Some((kind, field)) = gate_kind(&action, &info) {
+            return open_gate(app, tab_id, kind, field, info, action).await;
+        }
+    }
     match run_action(&webview, action).await {
         Ok(text) => ActReply::ok(text),
         Err(error) => ActReply::err(error),
+    }
+}
+
+async fn open_gate(
+    app: &AppHandle,
+    tab_id: &str,
+    kind: GateKind,
+    field: Option<String>,
+    info: Inspection,
+    action: Action,
+) -> ActReply {
+    let gate_id = uuid::Uuid::new_v4().to_string();
+    let label = clip_chars(info.label, 120);
+    {
+        let mut guard = bindings().lock();
+        if guard.gates.contains_key(tab_id) {
+            return ActReply::err(STILL_WAITING_MESSAGE);
+        }
+        guard.gates.insert(
+            tab_id.to_string(),
+            Gate {
+                id: gate_id.clone(),
+                kind,
+                field: field.clone(),
+                label: label.clone(),
+                url: info.url.clone(),
+                action,
+                decision: None,
+                notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            },
+        );
+    }
+    let _ = app.emit(
+        GATE_EVENT,
+        serde_json::json!({
+            "id": tab_id,
+            "gateId": gate_id,
+            "kind": kind,
+            "field": field,
+            "label": label,
+            "url": info.url,
+        }),
+    );
+    await_gate(tab_id, true).await
+}
+
+/// Wait (bounded) for the tab's open request and act on the answer.
+/// `explicit` = the agent asked to wait (browser_await_user) rather than
+/// trying something else while a request was open.
+async fn await_gate(tab_id: &str, explicit: bool) -> ActReply {
+    enum Next {
+        Idle,
+        Answered(Gate),
+        Pending,
+        Wait(std::sync::Arc<tokio::sync::Notify>),
+    }
+    let deadline = Instant::now() + GATE_WAIT;
+    loop {
+        // Decide under the lock, act after it is released: the guard must not
+        // live across an await.
+        let next = {
+            let mut guard = bindings().lock();
+            match guard.gates.get(tab_id) {
+                None => Next::Idle,
+                Some(gate) if gate.decision.is_some() => {
+                    Next::Answered(guard.gates.remove(tab_id).expect("gate present"))
+                }
+                Some(_) if !explicit => Next::Pending,
+                Some(gate) => Next::Wait(std::sync::Arc::clone(&gate.notify)),
+            }
+        };
+        let notify = match next {
+            Next::Idle => return ActReply::ok("Nothing is waiting for the user on this page. Continue."),
+            Next::Pending => return ActReply::err(STILL_WAITING_MESSAGE),
+            Next::Answered(gate) => {
+                emit_gate_cleared(tab_id, &gate.id);
+                return finish_gate(tab_id, gate).await;
+            }
+            Next::Wait(notify) => notify,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || tokio::time::timeout(remaining, notify.notified()).await.is_err() {
+            return ActReply::err(STILL_WAITING_MESSAGE);
+        }
+        // Woken: answered, or withdrawn (loop sees no gate and says so).
+        let still_open = bindings().lock().gates.contains_key(tab_id);
+        if !still_open {
+            return ActReply::err(
+                "The request was withdrawn (the browser panel closed or a newer message took over). Stop using the browser tools.",
+            );
+        }
+    }
+}
+
+fn gate_subject(gate: &Gate) -> String {
+    let what = match gate.kind {
+        GateKind::FillIn => format!("the {} field", gate.field.as_deref().unwrap_or("sensitive")),
+        GateKind::Payment => "a payment / order step".into(),
+        GateKind::Destructive => "an irreversible delete step".into(),
+        GateKind::Send => "a send / publish step".into(),
+        GateKind::RemoteSubmit => format!("submitting a form on {}", gate.url),
+    };
+    if gate.label.is_empty() {
+        what
+    } else {
+        format!("{what} ({:?})", gate.label)
+    }
+}
+
+async fn finish_gate(tab_id: &str, gate: Gate) -> ActReply {
+    let subject = gate_subject(&gate);
+    match (gate.kind, gate.decision) {
+        (GateKind::FillIn, Some(GateDecision::Done)) => ActReply::ok(format!(
+            "The user filled in {subject} themselves. Do not read, clear or retype it. Take a new browser_snapshot and continue.",
+        )),
+        (GateKind::FillIn, _) => ActReply::err(format!(
+            "The user chose not to fill in {subject}. Stop this flow and ask the user how to proceed; never type secrets yourself.",
+        )),
+        (_, Some(GateDecision::Approve)) => {
+            let Some(webview) = APP
+                .get()
+                .and_then(|app| app.get_webview(&crate::browser::label(tab_id)))
+            else {
+                return ActReply::err(TAB_CLOSED_MESSAGE);
+            };
+            match run_action(&webview, gate.action).await {
+                Ok(text) => ActReply::ok(format!("The user approved {subject}. {text}")),
+                Err(error) => ActReply::err(format!("The user approved {subject}, but it failed: {error}")),
+            }
+        }
+        _ => ActReply::err(format!(
+            "The user declined {subject}. Do not retry it or work around it; tell the user and ask how to proceed.",
+        )),
     }
 }
 
@@ -426,6 +738,8 @@ async fn run_action(webview: &tauri::Webview, action: Action) -> Result<String, 
             wait_loaded(webview).await
         }
         Action::WaitFor { text, timeout_ms } => wait_for_text(webview, &text, timeout_ms).await,
+        // Routed to await_gate by act(); never reaches the page.
+        Action::AwaitUser => Ok("Nothing is waiting for the user on this page. Continue.".into()),
     }
 }
 
@@ -780,5 +1094,146 @@ mod tests {
             .unwrap();
         assert!(!reply.ok);
         revoke_tab("agent-test-http");
+    }
+
+    fn inspection(sensitive: Option<&str>, risk: Option<&str>, submits: bool, remote: bool) -> Inspection {
+        Inspection {
+            label: "Field".into(),
+            sensitive: sensitive.map(str::to_string),
+            risk: risk.map(str::to_string),
+            submits,
+            remote,
+            url: "https://shop.test/checkout".into(),
+        }
+    }
+
+    fn type_action() -> Action {
+        Action::Type { ref_id: 3, text: "secret".into(), snapshot: Some(1), clear: None, submit: None }
+    }
+
+    fn click_action() -> Action {
+        Action::Click { ref_id: 4, snapshot: Some(1) }
+    }
+
+    #[test]
+    fn gates_cover_secrets_risky_clicks_and_remote_form_submits() {
+        // Typing into a sensitive field is handed to the user, whatever else.
+        assert_eq!(
+            gate_kind(&type_action(), &inspection(Some("password"), None, false, false)),
+            Some((GateKind::FillIn, Some("password".into())))
+        );
+        assert_eq!(
+            gate_kind(&type_action(), &inspection(Some("code"), None, true, true)).map(|g| g.0),
+            Some(GateKind::FillIn)
+        );
+        // A click is never a fill-in, even on a field the page calls sensitive.
+        assert_eq!(gate_kind(&click_action(), &inspection(Some("password"), None, false, false)), None);
+        for (risk, kind) in [
+            ("payment", GateKind::Payment),
+            ("destructive", GateKind::Destructive),
+            ("send", GateKind::Send),
+        ] {
+            assert_eq!(gate_kind(&click_action(), &inspection(None, Some(risk), false, false)).map(|g| g.0), Some(kind));
+        }
+        // Form submits only gate on remote sites; a local test server runs freely.
+        assert_eq!(
+            gate_kind(&click_action(), &inspection(None, None, true, true)).map(|g| g.0),
+            Some(GateKind::RemoteSubmit)
+        );
+        assert_eq!(gate_kind(&click_action(), &inspection(None, None, true, false)), None);
+        assert_eq!(gate_kind(&click_action(), &inspection(None, None, false, true)), None);
+        assert_eq!(gate_kind(&type_action(), &inspection(None, Some("whatever"), false, false)), None);
+    }
+
+    fn open_test_gate(tab: &str, kind: GateKind) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        bindings().lock().gates.insert(
+            tab.to_string(),
+            Gate {
+                id: id.clone(),
+                kind,
+                field: (kind == GateKind::FillIn).then(|| "password".to_string()),
+                label: "Pay now".into(),
+                url: "https://shop.test/".into(),
+                action: click_action(),
+                decision: None,
+                notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            },
+        );
+        id
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    #[test]
+    fn answers_must_fit_the_request_and_stale_ids_are_refused() {
+        let tab = "agent-test-gate-answer";
+        let fill = open_test_gate(tab, GateKind::FillIn);
+        assert!(resolve_gate(tab, &fill, GateDecision::Approve).is_err(), "a fill-in is not approved");
+        assert!(resolve_gate(tab, "other-id", GateDecision::Done).is_err(), "stale gate id");
+        bindings().lock().user_control.insert(tab.to_string());
+        resolve_gate(tab, &fill, GateDecision::Done).unwrap();
+        assert!(!user_has_control(tab), "finishing a fill-in hands the page back");
+        revoke_tab(tab);
+        assert!(!bindings().lock().gates.contains_key(tab), "closing the tab withdraws the request");
+
+        let pay = open_test_gate(tab, GateKind::Payment);
+        assert!(resolve_gate(tab, &pay, GateDecision::Done).is_err(), "a confirmation is not 'done'");
+        revoke_tab(tab);
+    }
+
+    #[test]
+    fn a_pending_request_blocks_the_tab_until_the_user_answers() {
+        let tab = "agent-test-gate-wait";
+        let gate = open_test_gate(tab, GateKind::FillIn);
+        let rt = runtime();
+        // Any other action is refused while the request is open.
+        let refused = rt.block_on(act(tab, Action::Snapshot { max_text: None }));
+        assert!(!refused.ok);
+        assert!(refused.text.contains("browser_await_user"));
+        // The answer lands before the agent waits: kept, delivered on the next call.
+        resolve_gate(tab, &gate, GateDecision::Done).unwrap();
+        let reply = rt.block_on(act(tab, Action::AwaitUser));
+        assert!(reply.ok, "{}", reply.text);
+        assert!(reply.text.contains("filled in the password field"));
+        assert!(!bindings().lock().gates.contains_key(tab), "an answered request is consumed once");
+        let idle = rt.block_on(act(tab, Action::AwaitUser));
+        assert!(idle.ok && idle.text.contains("Nothing is waiting"));
+    }
+
+    #[test]
+    fn a_declined_step_is_reported_and_never_run() {
+        let tab = "agent-test-gate-deny";
+        let gate = open_test_gate(tab, GateKind::Payment);
+        resolve_gate(tab, &gate, GateDecision::Deny).unwrap();
+        let reply = runtime().block_on(act(tab, Action::AwaitUser));
+        assert!(!reply.ok);
+        assert!(reply.text.contains("declined a payment / order step"), "{}", reply.text);
+    }
+
+    #[test]
+    fn waiting_wakes_when_the_user_answers_and_when_the_tab_closes() {
+        let tab = "agent-test-gate-wake";
+        let gate = open_test_gate(tab, GateKind::FillIn);
+        let rt = runtime();
+        let answered = rt.block_on(async {
+            let waiter = tokio::spawn(async move { act(tab, Action::AwaitUser).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            resolve_gate(tab, &gate, GateDecision::Done).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), waiter).await
+        });
+        assert!(answered.expect("woken promptly").unwrap().ok);
+
+        open_test_gate(tab, GateKind::Send);
+        let withdrawn = rt.block_on(async {
+            let waiter = tokio::spawn(async move { act(tab, Action::AwaitUser).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            revoke_tab(tab);
+            tokio::time::timeout(Duration::from_secs(5), waiter).await
+        });
+        let reply = withdrawn.expect("woken promptly").unwrap();
+        assert!(!reply.ok && reply.text.contains("withdrawn"), "{}", reply.text);
     }
 }

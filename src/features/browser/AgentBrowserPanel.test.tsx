@@ -11,6 +11,7 @@ import i18n from "@/lib/i18n";
 
 const mocks = vi.hoisted(() => ({
   setUserControl: vi.fn(async () => {}),
+  resolveGate: vi.fn(async () => {}),
   revoke: vi.fn(async () => {}),
   close: vi.fn(async () => {}),
   chat: {
@@ -27,7 +28,11 @@ vi.mock("@/lib/platform", async (original) => ({
   isWeb: false,
 }));
 vi.mock("@/lib/ipc", () => ({
-  ipc: { browserAgentSetUserControl: mocks.setUserControl, browserAgentRevoke: mocks.revoke },
+  ipc: {
+    browserAgentSetUserControl: mocks.setUserControl,
+    browserAgentRevoke: mocks.revoke,
+    browserAgentResolveGate: mocks.resolveGate,
+  },
 }));
 vi.mock("./webview", () => ({ closeBrowserWebview: mocks.close }));
 vi.mock("./BrowserPane", () => ({
@@ -40,8 +45,14 @@ vi.mock("@/features/chat/store", () => ({
 }));
 
 const { AgentBrowserPanel } = await import("./AgentBrowserPanel");
-const { agentBrowserTabFor, beginRoutineBrowser, endRoutineBrowser, resetAgentBrowserForTests, setAgentBrowserEnabled } =
-  await import("./agent-browser");
+const {
+  agentBrowserTabFor,
+  beginRoutineBrowser,
+  endRoutineBrowser,
+  resetAgentBrowserForTests,
+  setAgentBrowserEnabled,
+  useAgentBrowserRuntime,
+} = await import("./agent-browser");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,6 +73,7 @@ beforeEach(() => {
   localStorage.clear();
   resetAgentBrowserForTests();
   mocks.setUserControl.mockReset().mockResolvedValue(undefined);
+  mocks.resolveGate.mockReset().mockResolvedValue(undefined);
   mocks.chat.active = { engine: "claude", sessionId: "s-1", workspacePath: "/ws" };
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -142,5 +154,51 @@ describe("AgentBrowserPanel", () => {
     expect(mocks.close).toHaveBeenCalledWith(tabId);
     // Back to the conversation, whose browser is still off.
     expect(container.textContent).toContain(i18n.t("browser.agentRiskNote"));
+  });
+
+  it("asks the user to fill a password in the page and settles the request through the backend", async () => {
+    setAgentBrowserEnabled("claude/s-1", true);
+    const tabId = agentBrowserTabFor("claude/s-1")!;
+    render();
+    act(() =>
+      useAgentBrowserRuntime.getState().openGate(tabId, {
+        gateId: "g1",
+        kind: "fill_in",
+        field: "password",
+        label: "登录密码",
+        url: "http://localhost:3000/login",
+      }),
+    );
+    const card = container.querySelector("section[role=alert]")!;
+    expect(card.textContent).toContain(i18n.t("browser.gateFillTitle"));
+    expect(card.textContent).toContain(i18n.t("browser.gateFieldPassword"));
+    expect(card.textContent).toContain("登录密码");
+    await act(async () => buttonByText(i18n.t("browser.gateFillDone")).click());
+    expect(mocks.resolveGate).toHaveBeenCalledWith(tabId, "g1", "done");
+    expect(container.querySelector("section[role=alert]")).toBeNull();
+  });
+
+  it("names the remote host of a form submit and keeps the card when the answer failed", async () => {
+    setAgentBrowserEnabled("claude/s-1", true);
+    const tabId = agentBrowserTabFor("claude/s-1")!;
+    mocks.resolveGate.mockRejectedValueOnce(new Error("request gone"));
+    render();
+    act(() =>
+      useAgentBrowserRuntime.getState().openGate(tabId, {
+        gateId: "g2",
+        kind: "remote_submit",
+        field: null,
+        label: "Save",
+        url: "https://staging.example.com/settings",
+      }),
+    );
+    expect(container.textContent).toContain(i18n.t("browser.gateKindRemoteSubmit", { host: "staging.example.com" }));
+    await act(async () => buttonByText(i18n.t("browser.gateApprove")).click());
+    expect(mocks.resolveGate).toHaveBeenCalledWith(tabId, "g2", "approve");
+    const card = container.querySelector("section[role=alert]")!;
+    expect(card.textContent).toContain("request gone");
+    // The backend withdrew it (cleared event): the card goes away.
+    act(() => useAgentBrowserRuntime.getState().clearGate(tabId, "g2"));
+    expect(container.querySelector("section[role=alert]")).toBeNull();
   });
 });

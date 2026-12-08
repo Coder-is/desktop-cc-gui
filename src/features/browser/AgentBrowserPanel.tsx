@@ -39,6 +39,83 @@ function useAgentWorking(tabId: string | null): boolean {
   return working;
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** The request the backend is holding for the user on this page: fill in a
+ *  sensitive field themselves, or approve / decline a risky step. The agent
+ *  is blocked on it until answered. Page labels are untrusted text. */
+function GateCard({ tabId }: { tabId: string }) {
+  const { t } = useTranslation();
+  const gate = useAgentBrowserRuntime((s) => s.gates[tabId]);
+  const resolveGate = useAgentBrowserRuntime((s) => s.resolveGate);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setError(null);
+  }, [gate?.gateId]);
+  if (!gate) return null;
+
+  const answer = async (decision: "approve" | "deny" | "done") => {
+    if (pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      await resolveGate(tabId, gate.gateId, decision);
+    } catch (reason) {
+      setError(t("browser.gateFailed", { error: String(reason) }));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const fillIn = gate.kind === "fill_in";
+  const field =
+    gate.field === "code"
+      ? t("browser.gateFieldCode")
+      : gate.field === "card"
+        ? t("browser.gateFieldCard")
+        : t("browser.gateFieldPassword");
+  const action =
+    gate.kind === "payment"
+      ? t("browser.gateKindPayment")
+      : gate.kind === "destructive"
+        ? t("browser.gateKindDestructive")
+        : gate.kind === "send"
+          ? t("browser.gateKindSend")
+          : t("browser.gateKindRemoteSubmit", { host: hostOf(gate.url) });
+
+  return (
+    <section
+      role="alert"
+      aria-label={fillIn ? t("browser.gateFillTitle") : t("browser.gateConfirmTitle")}
+      className="flex shrink-0 flex-col gap-2 border-b border-separator-border bg-background-tertiary-warning px-3 py-2.5"
+    >
+      <p className="text-body-2-medium text-text-primary">
+        {fillIn ? t("browser.gateFillTitle") : t("browser.gateConfirmTitle")}
+      </p>
+      <p className="text-caption-1-regular text-text-secondary">
+        {fillIn ? t("browser.gateFillBody", { field }) : action}
+        {gate.label && <span className="text-text-primary">{t("browser.gateLabel", { label: gate.label })}</span>}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="small" variant="primary" disabled={pending} onClick={() => void answer(fillIn ? "done" : "approve")}>
+          {fillIn ? t("browser.gateFillDone") : t("browser.gateApprove")}
+        </Button>
+        <Button size="small" variant="secondary" disabled={pending} onClick={() => void answer("deny")}>
+          {fillIn ? t("browser.gateFillDecline") : t("browser.gateDeny")}
+        </Button>
+      </div>
+      {error && <p className="text-caption-1-regular text-text-error-primary">{error}</p>}
+    </section>
+  );
+}
+
 /** Status bar (ready / working / you have control) + 接管控制 / 交还, then
  *  the page. `finished` = a routine run that has ended: no agent to pause. */
 function AgentPage({
@@ -122,6 +199,7 @@ function AgentPage({
           </Button>
         )}
       </div>
+      {!finished && <GateCard tabId={tabId} />}
       {notice && (
         <p className="shrink-0 border-b border-separator-border px-3 py-1.5 text-caption-1-regular text-text-warning-primary">
           {notice}

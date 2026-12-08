@@ -30,8 +30,23 @@ export const AGENT_BROWSER_PANEL_MIN_WIDTH = 560;
 export const AGENT_BROWSER_DEFAULT_URL = "https://www.google.com/";
 /** Backend event: one per agent action, payload {id, action}. */
 export const AGENT_BROWSER_ACTIVITY_EVENT = "browser-agent-activity";
+/** Backend event: a request waiting for the user opened or went away. */
+export const AGENT_BROWSER_GATE_EVENT = "browser-agent-gate";
 /** How long an action counts as "the agent is working on this page". */
 export const AGENT_ACTIVITY_WINDOW_MS = 4000;
+
+/** What the backend is waiting for the user to do on one page. */
+export type AgentGateKind = "fill_in" | "payment" | "destructive" | "send" | "remote_submit";
+
+export interface AgentGate {
+  gateId: string;
+  kind: AgentGateKind;
+  /** fill_in: password / code / card. */
+  field: string | null;
+  /** Element label as the page shows it — untrusted page text, shown as text only. */
+  label: string;
+  url: string;
+}
 
 export interface AgentBrowserSettings {
   enabled: boolean;
@@ -272,11 +287,18 @@ interface AgentBrowserRuntime {
   userControl: Record<string, boolean>;
   /** Last agent action per tab, for the「Agent 正在操作」indicator. */
   activity: Record<string, { action: string; at: number }>;
+  /** The request waiting for the user, per tab (at most one). */
+  gates: Record<string, AgentGate>;
   /** Routine pages currently listed in the panel, by tab id. */
   routineRuns: Record<string, RoutineBrowserRun>;
   source: AgentBrowserSource;
   setUserControl: (tabId: string, active: boolean) => Promise<void>;
   recordActivity: (tabId: string, action: string, at?: number) => void;
+  openGate: (tabId: string, gate: AgentGate) => void;
+  clearGate: (tabId: string, gateId: string) => void;
+  /** Answer the open request. The backend settles it first; the card only
+   *  goes away once it did (a failure leaves it in place). */
+  resolveGate: (tabId: string, gateId: string, decision: "approve" | "deny" | "done") => Promise<void>;
   forget: (tabId: string) => void;
   addRoutineRun: (tabId: string, run: RoutineBrowserRun) => void;
   finishRoutineRun: (tabId: string) => void;
@@ -288,6 +310,7 @@ interface AgentBrowserRuntime {
 export const useAgentBrowserRuntime = create<AgentBrowserRuntime>((set) => ({
   userControl: {},
   activity: {},
+  gates: {},
   routineRuns: {},
   source: { kind: "conversation" },
   setUserControl: async (tabId, active) => {
@@ -298,13 +321,35 @@ export const useAgentBrowserRuntime = create<AgentBrowserRuntime>((set) => ({
   },
   recordActivity: (tabId, action, at = Date.now()) =>
     set((state) => ({ activity: { ...state.activity, [tabId]: { action, at } } })),
+  openGate: (tabId, gate) => set((state) => ({ gates: { ...state.gates, [tabId]: gate } })),
+  clearGate: (tabId, gateId) =>
+    set((state) => {
+      if (state.gates[tabId]?.gateId !== gateId) return state;
+      const gates = { ...state.gates };
+      delete gates[tabId];
+      return { gates };
+    }),
+  resolveGate: async (tabId, gateId, decision) => {
+    await ipc.browserAgentResolveGate(tabId, gateId, decision);
+    set((state) => {
+      const gates = { ...state.gates };
+      if (gates[tabId]?.gateId === gateId) delete gates[tabId];
+      // Settling a fill-in hands the page back (the backend did the same).
+      const kind = state.gates[tabId]?.kind;
+      const userControl =
+        kind === "fill_in" ? { ...state.userControl, [tabId]: false } : state.userControl;
+      return { gates, userControl };
+    });
+  },
   forget: (tabId) =>
     set((state) => {
       const userControl = { ...state.userControl };
       const activity = { ...state.activity };
+      const gates = { ...state.gates };
       delete userControl[tabId];
       delete activity[tabId];
-      return { userControl, activity };
+      delete gates[tabId];
+      return { userControl, activity, gates };
     }),
   addRoutineRun: (tabId, run) =>
     set((state) => ({ routineRuns: { ...state.routineRuns, [tabId]: run } })),
@@ -334,25 +379,41 @@ export const useAgentBrowserRuntime = create<AgentBrowserRuntime>((set) => ({
     })),
 }));
 
-/** Subscribe to agent actions (desktop only). Mounted once by ChatPage;
- * `onActivity` lets the page bring the panel into view. */
+/** Subscribe to agent actions and requests (desktop only). Mounted once by
+ * ChatPage; `onActivity` lets the page bring the panel into view — also when
+ * a request starts waiting for the user, who must see it to answer. */
 export function useAgentBrowserActivity(onActivity?: (tabId: string) => void): void {
   useEffect(() => {
     if (isWeb) return;
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
+    const keep = (un: () => void) => {
+      if (disposed) un();
+      else unlisteners.push(un);
+    };
     void listen<{ id: string; action: string }>(AGENT_BROWSER_ACTIVITY_EVENT, (event) => {
       if (disposed) return;
       const { id, action } = event.payload;
       useAgentBrowserRuntime.getState().recordActivity(id, action);
       onActivity?.(id);
-    }).then((un) => {
-      if (disposed) un();
-      else unlisten = un;
-    });
+    }).then(keep);
+    void listen<{ id: string; cleared?: boolean } & Partial<AgentGate>>(AGENT_BROWSER_GATE_EVENT, (event) => {
+      if (disposed) return;
+      const { id, gateId, cleared } = event.payload;
+      if (!id || !gateId) return;
+      const runtime = useAgentBrowserRuntime.getState();
+      if (cleared) {
+        runtime.clearGate(id, gateId);
+        return;
+      }
+      const { kind, field, label, url } = event.payload;
+      if (!kind) return;
+      runtime.openGate(id, { gateId, kind, field: field ?? null, label: label ?? "", url: url ?? "" });
+      onActivity?.(id);
+    }).then(keep);
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const un of unlisteners) un();
     };
   }, [onActivity]);
 }
@@ -363,6 +424,7 @@ export function resetAgentBrowserForTests(): void {
   useAgentBrowserRuntime.setState({
     userControl: {},
     activity: {},
+    gates: {},
     routineRuns: {},
     source: { kind: "conversation" },
   });
