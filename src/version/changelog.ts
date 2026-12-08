@@ -30,6 +30,62 @@ export function changelogEntryFor(version: string): ChangelogEntry | undefined {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    version: "1.2.8",
+    date: "2026-12-08",
+    content: {
+      zh: `✨ 新功能
+- **多模型代码审查**：变更面板「多模型审查」按改动风险自动选 1 到 3 个不同引擎，同时只读审查未提交的改动。每个问题都要给出触发条件和代码原文，应用逐字核对，对不上的不计入；多个审查员时再由一个模型裁决分歧，结论按规则计算。计入的问题可一键转成 diff 评论。
+- **在 diff 上写审查意见**：Git 面板的 diff 行上可以直接评论（Shift 点选一段），攒好后「发给 Agent」，所有意见带文件和行号一次填进输入框。
+- **提交并推送、一键创建 PR**：提交框新增「提交并推送」；标题栏「创建 PR」会先推送分支，再在浏览器打开 GitHub / GitLab / Gitee 的新建 PR 页面。
+- **让 Agent 像真人一样测试**：Agent 浏览器页的「让 Agent 测试」会填好测试流程；Agent 可以申请启动本地开发服务（你确认命令后由应用运行，面板里能看日志、随时停止），再打开页面逐项点击验证。
+- **敏感步骤由你处理**：Agent 遇到密码、验证码、卡号输入框会停下来，由你在页面里亲自填写，值不会发给模型；点击支付、删除、发送，或在外部网站提交表单前，会先请你确认。
+- **旁问**：⌘/Ctrl+; 打开右侧「旁问」，问关于当前对话的问题，不打断 Agent，也不写进对话。
+- **对话详略**：设置里可选「完整 / 普通 / 只看结果」，只看结果时隐藏思考和工具调用。
+- **Bot 团队收件箱**：所有定时任务跑完的结果集中在「收件箱」，有未读提示；回答为「无发现」的自动记为已读。
+- **Worktree**：新建时可从主目录复制 .env 等本地文件；右键「清理 Worktree…」一次删除已合并且干净的 worktree。
+- **自定义头像**：设置 → 账号可以换头像（只存本机）；中文名在侧栏小头像里不再挤成两行。
+- **运行中的对话也能重命名**，Claude 原生标题在本轮结束后同步；中途退出应用，下次启动也会补写。
+- **⌘/Ctrl+/ 打开快捷键速查**。
+
+🐛 修复
+- 检查更新失败时显示能看懂的原因，不再是英文原文。
+- Agent 浏览器读页面时，验证码、卡号字段的值不再发给模型。
+
+⚡ 性能
+- 版本记录改为按需加载，启动包减少约 390 KB。
+
+🔧 其他
+- 账号页只保留令牌登录，服务器地址需要自己填写。
+- 关闭了原版遗留的百度统计上报。
+- 本版仍只提供 Windows 与 Linux 安装包。`,
+      en: `✨ Features
+- **Multi-model code review**: "Multi-model review" in the changes panel picks 1 to 3 different engines by risk and has them review the uncommitted changes read-only. Every finding must give a trigger and a verbatim code quote, which the app checks; unmatched ones are left out. With several reviewers a judge model rules on disagreements, and the verdict is computed by rules. Counted findings turn into diff comments in one click.
+- **Review comments on diffs**: comment on diff lines in the Git panel (Shift-click for a range), then "Send to agent" puts them all into the composer with files and line numbers.
+- **Commit & push, create PR**: the commit box gains "Commit & push"; "Create PR" in the header pushes the branch first, then opens the new-PR page of GitHub / GitLab / Gitee in the browser.
+- **Let the agent test like a person**: "Ask agent to test" in the agent browser fills in a test workflow; the agent can ask to start the local dev server (the app runs it once you approve the command, with log and stop in the panel), then open the page and click through each check.
+- **Sensitive steps stay with you**: for password, verification-code and card fields the agent stops and you type them in the page yourself; the value never reaches the model. Paying, deleting, sending and submitting forms on outside sites ask for your approval first.
+- **Side chat**: ⌘/Ctrl+; opens "Side chat" on the right to ask about the current conversation without interrupting the agent or adding to the conversation.
+- **Conversation detail**: choose Verbose / Normal / Summary in Settings; Summary hides thinking and tool calls.
+- **Bot team inbox**: every finished routine run lands in the Inbox with an unread count; runs answering "no findings" are marked read automatically.
+- **Worktrees**: copy local files such as .env from the main checkout when creating one; "Clean up worktrees…" in the context menu removes merged, clean worktrees in one go.
+- **Custom avatar**: change your avatar in Settings → Account (stored on this device only); Chinese names no longer wrap in the small sidebar avatar.
+- **Rename a conversation while it runs**; Claude's native title syncs when the turn ends, and still syncs after a restart if the app quit first.
+- **⌘/Ctrl+/ opens the keyboard shortcuts guide**.
+
+🐛 Fixes
+- A failed update check explains why instead of showing raw English.
+- The agent browser no longer sends the values of verification-code and card fields to the model.
+
+⚡ Performance
+- Release notes load on demand, shrinking the startup bundle by about 390 KB.
+
+🔧 Other
+- The Account page keeps token sign-in only; enter the server address yourself.
+- The Baidu Tongji beacon inherited from the original is turned off.
+- This release still ships Windows and Linux installers only.`,
+    },
+  },
+  {
     version: "1.2.7",
     date: "2026-12-08",
     content: {
