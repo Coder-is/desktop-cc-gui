@@ -223,6 +223,12 @@ pub fn run() {
             // Clone what the initial scan needs before state moves into manage.
             let scan_db = Arc::clone(&state.db);
             let scan_sink = Arc::clone(&state.sink);
+            // Claude 原生标题补写：上次运行中改名、会话释放前就退出的排队项。
+            history::reader::resume_deferred_native_renames(
+                Arc::clone(&state.db),
+                Arc::clone(&state.sink),
+                Arc::clone(&state.processes),
+            );
             app.manage(state);
             // Provider commands inject State<'_, ConfigStore> directly (not
             // via AppState), so the store must be managed as its own type —

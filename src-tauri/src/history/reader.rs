@@ -1280,8 +1280,12 @@ pub async fn delete_session(
     tauri::async_runtime::spawn_blocking(move || {
         with_native_session_mutation(&processes, &engine, &session_id, || {
             delete_session_blocking(&db, &engine, &session_id)?;
-            // 已删除的会话不再补写排队中的标题。
-            PENDING_NATIVE_TITLES.lock().remove(&session_id);
+            // 已删除的会话不再补写排队中的标题；删除已完成，清理失败只记日志。
+            if engine == "claude" {
+                if let Err(error) = clear_pending_title(&db, &session_id) {
+                    eprintln!("[history] clear pending Claude title for {session_id}: {error}");
+                }
+            }
             Ok(())
         })
     })
@@ -1402,12 +1406,64 @@ pub async fn rename_session(
     Ok(())
 }
 
-/// Claude 运行中改名的原生标题：会话 id -> 最新标题。
+/// Claude 运行中改名的原生标题排队在 `pending_native_titles` 表（会话 id -> 最新标题）。
 /// 回合运行时转录本归 CLI 写，追加标题会与之争用文件，所以先只改本地索引，
 /// 会话释放后再写原生文件。多次改名只保留最后一次；之后的即时改名或删除会取消待同步项。
-static PENDING_NATIVE_TITLES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+/// 存库而不放内存：应用在会话释放前退出，下次启动由 `resume_deferred_native_renames` 补写。
+///
+/// 已有等待任务的会话；保证每个会话最多一个任务。
+static NATIVE_TITLE_WAITERS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
-/// 返回 true 表示原生标题已排队，需要启动等待任务。
+fn store_pending_title(db: &crate::db::Db, session_id: &str, title: &str) -> Result<(), String> {
+    db.0.lock()
+        .execute(
+            "INSERT INTO pending_native_titles(session_id, title) VALUES(?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET title=excluded.title",
+            rusqlite::params![session_id, title],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn clear_pending_title(db: &crate::db::Db, session_id: &str) -> Result<(), String> {
+    db.0.lock()
+        .execute("DELETE FROM pending_native_titles WHERE session_id=?1", [session_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// 取出并删除排队项（同一把锁内），写失败也不再重试同一个标题。
+fn take_pending_title(db: &crate::db::Db, session_id: &str) -> Result<Option<String>, String> {
+    let conn = db.0.lock();
+    let title: Option<String> = conn
+        .query_row(
+            "SELECT title FROM pending_native_titles WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if title.is_some() {
+        conn.execute("DELETE FROM pending_native_titles WHERE session_id=?1", [session_id])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(title)
+}
+
+fn has_pending_title(db: &crate::db::Db, session_id: &str) -> bool {
+    db.0.lock()
+        .query_row(
+            "SELECT 1 FROM pending_native_titles WHERE session_id=?1",
+            [session_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// 返回 true 表示原生标题已排队且需要启动等待任务。
 fn rename_or_defer(
     db: &crate::db::Db,
     processes: &crate::engine::ProcessRegistry,
@@ -1416,9 +1472,12 @@ fn rename_or_defer(
     title: &str,
 ) -> Result<bool, String> {
     let immediate = with_native_session_mutation(processes, engine, session_id, || {
+        rename_session_in(db, engine, session_id, title)?;
         // 本次改名比排队中的更新，排队项作废。
-        PENDING_NATIVE_TITLES.lock().remove(session_id);
-        rename_session_in(db, engine, session_id, title)
+        if engine == "claude" {
+            clear_pending_title(db, session_id)?;
+        }
+        Ok(())
     });
     match immediate {
         Ok(()) => Ok(false),
@@ -1444,10 +1503,32 @@ fn defer_native_rename(db: &crate::db::Db, session_id: &str, title: &str) -> Res
     if changed == 0 {
         return Err("CCGUI_SESSION_NOT_FOUND".into());
     }
-    Ok(PENDING_NATIVE_TITLES
-        .lock()
-        .insert(session_id.to_string(), title.to_string())
-        .is_none())
+    // 先落库再登记等待：等待任务收尾时在登记锁内复查排队项，二者不会互相漏掉。
+    store_pending_title(db, session_id, title)?;
+    Ok(NATIVE_TITLE_WAITERS.lock().insert(session_id.to_string()))
+}
+
+/// 启动时为上次没写完的排队项挂上等待任务。
+pub(crate) fn resume_deferred_native_renames(
+    db: Arc<crate::db::Db>,
+    sink: Arc<crate::event_sink::EventSink>,
+    processes: Arc<crate::engine::ProcessRegistry>,
+) {
+    let ids: Vec<String> = {
+        let conn = db.0.lock();
+        let Ok(mut statement) = conn.prepare("SELECT session_id FROM pending_native_titles") else {
+            return;
+        };
+        let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else {
+            return;
+        };
+        rows.flatten().collect()
+    };
+    for session_id in ids {
+        if NATIVE_TITLE_WAITERS.lock().insert(session_id.clone()) {
+            spawn_deferred_native_rename(Arc::clone(&db), Arc::clone(&sink), Arc::clone(&processes), session_id);
+        }
+    }
 }
 
 /// 等会话的运行和保存都结束后写入排队的原生标题。被新回合抢先时继续等待。
@@ -1465,7 +1546,7 @@ fn spawn_deferred_native_rename(
                 let (db, processes, session_id) = (Arc::clone(&db), Arc::clone(&processes), session_id.clone());
                 tauri::async_runtime::spawn_blocking(move || {
                     with_native_session_mutation(&processes, "claude", &session_id, || {
-                        let Some(title) = PENDING_NATIVE_TITLES.lock().remove(&session_id) else {
+                        let Some(title) = take_pending_title(&db, &session_id)? else {
                             return Ok(false);
                         };
                         rename_session_in(&db, "claude", &session_id, &title).map(|()| true)
@@ -1478,22 +1559,30 @@ fn spawn_deferred_native_rename(
                     if applied {
                         sink.emit_sessions_changed();
                     }
-                    return;
                 }
-                Ok(Err(error)) if error.starts_with("CCGUI_SESSION_NATIVE_BUSY:") => {}
+                Ok(Err(error)) if error.starts_with("CCGUI_SESSION_NATIVE_BUSY:") => {
+                    // 兜底轮询：万一某条释放路径没有发通知，也不会永久挂起。
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), released).await;
+                    continue;
+                }
                 Ok(Err(error)) => {
                     // 本地名已生效；原生文件没写上，只影响 Claude CLI 里看到的标题。
                     eprintln!("[history] deferred Claude rename for {session_id} failed: {error}");
                     sink.emit_sessions_changed();
-                    return;
                 }
                 Err(error) => {
                     eprintln!("[history] deferred Claude rename for {session_id} aborted: {error}");
+                    NATIVE_TITLE_WAITERS.lock().remove(&session_id);
                     return;
                 }
             }
-            // 兜底轮询：万一某条释放路径没有发通知，也不会永久挂起。
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), released).await;
+            // 写入期间又有新的改名排队：继续处理，不退出。
+            let mut waiters = NATIVE_TITLE_WAITERS.lock();
+            if has_pending_title(&db, &session_id) {
+                continue;
+            }
+            waiters.remove(&session_id);
+            return;
         }
     });
 }
@@ -2702,10 +2791,15 @@ mod tests {
         let row = current.iter().find(|s| s.session_id == sid).unwrap();
         assert_eq!(row.custom_title.as_deref(), Some("运行中改名😀"));
 
+        // 排队项存在库里：应用中途退出、重新打开数据库后仍在，启动时据此补写。
+        drop(db);
+        let db = crate::db::Db::open_at(&home.join("app.db")).unwrap();
+        assert!(has_pending_title(&db, sid));
+
         // 会话释放后按最新标题写原生文件，排队项清空。
         processes.remove_run_if_pid("run", 0);
         with_native_session_mutation(&processes, "claude", sid, || {
-            let title = PENDING_NATIVE_TITLES.lock().remove(sid).unwrap();
+            let title = take_pending_title(&db, sid)?.unwrap();
             rename_session_in(&db, "claude", sid, &title)
         })
         .unwrap();
@@ -2713,12 +2807,14 @@ mod tests {
             super::super::claude_sessions::read_title(&path).unwrap().as_deref(),
             Some("运行中改名😀")
         );
-        assert!(!PENDING_NATIVE_TITLES.lock().contains_key(sid));
+        assert!(!has_pending_title(&db, sid));
+        assert_eq!(take_pending_title(&db, sid).unwrap(), None);
 
         // 空闲时的即时改名会作废更早的排队项，晚到的同步不得覆盖它。
-        PENDING_NATIVE_TITLES.lock().insert(sid.into(), "过期".into());
+        store_pending_title(&db, sid, "过期").unwrap();
         assert!(!rename_or_defer(&db, &processes, "claude", sid, "即时").unwrap());
-        assert!(!PENDING_NATIVE_TITLES.lock().contains_key(sid));
+        assert!(!has_pending_title(&db, sid));
+        NATIVE_TITLE_WAITERS.lock().remove(sid);
         assert_eq!(
             super::super::claude_sessions::read_title(&path).unwrap().as_deref(),
             Some("即时")

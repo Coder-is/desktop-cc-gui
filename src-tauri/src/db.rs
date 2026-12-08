@@ -869,6 +869,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_session_archives_workspace
             ON session_archives(workspace_path);
+        -- Claude 会话运行中改的名字：侧栏名已生效，原生标题等会话释放后再写
+        -- （history/reader.rs）。存库而不放内存，应用中途退出后启动时继续补写。
+        CREATE TABLE IF NOT EXISTS pending_native_titles(
+            session_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS meta(
             key TEXT PRIMARY KEY,
             value TEXT
