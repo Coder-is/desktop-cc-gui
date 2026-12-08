@@ -121,6 +121,9 @@ export interface ComposerProps {
   onPastePaths?: (paths: string[]) => void;
   /** Active workspace root: enables the `@` file-mention picker. */
   workspacePath?: string;
+  /** Active session's engine. The `/` picker only lists engine-advertised
+   *  (`kind: "cli"`) rows for the engine that reported them. */
+  engine?: string;
   /** Overrides the input's placeholder. Set when the send gesture is blocked by
    *  a missing prerequisite, so the field stops advertising an Enter that is
    *  swallowed in that state. */
@@ -144,6 +147,7 @@ export function Composer({
   onPasteImages,
   onPastePaths,
   workspacePath,
+  engine,
   placeholder,
 }: ComposerProps = {}) {
   const editableRef = useRef<HTMLDivElement>(null);
@@ -303,6 +307,7 @@ export function Composer({
       <ComposerPickerMenus
         isCollapsed={isCollapsed}
         workspacePath={workspacePath}
+        engine={engine}
         pickers={pickers}
       />
 

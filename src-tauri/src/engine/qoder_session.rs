@@ -309,14 +309,21 @@ fn extract_tool_call_id(update: &Value) -> Option<String> {
 }
 
 fn extract_tool_name(update: &Value) -> Option<String> {
-    update
+    // Prefer a vendor-provided concrete tool id over `title`: OMP's ACP
+    // `tool_call` carries `name` (e.g. "bash") and a human `title` (often the
+    // command or file it touches). Using the title as the row name leaked the
+    // tool's actual content into the collapsed process chip.
+    let meta_name = update
         .get("_meta")
-        .and_then(|meta| meta.get("qoder"))
-        .and_then(|qoder| qoder.get("toolName"))
-        .and_then(Value::as_str)
+        .and_then(Value::as_object)
+        .and_then(|meta| {
+            meta.values()
+                .find_map(|vendor| vendor.get("toolName").and_then(Value::as_str))
+        });
+    meta_name
+        .or_else(|| update.get("name").and_then(Value::as_str))
         .or_else(|| update.get("title").and_then(Value::as_str))
         .or_else(|| update.get("kind").and_then(Value::as_str))
-        .or_else(|| update.get("name").and_then(Value::as_str))
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
@@ -1179,8 +1186,11 @@ fn handle_session_update(
             tool_name,
             input,
         } => {
-            view.tool_names.insert(tool_id, tool_name.clone());
-            core.dispatch_event(state, super::tool_call_message(tool_name, input.as_ref()));
+            view.tool_names.insert(tool_id.clone(), tool_name.clone());
+            core.dispatch_event(
+                state,
+                super::tool_call_message_with_id(tool_name, input.as_ref(), Some(&tool_id)),
+            );
         }
         QoderSessionUpdate::ToolCompleted {
             tool_id,
@@ -1196,7 +1206,10 @@ fn handle_session_update(
                 (None, Some(error)) => json!({ "text": error, "isError": true }),
                 (None, None) => Value::Null,
             };
-            core.dispatch_event(state, super::tool_result_patch(name, Some(&result)));
+            core.dispatch_event(
+                state,
+                super::tool_result_patch_with_id(name, Some(&result), Some(&tool_id)),
+            );
         }
         QoderSessionUpdate::Ignore => {}
     }
@@ -1326,6 +1339,21 @@ pub(crate) async fn probe_models(bin: &str) -> Result<Vec<QoderModelEntry>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_row_name_prefers_the_concrete_tool_over_its_human_title() {
+        // OMP: `name` is the tool, `title` is the command it runs — the title
+        // must not become the row name (it leaked content into the chip).
+        let omp = json!({"toolCallId":"t1","name":"bash","title":"rm -rf build && make","kind":"execute"});
+        assert_eq!(extract_tool_name(&omp).as_deref(), Some("bash"));
+        // Any vendor's `_meta.<vendor>.toolName` wins over both.
+        let meta = json!({"_meta":{"omp":{"toolName":"edit"}},"name":"write","title":"src/a.rs"});
+        assert_eq!(extract_tool_name(&meta).as_deref(), Some("edit"));
+        let qoder = json!({"_meta":{"qoder":{"toolName":"Read"}},"title":"Read file"});
+        assert_eq!(extract_tool_name(&qoder).as_deref(), Some("Read"));
+        // Without a concrete id the title is still the fallback.
+        assert_eq!(extract_tool_name(&json!({"title":"Search","kind":"search"})).as_deref(), Some("Search"));
+    }
 
     #[test]
     fn parses_response_notification_and_agent_request() {
