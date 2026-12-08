@@ -17,8 +17,9 @@ vi.mock("@/lib/ipc", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import i18n from "@/lib/i18n";
-import { AccountMenu, ACCOUNT_SETTINGS_PATH } from "./AccountMenu";
-import { AccountUsagePanel, QuotaBar } from "./AccountProfile";
+import { AccountAvatar, AccountMenu, ACCOUNT_SETTINGS_PATH } from "./AccountMenu";
+import { AccountProfileHeader, AccountUsagePanel, QuotaBar } from "./AccountProfile";
+import { ACCOUNT_AVATAR_KEY, setAccountAvatarImage } from "./account-avatar";
 import { useAccountStore } from "./account-store";
 import { localDay } from "./account-usage";
 
@@ -95,6 +96,64 @@ describe("AccountMenu", () => {
     await act(async () => buttonByText(i18n.t("account.logout"))!.click());
     expect(ccplLogout).toHaveBeenCalledTimes(1);
     expect(useAccountStore.getState().status?.signedIn).toBe(false);
+  });
+});
+
+describe("account avatar", () => {
+  const PICTURE = "data:image/png;base64,iVBORw0KGgo=";
+
+  afterEach(() => {
+    act(() => setAccountAvatarImage(null));
+  });
+
+  it("shows one character for a Chinese name on the sidebar badge, two on the profile", async () => {
+    await act(async () => root.render(<><AccountAvatar name="马自强" /><AccountAvatar name="马自强" size="lg" /></>));
+    const [small, large] = [...container.querySelectorAll("span[aria-hidden]")];
+    expect(small.textContent).toBe("马");
+    expect(large.textContent).toBe("马自");
+  });
+
+  it("uses the picture the user set, everywhere at once, and falls back when it is removed", async () => {
+    await act(async () => root.render(<><AccountAvatar name="Coder" /><AccountAvatar name="Coder" size="lg" /></>));
+    act(() => setAccountAvatarImage(PICTURE));
+    const images = [...container.querySelectorAll("img")];
+    expect(images).toHaveLength(2);
+    expect(images.every((img) => img.getAttribute("src") === PICTURE)).toBe(true);
+    act(() => setAccountAvatarImage(null));
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("CO");
+  });
+
+  it("refuses to store anything but a small raster data URL", async () => {
+    expect(() => setAccountAvatarImage("https://evil.test/a.png")).toThrow();
+    expect(() => setAccountAvatarImage("data:image/svg+xml;base64,PHN2Zz4=")).toThrow();
+    // A value planted in storage by hand is ignored, not rendered.
+    localStorage.setItem(ACCOUNT_AVATAR_KEY, "javascript:alert(1)");
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: ACCOUNT_AVATAR_KEY })));
+    await act(async () => root.render(<AccountAvatar name="Coder" />));
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toBe("CO");
+    localStorage.removeItem(ACCOUNT_AVATAR_KEY);
+  });
+
+  it("the profile header offers 更换头像, and 恢复默认 only once a picture is set", async () => {
+    await act(async () => root.render(<AccountProfileHeader status={SIGNED_IN} me={null} />));
+    expect(buttonByText(i18n.t("account.avatarChange"))).toBeDefined();
+    expect(buttonByText(i18n.t("account.avatarReset"))).toBeUndefined();
+    act(() => setAccountAvatarImage(PICTURE));
+    await act(async () => buttonByText(i18n.t("account.avatarReset"))!.click());
+    expect(localStorage.getItem(ACCOUNT_AVATAR_KEY)).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("explains a picked file that is not a picture", async () => {
+    await act(async () => root.render(<AccountProfileHeader status={SIGNED_IN} me={null} />));
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["<svg/>"], "a.svg", { type: "image/svg+xml" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(container.querySelector("[role=alert]")?.textContent).toBe(i18n.t("account.avatarNotImage"));
+    expect(localStorage.getItem(ACCOUNT_AVATAR_KEY)).toBeNull();
   });
 });
 

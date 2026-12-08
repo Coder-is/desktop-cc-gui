@@ -192,10 +192,17 @@ export function monthLabels(grid: HeatCell[][]): (number | null)[] {
   });
 }
 
-/** Up to two initials for the avatar: "Coder" → "CO", "li ming" → "LM". */
-export function initials(name: string): string {
+/** CJK / Hangul / kana characters are full-width: two of them overflow a
+ *  24px badge, so the compact badge shows only the first one. */
+const WIDE_SCRIPT = /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+/** Up to two initials for the avatar: "Coder" → "CO", "li ming" → "LM",
+ *  "张三" → "张三" (`compact`: "张"). */
+export function initials(name: string, compact = false): string {
   const trimmed = name.trim();
   if (!trimmed) return "";
+  const first = Array.from(trimmed)[0];
+  if (compact && WIDE_SCRIPT.test(first)) return first;
   const words = trimmed.split(/[\s._-]+/).filter(Boolean);
   if (words.length >= 2) return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
   return Array.from(trimmed).slice(0, 2).join("").toUpperCase();

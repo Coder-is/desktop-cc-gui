@@ -2568,6 +2568,11 @@ export const ko: Messages = {
   account: {
     title: "계정",
     unnamed: "이름 없음",
+    avatarChange: "아바타 변경",
+    avatarReset: "기본값으로",
+    avatarNotImage: "PNG, JPG, WebP 또는 GIF 이미지를 선택하세요.",
+    avatarTooLarge: "이미지가 너무 큽니다. 10MB 이하 이미지를 선택하세요.",
+    avatarUnreadable: "이 이미지를 읽을 수 없습니다. 다른 이미지를 선택하세요.",
     menuLabel: "계정: {{name}}",
     signInOrRegister: "로그인 / 가입",
     profile: "프로필",

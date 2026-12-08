@@ -15,19 +15,28 @@ import {
 } from "@/components/base/dropdown/dropdown";
 import { ipc } from "@/lib/ipc";
 import { useAccountStore, type AccountQuota } from "./account-store";
+import { useAccountAvatarImage } from "./account-avatar";
 import { initials } from "./account-usage";
 
 export const ACCOUNT_SETTINGS_PATH = "/settings?page=ccplAccount";
 
-/** Round initials badge; a person glyph when there is no name. */
+/** The user's picture when they set one (设置 → 账号), else a round initials
+ *  badge; a person glyph when there is no name. */
 export function AccountAvatar({ name, size = "sm" }: { name: string; size?: "sm" | "lg" }) {
-  const letters = initials(name);
+  const image = useAccountAvatarImage();
+  const box = size === "lg" ? "size-16" : "size-6";
+  if (image) {
+    return <img src={image} alt="" aria-hidden draggable={false} className={cx(box, "shrink-0 rounded-full object-cover select-none")} />;
+  }
+  // The small badge fits one full-width (CJK) character, not two.
+  const letters = initials(name, size === "sm");
   return (
     <span
       aria-hidden
       className={cx(
-        "flex shrink-0 items-center justify-center rounded-full bg-button-primary font-medium text-text-white select-none",
-        size === "lg" ? "size-16 text-title-3-medium" : "size-6 text-caption-1-medium",
+        "flex shrink-0 items-center justify-center overflow-hidden whitespace-nowrap rounded-full bg-button-primary leading-none font-medium text-text-white select-none",
+        box,
+        size === "lg" ? "text-title-3-medium" : "text-caption-1-medium",
       )}
     >
       {letters || <UserRound className={size === "lg" ? "size-8" : "size-3.5"} />}

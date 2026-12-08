@@ -2656,6 +2656,11 @@ export const zh = {
   account: {
     title: "账号",
     unnamed: "未命名",
+    avatarChange: "更换头像",
+    avatarReset: "恢复默认",
+    avatarNotImage: "请选择 PNG、JPG、WebP 或 GIF 图片。",
+    avatarTooLarge: "图片太大了，请选择 10 MB 以内的图片。",
+    avatarUnreadable: "读取不了这张图片，请换一张试试。",
     menuLabel: "账号：{{name}}",
     signInOrRegister: "登录 / 注册",
     profile: "个人资料",

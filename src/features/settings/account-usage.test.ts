@@ -129,6 +129,14 @@ describe("initials", () => {
     expect(initials("张三")).toBe("张三");
     expect(initials("  ")).toBe("");
   });
+
+  it("keeps one full-width character on the compact badge, where two would wrap", () => {
+    expect(initials("马自强", true)).toBe("马");
+    expect(initials("김민수", true)).toBe("김");
+    expect(initials("さくら", true)).toBe("さ");
+    expect(initials("Coder", true)).toBe("CO");
+    expect(initials("li ming", true)).toBe("LM");
+  });
 });
 
 describe("quota reset and usage", () => {

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
+import ImagePlus from "lucide-react/dist/esm/icons/image-plus";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
 import { Button } from "@/components/base/buttons/button";
 import { ActionFeedbackIcon, useActionFeedback } from "@/components/base/action-feedback";
 import { cx } from "@/utils/cx";
 import { ipc, type AccountUsageResponse, type CcplAccountStatus, type CcplMe } from "@/lib/ipc";
 import { AccountAvatar, quotaLine } from "./AccountMenu";
+import { avatarErrorCode, avatarFromFile, setAccountAvatarImage, useAccountAvatarImage } from "./account-avatar";
 import {
   addDays,
   folderName,
@@ -47,6 +49,74 @@ function hostOf(baseUrl: string): string {
   }
 }
 
+/** 更换头像 / 恢复默认 under the profile avatar. The picture stays on this
+ *  device (see account-avatar.ts). */
+function AvatarControls() {
+  const { t } = useTranslation();
+  const image = useAccountAvatarImage();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setAccountAvatarImage(await avatarFromFile(file));
+    } catch (reason) {
+      const code = avatarErrorCode(reason);
+      setError(
+        code === "not-image"
+          ? t("account.avatarNotImage")
+          : code === "too-large"
+            ? t("account.avatarTooLarge")
+            : t("account.avatarUnreadable"),
+      );
+    } finally {
+      setBusy(false);
+      // Picking the same file again must fire change again.
+      if (input.current) input.current.value = "";
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <div className="flex items-center gap-1">
+        <Button size="xs" variant="ghost" leadingIcon={ImagePlus} disabled={busy} onClick={() => input.current?.click()}>
+          {t("account.avatarChange")}
+        </Button>
+        {image && (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              setAccountAvatarImage(null);
+            }}
+          >
+            {t("account.avatarReset")}
+          </Button>
+        )}
+      </div>
+      <input
+        ref={input}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="hidden"
+        aria-label={t("account.avatarChange")}
+        onChange={(event) => void pick(event.target.files?.[0])}
+      />
+      {error && (
+        <span role="alert" className="text-caption-1-regular text-text-error-primary">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** Avatar, name, @server and today's quota (the profile header). */
 export function AccountProfileHeader({ status, me }: { status: CcplAccountStatus; me: CcplMe | null }) {
   const { t } = useTranslation();
@@ -55,6 +125,7 @@ export function AccountProfileHeader({ status, me }: { status: CcplAccountStatus
   return (
     <div className="flex flex-col items-center gap-1.5 px-3 py-4">
       <AccountAvatar name={name} size="lg" />
+      <AvatarControls />
       <span className="mt-1 text-title-3-medium text-text-primary">{name}</span>
       <span className="font-mono text-caption-1-regular text-text-tertiary">@{hostOf(status.baseUrl)}</span>
       {me && !me.quotaPending && me.dailyLimit > 0 ? (

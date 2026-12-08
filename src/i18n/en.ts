@@ -2727,6 +2727,11 @@ export const en: Messages = {
   account: {
     title: "Account",
     unnamed: "Unnamed",
+    avatarChange: "Change avatar",
+    avatarReset: "Use default",
+    avatarNotImage: "Choose a PNG, JPG, WebP or GIF image.",
+    avatarTooLarge: "That image is too large. Choose one under 10 MB.",
+    avatarUnreadable: "This image could not be read. Try another one.",
     menuLabel: "Account: {{name}}",
     signInOrRegister: "Sign in / Register",
     profile: "Profile",
