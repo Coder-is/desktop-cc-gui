@@ -6,8 +6,6 @@ const ccplAccountStatus = vi.fn();
 const ccplTokenLogin = vi.fn();
 const ccplMe = vi.fn();
 const ccplSetPool = vi.fn();
-const ccplServerInfo = vi.fn();
-const ccplCaptcha = vi.fn();
 const accountUsageQuery = vi.fn();
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -15,8 +13,6 @@ vi.mock("@/lib/ipc", () => ({
     ccplTokenLogin: (form: unknown) => ccplTokenLogin(form),
     ccplMe: (range: unknown) => ccplMe(range),
     ccplSetPool: (groupId: unknown) => ccplSetPool(groupId),
-    ccplServerInfo: (baseUrl: unknown) => ccplServerInfo(baseUrl),
-    ccplCaptcha: (baseUrl: unknown) => ccplCaptcha(baseUrl),
     accountUsageQuery: (query: unknown) => accountUsageQuery(query),
     getCliConfig: () => Promise.resolve({}),
   },
@@ -52,8 +48,6 @@ beforeEach(() => {
   ccplTokenLogin.mockReset();
   ccplMe.mockReset().mockResolvedValue(null);
   ccplSetPool.mockReset().mockResolvedValue({});
-  ccplServerInfo.mockReset();
-  ccplCaptcha.mockReset();
   accountUsageQuery.mockReset().mockResolvedValue({ rows: [], firstDay: null, scannedAt: Date.now(), scanning: false, unknownModels: [] });
   applyCcplChannels.mockClear();
   container = document.createElement("div");
@@ -85,9 +79,10 @@ function type(element: HTMLInputElement, value: string) {
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function openTokenMode() {
+/** Signed out: the page shows only the token form, with no server prefilled. */
+async function openTokenMode(server = "https://cc.example.com") {
   await act(async () => root.render(<CcplAccountSection />));
-  await act(async () => button(i18n.t("ccplAccount.tokenLogin")).click());
+  if (server) await act(async () => type(input(i18n.t("ccplAccount.server")), server));
 }
 
 describe("CcplAccountSection token sign-in", () => {
@@ -100,8 +95,6 @@ describe("CcplAccountSection token sign-in", () => {
       provider: "anthropic",
     });
     await openTokenMode();
-    expect(container.querySelector(`input[aria-label="${i18n.t("ccplAccount.password")}"]`)).toBeNull();
-    await act(async () => type(input(i18n.t("ccplAccount.server")), "https://cc.example.com"));
     await act(async () => type(input(i18n.t("ccplAccount.token")), "  sk-ccpl-abc123  "));
     ccplAccountStatus.mockResolvedValue({ signedIn: true, baseUrl: "https://cc.example.com", username: "alice", tokenHint: "sk-ccpl-…c123" });
     await act(async () => button(i18n.t("ccplAccount.tokenSubmit")).click());
@@ -186,16 +179,34 @@ describe("CcplAccountSection token sign-in", () => {
   });
 });
 
-describe("CcplAccountSection register on a server without the account API", () => {
-  it("says the address has no ccpl account API instead of crashing", async () => {
-    // Backend reply for a 200 HTML page (SPA fallback) at /client/api/config.
-    ccplServerInfo.mockRejectedValue(JSON.stringify({ status: 200, message: "not_ccpl_api" }));
+describe("CcplAccountSection signed-out form", () => {
+  it("offers only token sign-in, without a default server or explanatory text", async () => {
     await act(async () => root.render(<CcplAccountSection />));
-    await act(async () => button(i18n.t("ccplAccount.register")).click());
+    expect(input(i18n.t("ccplAccount.server")).value).toBe("");
+    // Server + token only: no username / password / captcha fields, no login / register tabs.
+    expect([...container.querySelectorAll("input[aria-label]")].map((el) => el.getAttribute("aria-label"))).toEqual([
+      i18n.t("ccplAccount.server"),
+      i18n.t("ccplAccount.token"),
+      i18n.t("ccplAccount.activate"),
+    ]);
+    expect([...container.querySelectorAll("button")].map((el) => el.textContent?.trim()).filter(Boolean)).toEqual([
+      i18n.t("ccplAccount.tokenSubmit"),
+    ]);
+    // No section intro or per-row descriptions: only the heading and the row labels.
+    expect([...container.querySelectorAll("p")].map((el) => el.textContent?.trim())).toEqual([
+      i18n.t("ccplAccount.title"),
+      i18n.t("ccplAccount.server"),
+      i18n.t("ccplAccount.token"),
+      i18n.t("ccplAccount.activate"),
+    ]);
+  });
 
-    expect(ccplCaptcha).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("ccplAccount.notCcplApi"));
-    expect(button(i18n.t("ccplAccount.registerSubmit")).disabled).toBe(true);
+  it("asks for the server address instead of calling the server when it is empty", async () => {
+    await openTokenMode("");
+    await act(async () => type(input(i18n.t("ccplAccount.token")), "sk-ccpl-abc"));
+    await act(async () => button(i18n.t("ccplAccount.tokenSubmit")).click());
+    expect(ccplTokenLogin).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("ccplAccount.fillServer"));
   });
 });
 

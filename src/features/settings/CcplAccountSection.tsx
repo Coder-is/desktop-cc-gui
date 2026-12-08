@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import KeyRound from "lucide-react/dist/esm/icons/key-round";
-import LogIn from "lucide-react/dist/esm/icons/log-in";
 import LogOut from "lucide-react/dist/esm/icons/log-out";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
-import UserPlus from "lucide-react/dist/esm/icons/user-plus";
 import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
 import { Switch } from "@/components/base/switch/switch";
@@ -16,19 +14,15 @@ import {
 import {
   ipc,
   type CcplAccountStatus,
-  type CcplCaptcha,
   type CcplMe,
   type CcplProvider,
-  type CcplServerInfo,
   type CcplSession,
 } from "@/lib/ipc";
-import { CCPL_BASE_URL } from "./providerPresets";
 import { AccountProfileHeader, AccountUsagePanel } from "./AccountProfile";
 import { AccountChannels } from "./AccountChannels";
 import { useAccountStore } from "./account-store";
 import { applyCcplChannels, type CcplEngine } from "./ccplChannels";
 
-type Mode = "login" | "register" | "token";
 type Range = "24h" | "7d" | "30d";
 
 /** Brand-literal engine names, as in CLI_DISPLAY_NAMES. */
@@ -70,26 +64,17 @@ export function usd(nano: number): string {
 }
 
 /**
- * 设置 → ccpl 账号: sign in to (or register on) a self-hosted ccpl pool,
- * write the account token into the ccpl channel of the engine its group
- * serves (Claude / Codex / Grok),
- * and show the account's daily quota and usage. Registration starts with no
- * quota; the ccpl admin grants a daily limit before the token can be used.
+ * 设置 → 账号: sign in to a self-hosted ccpl pool with an `sk-…` token
+ * issued there, write it into the ccpl channel of the engine its group
+ * serves (Claude / Codex / Grok), and show the account's daily quota and
+ * usage. The server address has no default: the user enters their own.
  * Network calls only run on page open and on the user's clicks.
  */
 export function CcplAccountSection() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<CcplAccountStatus | null>(null);
-  const [baseUrl, setBaseUrl] = useState(CCPL_BASE_URL);
-  const [mode, setMode] = useState<Mode>("login");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  // Token mode: an `sk-…` key issued elsewhere (e.g. the ccpl web console).
+  const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
-  const [inviteCode, setInviteCode] = useState("");
-  const [server, setServer] = useState<CcplServerInfo | null>(null);
-  const [captcha, setCaptcha] = useState<CcplCaptcha | null>(null);
-  const [captchaCode, setCaptchaCode] = useState("");
   const [activate, setActivate] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,32 +154,6 @@ export function CcplAccountSection() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const refreshCaptcha = async () => {
-    setCaptchaCode("");
-    try {
-      setCaptcha(await ipc.ccplCaptcha(baseUrl));
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
-  const switchMode = async (next: Mode) => {
-    setMode(next);
-    setError(null);
-    if (next !== "register") return;
-    setBusy(true);
-    try {
-      const info = await ipc.ccplServerInfo(baseUrl);
-      setServer(info);
-      if (info?.registration) await refreshCaptcha();
-    } catch (e) {
-      setServer(null);
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const finish = async (session: CcplSession) => {
     const notices: string[] = [];
     try {
@@ -225,16 +184,18 @@ export function CcplAccountSection() {
       notices.push(t("ccplAccount.signedIn"));
     }
     if (session.quotaPending) notices.push(t("ccplAccount.quotaPendingNote"));
-    setPassword("");
     setToken("");
-    setCaptcha(null);
-    setCaptchaCode("");
     setStatus(await ipc.ccplAccountStatus());
     setNotice(notices.join(" "));
     await loadMe(range);
   };
 
-  const submitToken = async () => {
+  const submit = async () => {
+    if (busy) return;
+    if (!baseUrl.trim()) {
+      setError(t("ccplAccount.fillServer"));
+      return;
+    }
     if (!token.trim()) {
       setError(t("ccplAccount.fillToken"));
       return;
@@ -243,7 +204,7 @@ export function CcplAccountSection() {
     setError(null);
     setNotice(null);
     try {
-      const session = await ipc.ccplTokenLogin({ baseUrl, token: token.trim() });
+      const session = await ipc.ccplTokenLogin({ baseUrl: baseUrl.trim(), token: token.trim() });
       setBusy(false);
       await finish(session);
     } catch (e) {
@@ -258,48 +219,12 @@ export function CcplAccountSection() {
     }
   };
 
-  const submit = async () => {
-    if (busy) return;
-    if (mode === "token") {
-      await submitToken();
-      return;
-    }
-    if (!username.trim() || !password) {
-      setError(t("ccplAccount.fillAll"));
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    const form = {
-      baseUrl,
-      username: username.trim(),
-      password,
-      inviteCode: inviteCode.trim(),
-      captchaId: captcha?.id ?? "",
-      captchaCode: captchaCode.trim(),
-    };
-    try {
-      const session = mode === "register" ? await ipc.ccplRegister(form) : await ipc.ccplLogin(form);
-      setBusy(false);
-      await finish(session);
-    } catch (e) {
-      setBusy(false);
-      const err = parseCcplError(e);
-      setError(errorText(e));
-      // A captcha is single-use: fetch a fresh one whenever one is (or becomes) needed.
-      if (mode === "register" || err.captchaRequired) await refreshCaptcha();
-    }
-  };
-
   const reapply = async () => {
     setError(null);
     setNotice(null);
     // The token is not exposed to the page outside sign-in; re-applying means signing in again.
     setStatus((s) => (s ? { ...s, signedIn: false } : s));
     setMe(null);
-    setMode("login");
-    setUsername(status?.username ?? "");
   };
 
   const logout = async () => {
@@ -350,7 +275,6 @@ export function CcplAccountSection() {
     <div className="flex w-full flex-col gap-6">
       <div className="flex w-full flex-col gap-2">
         <SettingsSectionLabel>{t("ccplAccount.title")}</SettingsSectionLabel>
-        <p className="px-3 text-body-2-regular text-text-secondary">{t("ccplAccount.desc")}</p>
 
         {signedIn ? (
           <>
@@ -497,123 +421,38 @@ export function CcplAccountSection() {
           </>
         ) : (
           <>
-            <div className="flex items-center gap-2 px-3">
-              <Button size="xs" variant={mode === "login" ? "primary" : "ghost"} disabled={busy} onClick={() => void switchMode("login")}>
-                {t("ccplAccount.login")}
-              </Button>
-              <Button size="xs" variant={mode === "register" ? "primary" : "ghost"} disabled={busy} onClick={() => void switchMode("register")}>
-                {t("ccplAccount.register")}
-              </Button>
-              <Button size="xs" variant={mode === "token" ? "primary" : "ghost"} disabled={busy} onClick={() => void switchMode("token")}>
-                {t("ccplAccount.tokenLogin")}
-              </Button>
-            </div>
             <SettingsCard>
-              <SettingsRow anchor="ccplServerUrl" label={t("ccplAccount.server")} description={t("ccplAccount.serverDesc")}>
+              <SettingsRow anchor="ccplServerUrl" label={t("ccplAccount.server")}>
                 <Input
                   aria-label={t("ccplAccount.server")}
                   size="small"
                   className="w-72"
                   value={baseUrl}
-                  placeholder={CCPL_BASE_URL}
-                  onChange={(v) => {
-                    setBaseUrl(v);
-                    setServer(null);
-                    setCaptcha(null);
-                  }}
+                  placeholder="https://"
+                  onChange={setBaseUrl}
                 />
               </SettingsRow>
-              {mode === "token" ? (
-                <>
-                  <SettingsRow anchor="ccplToken" label={t("ccplAccount.token")} description={t("ccplAccount.tokenDesc")}>
-                    <Input
-                      aria-label={t("ccplAccount.token")}
-                      size="small"
-                      className="w-72"
-                      type="password"
-                      value={token}
-                      placeholder="sk-ccpl-…"
-                      autoComplete="off"
-                      onChange={setToken}
-                    />
-                  </SettingsRow>
-                  <SettingsRow anchor="ccplActivate" label={t("ccplAccount.activate")} description={t("ccplAccount.activateDesc")}>
-                    <Switch size="sm" aria-label={t("ccplAccount.activate")} isSelected={activate} onChange={setActivate} />
-                  </SettingsRow>
-                </>
-              ) : mode === "register" && server && !server.registration ? (
-                <SettingsRow anchor="ccplClosed" label={t("ccplAccount.register")}>
-                  <span className="text-body-2-regular text-text-secondary">{t("ccplAccount.registrationClosed")}</span>
-                </SettingsRow>
-              ) : (
-                <>
-                  <SettingsRow anchor="ccplUsername" label={t("ccplAccount.username")}>
-                    <Input
-                      aria-label={t("ccplAccount.username")}
-                      size="small"
-                      className="w-56"
-                      value={username}
-                      autoComplete="username"
-                      onChange={setUsername}
-                    />
-                  </SettingsRow>
-                  <SettingsRow
-                    anchor="ccplPassword"
-                    label={t("ccplAccount.password")}
-                    description={mode === "register" ? t("ccplAccount.passwordRule") : undefined}
-                  >
-                    <Input
-                      aria-label={t("ccplAccount.password")}
-                      size="small"
-                      className="w-56"
-                      type="password"
-                      value={password}
-                      autoComplete={mode === "register" ? "new-password" : "current-password"}
-                      onChange={setPassword}
-                    />
-                  </SettingsRow>
-                  {mode === "register" && server?.inviteRequired && (
-                    <SettingsRow anchor="ccplInvite" label={t("ccplAccount.inviteCode")}>
-                      <Input aria-label={t("ccplAccount.inviteCode")} size="small" className="w-56" value={inviteCode} onChange={setInviteCode} />
-                    </SettingsRow>
-                  )}
-                  {captcha && (
-                    <SettingsRow anchor="ccplCaptcha" label={t("ccplAccount.captcha")}>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="cursor-pointer rounded border border-border-secondary"
-                          title={t("ccplAccount.captchaRefresh")}
-                          onClick={() => void refreshCaptcha()}
-                        >
-                          {/* Server-drawn PNG data URL; no remote fetch from the webview. */}
-                          <img src={captcha.image} alt={t("ccplAccount.captcha")} className="h-8" />
-                        </button>
-                        <Input aria-label={t("ccplAccount.captcha")} size="small" className="w-24" value={captchaCode} onChange={setCaptchaCode} />
-                      </div>
-                    </SettingsRow>
-                  )}
-                  <SettingsRow anchor="ccplActivate" label={t("ccplAccount.activate")} description={t("ccplAccount.activateDesc")}>
-                    <Switch size="sm" aria-label={t("ccplAccount.activate")} isSelected={activate} onChange={setActivate} />
-                  </SettingsRow>
-                </>
-              )}
+              <SettingsRow anchor="ccplToken" label={t("ccplAccount.token")}>
+                <Input
+                  aria-label={t("ccplAccount.token")}
+                  size="small"
+                  className="w-72"
+                  type="password"
+                  value={token}
+                  placeholder="sk-ccpl-…"
+                  autoComplete="off"
+                  onChange={setToken}
+                />
+              </SettingsRow>
+              <SettingsRow anchor="ccplActivate" label={t("ccplAccount.activate")}>
+                <Switch size="sm" aria-label={t("ccplAccount.activate")} isSelected={activate} onChange={setActivate} />
+              </SettingsRow>
             </SettingsCard>
             <div className="flex items-center gap-3 px-3 pt-2">
-              <Button
-                size="small"
-                leadingIcon={mode === "register" ? UserPlus : mode === "token" ? KeyRound : LogIn}
-                disabled={busy || (mode === "register" && (!server || !server.registration))}
-                onClick={() => void submit()}
-              >
-                {mode === "register"
-                  ? t("ccplAccount.registerSubmit")
-                  : mode === "token"
-                    ? t("ccplAccount.tokenSubmit")
-                    : t("ccplAccount.loginSubmit")}
+              <Button size="small" leadingIcon={KeyRound} disabled={busy} onClick={() => void submit()}>
+                {t("ccplAccount.tokenSubmit")}
               </Button>
             </div>
-            {mode === "register" && <p className="px-3 text-body-2-regular text-text-tertiary">{t("ccplAccount.registerHint")}</p>}
           </>
         )}
         {notice && <p className="px-3 text-body-2-regular text-state-success-text">{notice}</p>}
