@@ -6,12 +6,11 @@
 
 [English](./README.md) · **简体中文**
 
-<a href="https://trendshift.io/repositories/25546" target="_blank"><img src="https://trendshift.io/api/badge/repositories/25546" alt="zhukunpenglinyutong%2Fdesktop-cc-gui | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-<a href="https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui" target="_blank"><img src="https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54"/></a>
-
-![][github-contributors-shield] ![][github-forks-shield] ![][github-stars-shield] ![][github-issues-shield] ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-c4f042?labelColor=black&style=flat-square)
+![][github-forks-shield] ![][github-stars-shield] ![][github-issues-shield] ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-c4f042?labelColor=black&style=flat-square)
 
 </div>
+
+> 本仓库基于 [zhukunpenglinyutong/desktop-cc-gui](https://github.com/zhukunpenglinyutong/desktop-cc-gui)（MIT）修改，独立发布与更新：应用内自动更新、安装包和问题反馈都走本仓库，不和原版混用。原版的修复会挑选移植过来；本仓库自己的改动见应用内「版本更新」或 [`src/version/changelog.ts`](./src/version/changelog.ts)。
 
 **ccgui** 是一个开源的 **multi-engine AI 编程桌面客户端**。简单说：它把 **Claude Code**、**Codex CLI**、**Kimi CLI**、**Grok CLI**、**Pi CLI**、**OMP CLI**、**DeepSeek Harness（DSH）**、**Antigravity**、**OpenCode**、**Qoder**、**MiniMax Code** 等命令行 AI 编程 runtime，放进一个统一的图形界面里。
 
@@ -108,29 +107,39 @@ MiniMax Code（命令 `mcode`）走它的原生 ACP 传输（`mcode acp`）：�
 - **声明式插件**无需编写前端代码即可新增设置区块与配置驱动的界面；应用内建界面（包括设置页本身）也走同一套扩展点注册。
 - 完整开发指南见 [docs/plugin-development-guide.zh-CN.md](./docs/plugin-development-guide.zh-CN.md)。
 
+### 本仓库新增的功能
+
+- **账号**：粘贴 ccpl 号池令牌登录，按令牌所在分组自动写入 Claude / Codex / Grok 渠道；账号页显示每日额度、可切换号池，并汇总本机各 CLI 的用量。
+- **让 Agent 使用浏览器**：对话与例行任务可以驱动应用内浏览器页，你可以旁观或随时接管。
+- **在对话里处理 Claude 工具审批**：输入区显示工具和完整参数，可「仅允许本次」或「拒绝」。
+- **运行中的对话也能重命名**，Claude 原生标题在本轮结束后同步。
+- **Bot 团队（内测）**：定时例行任务与 Bot 群聊。
+
 ### 设置、网络与更新
 
 - **代理设置**：为应用与引擎流量配置代理。
 - **局域网网页访问**：通过 token 鉴权的 WebSocket 桥接，把界面共享给局域网内其他设备，设置页提供二维码入口。
 - **工作区管理**：给项目分组，快速切换。
-- 应用内**自动更新**（Tauri updater，对接 GitHub Releases）、版本记录对话框、macOS 签名构建。
+- 应用内**自动更新**（Tauri updater，对接本仓库的 GitHub Releases，更新包经签名校验）与版本更新说明页。
 - 中文、英文、韩语三语界面。
+- 不收集使用统计：本仓库关闭了原版的百度统计上报。
 
 ---
 
 ## 下载安装
 
-直接去 [Releases 页面](https://github.com/zhukunpenglinyutong/desktop-cc-gui/releases) 下载对应平台的安装包：
+去本仓库的 [Releases 页面](https://github.com/Coder-is/desktop-cc-gui/releases) 下载对应平台的安装包：
 
 | 平台 | 安装包 |
 | --- | --- |
-| macOS（M 系列芯片，已签名） | `aarch64.dmg` |
 | Windows | `.exe`（NSIS）安装包 |
 | Linux | `.AppImage`、`.rpm` |
+| macOS | 暂不提供安装包（还没有 Apple 开发者签名），可按下文自行编译 |
 
-`.rpm` 采用 zstd 压缩，要求系统 rpm ≥ 4.14（Fedora 28+ / RHEL 8+）；更早的 rpm 系发行版请使用 AppImage。
+- Windows 安装包暂未做代码签名，首次运行可能弹出「Windows 已保护你的电脑」：点「更多信息」→「仍要运行」。之后的应用内自动更新不受影响。
+- `.rpm` 采用 zstd 压缩，要求系统 rpm ≥ 4.14（Fedora 28+ / RHEL 8+）；更早的 rpm 系发行版请使用 AppImage。
 
-装好之后，打开设置，为要用的 CLI 配置供应商渠道（或直接登录），添加一个项目文件夹，就可以开始聊了。
+装好之后，打开设置，为要用的 CLI 配置供应商渠道（或在「账号」页用 ccpl 令牌登录），添加一个项目文件夹，就可以开始聊了。
 
 ### 使用 DeepSeek Harness（DSH）
 
@@ -162,7 +171,7 @@ MiniMax Code（命令 `mcode`）走它的原生 ACP 传输（`mcode acp`）：�
 ### 第二步：装依赖
 
 ```bash
-git clone https://github.com/zhukunpenglinyutong/desktop-cc-gui.git
+git clone https://github.com/Coder-is/desktop-cc-gui.git
 cd desktop-cc-gui
 pnpm install
 ```
@@ -183,11 +192,11 @@ pnpm dev
 ### 打安装包
 
 ```bash
-pnpm build:mac                 # macOS 签名构建（scripts/build-signed-macos.sh）
+pnpm build:mac                 # macOS 签名构建（scripts/build-signed-macos.sh，需要 Apple 开发者证书）
 pnpm build:mac:skip-notarize   # 同上，但跳过公证
 ```
 
-Windows 与 Linux 安装包由 `.github/workflows/` 下的 CI 工作流产出（`release.yml`、`build-windows-artifact.yml`）。
+正式发布的 Windows 与 Linux 安装包由 `.github/workflows/release.yml` 产出，步骤见 [发版流程](docs/release.zh-CN.md)。
 
 ---
 
@@ -286,65 +295,37 @@ perf(chat): reveal streamed text per frame without reparsing markdown
 ## 怎么提交你的代码（贡献流程）
 
 1. **Fork** 本仓库，clone 到本地。
-2. 从版本号最高的 **`vX.Y.Z` 开发分支**切一个分支，名字按 `feat/xxx`、`fix/xxx` 这种风格起。
+2. 从 **`main`** 切一个分支，名字按 `feat/xxx`、`fix/xxx` 这种风格起。
 3. 改代码，本地把 `pnpm build` + `pnpm test` 跑绿。
-4. 提 PR 到这个 **`vX.Y.Z` 分支**（不要提到 `main`，`main` 只接收发版合并）。标题按 commit 格式写，描述里说清楚：改了什么、为什么改、怎么验证的。
+4. 提 PR 到 **`main`**。标题按 commit 格式写，描述里说清楚：改了什么、为什么改、怎么验证的。
 
-完整的分支规则、自测清单和 PR 要求见 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私密报告。
+完整的自测清单和 PR 要求见 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私密报告。
 
-不知道从哪下手？看看 [Issues](https://github.com/zhukunpenglinyutong/desktop-cc-gui/issues)，挑一个感兴趣的开干。发现 Bug 或有新点子，也欢迎直接开 Issue 聊。
+不知道从哪下手？看看 [Issues](https://github.com/Coder-is/desktop-cc-gui/issues)，挑一个感兴趣的开干。发现 Bug 或有新点子，也欢迎直接开 Issue 聊。
 
 ### 想深入了解项目内部？
 
 - [插件开发指南](docs/plugin-development-guide.zh-CN.md) — SDK、manifest、权限模型与信任边界。
 - [界面与交互规范](docs/ui-ux-spec.zh-CN.md) — 设计 token、状态与动作反馈、刷新入口清单。
+- [发版流程](docs/release.zh-CN.md) — 签名密钥、版本号、版本记录与 Release 工作流。
 - [docs/omp-fast-mode.md](docs/omp-fast-mode.md) — Codex Fast / OMP 快速模式说明。
 
 ---
 
 ## License
 
-[MIT](https://github.com/zhukunpenglinyutong/desktop-cc-gui?tab=MIT-1-ov-file)
+[MIT](./LICENSE)。原版版权声明保留在 LICENSE 中。
 
 ---
 
-## 友链
+## 致谢
 
-感谢 [LINUX DO](https://linux.do/) 用户的支持与反馈。
-
-[AtomGit](https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui)：在国内托管本项目，帮助中国大陆用户更快访问项目与下载 Release。
-
-感谢 [AtomGit](https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui) 平台 G-Star 认证
-
----
-
-## 贡献者列表
-
-感谢所有帮助 ccgui 变得更好的贡献者。
-
-<a href="https://github.com/zhukunpenglinyutong/desktop-cc-gui/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=zhukunpenglinyutong/desktop-cc-gui" alt="Contributors" />
-</a>
-
----
-
-## 参考项目说明
-
-本项目最初源自 [CodexMonitor](https://github.com/Dimillian/CodexMonitor)。自 v1.0.0 起代码库已从零完全重写，不再包含 CodexMonitor 的任何代码，但仍感谢其最初带来的启发。
-
-本机用量统计与订阅限额查询（供「用量与限额」插件使用）参考了 [TokenTracker](https://github.com/xiufengsun/tokentracker)（MIT），内置的模型价格表来自 [LiteLLM](https://github.com/BerriAI/litellm)（MIT），详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
-
----
-
-## Star History
-
-[![Star History Chart](https://star-history.dera.page/svg?repos=zhukunpenglinyutong/desktop-cc-gui&type=date&legend=top-left)](https://star-history.dera.page/#zhukunpenglinyutong/desktop-cc-gui&type=date&legend=top-left)
+- 本仓库基于 [zhukunpenglinyutong/desktop-cc-gui](https://github.com/zhukunpenglinyutong/desktop-cc-gui)，感谢原作者与[所有原版贡献者](https://github.com/zhukunpenglinyutong/desktop-cc-gui/graphs/contributors)。
+- 原版最初源自 [CodexMonitor](https://github.com/Dimillian/CodexMonitor)，自 v1.0.0 起已从零重写，不再包含其代码，但仍感谢其最初带来的启发。
+- 本机用量统计与订阅限额查询（供「用量与限额」插件使用）参考了 [TokenTracker](https://github.com/xiufengsun/tokentracker)（MIT），内置的模型价格表来自 [LiteLLM](https://github.com/BerriAI/litellm)（MIT），详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
 <!-- LINK GROUP -->
 
-[github-contributors-shield]: https://img.shields.io/github/contributors/zhukunpenglinyutong/desktop-cc-gui?color=c4f042&labelColor=black&style=flat-square
-[github-forks-shield]: https://img.shields.io/github/forks/zhukunpenglinyutong/desktop-cc-gui?color=8ae8ff&labelColor=black&style=flat-square
-[github-issues-link]: https://github.com/zhukunpenglinyutong/desktop-cc-gui/issues
-[github-issues-shield]: https://img.shields.io/github/issues/zhukunpenglinyutong/desktop-cc-gui?color=ff80eb&labelColor=black&style=flat-square
-[github-license-link]: https://github.com/zhukunpenglinyutong/desktop-cc-gui/blob/main/LICENSE
-[github-stars-shield]: https://img.shields.io/github/stars/zhukunpenglinyutong/desktop-cc-gui?color=ffcb47&labelColor=black&style=flat-square
+[github-forks-shield]: https://img.shields.io/github/forks/Coder-is/desktop-cc-gui?color=8ae8ff&labelColor=black&style=flat-square
+[github-issues-shield]: https://img.shields.io/github/issues/Coder-is/desktop-cc-gui?color=ff80eb&labelColor=black&style=flat-square
+[github-stars-shield]: https://img.shields.io/github/stars/Coder-is/desktop-cc-gui?color=ffcb47&labelColor=black&style=flat-square

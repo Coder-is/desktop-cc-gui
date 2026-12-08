@@ -8,17 +8,17 @@ ccgui 是在你本机驱动 AI 编程 CLI 的桌面客户端，能读写文件�
 
 ## Supported versions（支持的版本）
 
-Only the latest release receives security fixes. Fixes ship in the next version; older versions don't get separate patches. Update through the in-app updater or from [Releases](https://github.com/zhukunpenglinyutong/desktop-cc-gui/releases).
+Only the latest release receives security fixes. Fixes ship in the next version; older versions don't get separate patches. Update through the in-app updater or from [Releases](https://github.com/Coder-is/desktop-cc-gui/releases).
 
-只有最新发布的版本接收安全修复。修复随下一个版本发布，不为旧版本单独打补丁。请通过应用内更新或 [Releases](https://github.com/zhukunpenglinyutong/desktop-cc-gui/releases) 升级。
+只有最新发布的版本接收安全修复。修复随下一个版本发布，不为旧版本单独打补丁。请通过应用内更新或 [Releases](https://github.com/Coder-is/desktop-cc-gui/releases) 升级。
 
 ---
 
 ## Reporting a vulnerability（报告漏洞）
 
-**Do not report security problems in public issues, discussions or PRs.** Report privately through GitHub instead: [Report a vulnerability](https://github.com/zhukunpenglinyutong/desktop-cc-gui/security/advisories/new).
+**Do not report security problems in public issues, discussions or PRs.** Report privately through GitHub instead: [Report a vulnerability](https://github.com/Coder-is/desktop-cc-gui/security/advisories/new).
 
-**请不要在公开的 Issue、讨论区或 PR 里报告安全问题。** 请通过 GitHub 私密提交：[Report a vulnerability](https://github.com/zhukunpenglinyutong/desktop-cc-gui/security/advisories/new)。
+**请不要在公开的 Issue、讨论区或 PR 里报告安全问题。** 请通过 GitHub 私密提交：[Report a vulnerability](https://github.com/Coder-is/desktop-cc-gui/security/advisories/new)。
 
 Please include / 请尽量提供：
 
@@ -82,11 +82,11 @@ Please keep the details private until the fixed version is out. If you haven't h
 
 ## Staying safe（安全使用建议）
 
-- Download ccgui only from [GitHub Releases](https://github.com/zhukunpenglinyutong/desktop-cc-gui/releases) or the project's [AtomGit mirror](https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui). The in-app updater verifies update signatures.
+- Download ccgui only from [GitHub Releases](https://github.com/Coder-is/desktop-cc-gui/releases). The in-app updater verifies update signatures.
 - Install plugins only from sources you trust, and read the permission list. Treat `exec:*`, `network:*` and `prompt.contribute.internal` with care.
 - Turn remote access off when you're not using it, and rotate the pairing key if it was shared.
 
-- 只从 [GitHub Releases](https://github.com/zhukunpenglinyutong/desktop-cc-gui/releases) 或项目的 [AtomGit 镜像](https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui) 下载 ccgui。应用内更新会校验更新包签名。
+- 只从 [GitHub Releases](https://github.com/Coder-is/desktop-cc-gui/releases) 下载 ccgui。应用内更新会校验更新包签名。
 - 只安装可信来源的插件，安装前看清权限清单；`exec:*`、`network:*`、`prompt.contribute.internal` 这几类要格外留意。
 - 不用远程访问时把它关掉；配对密钥给别人看过的话，记得重新生成。
 

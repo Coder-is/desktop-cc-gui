@@ -6,12 +6,11 @@
 
 **English** · [简体中文](./README.zh-CN.md)
 
-<a href="https://trendshift.io/repositories/25546" target="_blank"><img src="https://trendshift.io/api/badge/repositories/25546" alt="zhukunpenglinyutong%2Fdesktop-cc-gui | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-<a href="https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui" target="_blank"><img src="https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54"/></a>
-
-![][github-contributors-shield] ![][github-forks-shield] ![][github-stars-shield] ![][github-issues-shield] ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-c4f042?labelColor=black&style=flat-square)
+![][github-forks-shield] ![][github-stars-shield] ![][github-issues-shield] ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-c4f042?labelColor=black&style=flat-square)
 
 </div>
+
+> This repository is a modified version of [zhukunpenglinyutong/desktop-cc-gui](https://github.com/zhukunpenglinyutong/desktop-cc-gui) (MIT), released and updated on its own: in-app updates, installers and issue reports all go through this repository, not the original. Fixes from the original are ported selectively; this repository's own changes are listed in the in-app release notes and in [`src/version/changelog.ts`](./src/version/changelog.ts).
 
 **ccgui** is an open-source **multi-engine AI coding desktop client**. In plain words: it brings command-line AI coding runtimes — **Claude Code**, **Codex CLI**, **Kimi CLI**, **Grok CLI**, **Pi CLI**, **OMP CLI**, **DeepSeek Harness (DSH)**, **Antigravity**, **OpenCode**, **Qoder**, and **MiniMax Code** — into one graphical interface.
 
@@ -110,29 +109,39 @@ MiniMax Code (command `mcode`) runs through its native ACP transport (`mcode acp
 - **Declarative plugins** can add settings sections and config-driven UI without shipping frontend code; builtin app surfaces (including the settings page itself) are registered through the same extension points.
 - See [docs/plugin-development-guide.zh-CN.md](./docs/plugin-development-guide.zh-CN.md) for the full authoring guide.
 
+### Added in this repository
+
+- **Account**: sign in with a ccpl pool token; channels are written into Claude / Codex / Grok by the token's group. The Account page shows the daily quota, switches pools, and summarises local usage from each CLI.
+- **Let the agent use the browser**: conversations and routines can drive the in-app browser page while you watch or take over.
+- **Answer Claude tool approvals in the conversation**: the composer shows the tool and its full arguments with "Allow once" or "Deny".
+- **Rename a conversation while it runs**; Claude's native title syncs when the turn ends.
+- **Bot team (beta)**: scheduled routines and bot group chats.
+
 ### Settings, network, and updates
 
 - **Proxy settings** for the app and engine traffic.
 - **LAN web access**: serve the UI to other devices on your network over a token-authenticated WebSocket bridge, with a QR-code entry in Settings.
 - **Workspace management**: group projects and switch between them.
-- In-app **auto-update** (Tauri updater against GitHub Releases), a changelog dialog, and signed macOS builds.
+- In-app **auto-update** (Tauri updater against this repository's GitHub Releases, signature-checked) and a release-notes page.
 - Multilingual UI: **Chinese, English and Korean**.
+- No usage analytics: this repository turns off the original's Baidu Tongji beacon.
 
 ---
 
 ## Download
 
-Grab the installer for your platform from the [Releases page](https://github.com/zhukunpenglinyutong/desktop-cc-gui/releases):
+Grab the installer for your platform from this repository's [Releases page](https://github.com/Coder-is/desktop-cc-gui/releases):
 
 | Platform | Installer |
 | --- | --- |
-| macOS (Apple Silicon, signed) | `aarch64.dmg` |
 | Windows | `.exe` (NSIS) |
 | Linux | `.AppImage`, `.rpm` |
+| macOS | No installer yet (no Apple Developer signing); build it yourself as below |
 
-The `.rpm` is zstd-compressed and requires rpm ≥ 4.14 (Fedora 28+, RHEL 8+); on older rpm-based systems use the AppImage instead.
+- The Windows installer is not code-signed yet, so the first run may show "Windows protected your PC": choose "More info" → "Run anyway". In-app updates afterwards are unaffected.
+- The `.rpm` is zstd-compressed and requires rpm ≥ 4.14 (Fedora 28+, RHEL 8+); on older rpm-based systems use the AppImage instead.
 
-After installing, open Settings, configure a provider channel for the CLI you want (or sign in), add a project folder, and start chatting.
+After installing, open Settings, configure a provider channel for the CLI you want (or sign in with a ccpl token on the Account page), add a project folder, and start chatting.
 
 ### Using DeepSeek Harness (DSH)
 
@@ -164,7 +173,7 @@ Each OS also needs the standard Tauri prerequisites — see the [official Tauri 
 ### Step 2: Install dependencies
 
 ```bash
-git clone https://github.com/zhukunpenglinyutong/desktop-cc-gui.git
+git clone https://github.com/Coder-is/desktop-cc-gui.git
 cd desktop-cc-gui
 pnpm install
 ```
@@ -185,11 +194,11 @@ A few tips:
 ### Building installers
 
 ```bash
-pnpm build:mac                 # macOS signed build (scripts/build-signed-macos.sh)
+pnpm build:mac                 # macOS signed build (scripts/build-signed-macos.sh; needs an Apple Developer certificate)
 pnpm build:mac:skip-notarize   # same, skipping notarization
 ```
 
-Windows and Linux installers are produced by the CI workflows under `.github/workflows/` (`release.yml`, `build-windows-artifact.yml`).
+Released Windows and Linux installers come from `.github/workflows/release.yml`; see the [release process (中文)](docs/release.zh-CN.md).
 
 ---
 
@@ -288,65 +297,37 @@ No emoji in commit messages, and no AI-generated signatures.
 ## Submitting your code (contribution flow)
 
 1. **Fork** the repo and clone it locally.
-2. Branch off the **`vX.Y.Z` development branch** with the highest version number, named like `feat/xxx` or `fix/xxx`.
+2. Branch off **`main`**, named like `feat/xxx` or `fix/xxx`.
 3. Make your changes and get `pnpm build` + `pnpm test` green locally.
-4. Open a PR against that **`vX.Y.Z` branch** (not `main`, which only receives release merges). Title in commit format; in the description, explain what changed, why, and how you verified it.
+4. Open a PR against **`main`**. Title in commit format; in the description, explain what changed, why, and how you verified it.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full branch rules, checks and PR expectations, and [SECURITY.md](SECURITY.md) for reporting security issues privately.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks and PR expectations, and [SECURITY.md](SECURITY.md) for reporting security issues privately.
 
-Not sure where to start? Browse the [Issues](https://github.com/zhukunpenglinyutong/desktop-cc-gui/issues) and pick one that interests you. Found a bug or have an idea? Open an issue and let's talk.
+Not sure where to start? Browse the [Issues](https://github.com/Coder-is/desktop-cc-gui/issues) and pick one that interests you. Found a bug or have an idea? Open an issue and let's talk.
 
 ### Want to dig deeper?
 
 - [Plugin development guide (中文)](docs/plugin-development-guide.zh-CN.md) — SDK, manifest, permissions, and the trust boundary.
 - [UI/UX spec (中文)](docs/ui-ux-spec.zh-CN.md) — design tokens, states, action feedback, and the refresh-button inventory.
+- [Release process (中文)](docs/release.zh-CN.md) — signing keys, version bump, release notes and the Release workflow.
 - [docs/omp-fast-mode.md](docs/omp-fast-mode.md) — notes on the Codex Fast / OMP fast mode.
 
 ---
 
 ## License
 
-[MIT](https://github.com/zhukunpenglinyutong/desktop-cc-gui?tab=MIT-1-ov-file)
-
----
-
-## Friendship Link
-
-Thanks for the support and feedback from the friends at [LINUX DO](https://linux.do/).
-
-[AtomGit](https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui): hosts this project in China, helping users in mainland China access the project and download Releases faster.
-
-Thank you for [AtomGit](https://atomgit.com/zhukunpenglinyutong/desktop-cc-gui) platform G-Star certification
-
----
-
-## Contributors
-
-Thanks to all the contributors who help make ccgui better.
-
-<a href="https://github.com/zhukunpenglinyutong/desktop-cc-gui/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=zhukunpenglinyutong/desktop-cc-gui" alt="Contributors" />
-</a>
+[MIT](./LICENSE). The original copyright notice is kept in LICENSE.
 
 ---
 
 ## Acknowledgements
 
-This project originally started from [CodexMonitor](https://github.com/Dimillian/CodexMonitor). Since v1.0.0 the codebase has been rewritten from scratch — no CodexMonitor code remains, but the original inspiration is gratefully acknowledged.
-
-The local usage statistics and subscription limit lookup (used by the Usage & Limits plugin) reference [TokenTracker](https://github.com/xiufengsun/tokentracker) (MIT), and the bundled model price table is derived from [LiteLLM](https://github.com/BerriAI/litellm) (MIT). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
-
----
-
-## Star History
-
-[![Star History Chart](https://star-history.dera.page/svg?repos=zhukunpenglinyutong/desktop-cc-gui&type=date&legend=top-left)](https://star-history.dera.page/#zhukunpenglinyutong/desktop-cc-gui&type=date&legend=top-left)
+- This repository is based on [zhukunpenglinyutong/desktop-cc-gui](https://github.com/zhukunpenglinyutong/desktop-cc-gui); thanks to its author and [all of its contributors](https://github.com/zhukunpenglinyutong/desktop-cc-gui/graphs/contributors).
+- The original started from [CodexMonitor](https://github.com/Dimillian/CodexMonitor). Since v1.0.0 it has been rewritten from scratch — no CodexMonitor code remains, but the original inspiration is gratefully acknowledged.
+- The local usage statistics and subscription limit lookup (used by the Usage & Limits plugin) reference [TokenTracker](https://github.com/xiufengsun/tokentracker) (MIT), and the bundled model price table is derived from [LiteLLM](https://github.com/BerriAI/litellm) (MIT). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 <!-- LINK GROUP -->
 
-[github-contributors-shield]: https://img.shields.io/github/contributors/zhukunpenglinyutong/desktop-cc-gui?color=c4f042&labelColor=black&style=flat-square
-[github-forks-shield]: https://img.shields.io/github/forks/zhukunpenglinyutong/desktop-cc-gui?color=8ae8ff&labelColor=black&style=flat-square
-[github-issues-link]: https://github.com/zhukunpenglinyutong/desktop-cc-gui/issues
-[github-issues-shield]: https://img.shields.io/github/issues/zhukunpenglinyutong/desktop-cc-gui?color=ff80eb&labelColor=black&style=flat-square
-[github-license-link]: https://github.com/zhukunpenglinyutong/desktop-cc-gui/blob/main/LICENSE
-[github-stars-shield]: https://img.shields.io/github/stars/zhukunpenglinyutong/desktop-cc-gui?color=ffcb47&labelColor=black&style=flat-square
+[github-forks-shield]: https://img.shields.io/github/forks/Coder-is/desktop-cc-gui?color=8ae8ff&labelColor=black&style=flat-square
+[github-issues-shield]: https://img.shields.io/github/issues/Coder-is/desktop-cc-gui?color=ff80eb&labelColor=black&style=flat-square
+[github-stars-shield]: https://img.shields.io/github/stars/Coder-is/desktop-cc-gui?color=ffcb47&labelColor=black&style=flat-square
