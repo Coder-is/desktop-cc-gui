@@ -1,6 +1,5 @@
 import { getAppVersion, isWeb } from "@/lib/platform";
 import { writeStored } from "@/lib/storage";
-import { changelogEntryFor } from "@/version/changelog";
 import { useReleaseNotesTabStore } from "./notes-tab";
 
 /**
@@ -65,6 +64,8 @@ export async function announceReleaseAfterUpgrade(): Promise<void> {
 
   if (!lastSeen) return;
   if (compareVersions(current, lastSeen) <= 0) return;
+  // 只在真的升级后才加载版本记录：它带着全部历史条目，不放进启动包。
+  const { changelogEntryFor } = await import("@/version/changelog");
   if (!changelogEntryFor(current)) return;
 
   useReleaseNotesTabStore.getState().announceNewVersion(current);

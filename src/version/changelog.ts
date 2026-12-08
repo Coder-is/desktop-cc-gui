@@ -4,8 +4,9 @@
  * the tab shows both when available, ordered by the active UI language.
  */
 
-/** Repo the release-notes tab links to for the Star banner / about page. */
-export const GITHUB_REPO_URL = "https://github.com/Coder-is/desktop-cc-gui";
+/** Re-exported for existing importers; startup-path code imports `./repo`
+ *  so it does not pull the whole changelog into the boot bundle. */
+export { GITHUB_REPO_URL } from "./repo";
 
 export interface ChangelogEntry {
   version: string;

@@ -10,7 +10,6 @@ import type { DiffTarget } from "@/features/git/store";
 import type { EngineInfo, GitStatus, Workspace } from "@/lib/ipc";
 import { cx } from "@/utils/cx";
 import { creatorChatWorkspace, startCreatorChat } from "@/features/plugins/hub/creator-chat";
-import { ReleaseNotesPane } from "@/features/update/ReleaseNotesPane";
 import { focusComposerWhenVisible } from "@/features/chat/focus-composer";
 import { SplitLayout } from "./split/SplitLayout";
 import type { ActiveSession } from "./store";
@@ -26,6 +25,10 @@ const MissionWorkbench = lazy(() =>
 // Bot 团队（内测）只在打开时加载。
 const BotTeamPane = lazy(() =>
   import("@/features/bot-team/components/BotTeamPane").then((m) => ({ default: m.BotTeamPane })),
+);
+// 版本更新说明带着全部历史版本记录（CHANGELOG_DATA，每版都在变大），只在打开页签时加载。
+const ReleaseNotesPane = lazy(() =>
+  import("@/features/update/ReleaseNotesPane").then((m) => ({ default: m.ReleaseNotesPane })),
 );
 // 插件 hub 也在打开时才加载（插件商店/管理不是启动路径）。
 const PluginHub = lazy(() =>
@@ -304,7 +307,9 @@ export function ChatCenterPane({
           只切可见性，读到的进度/滚动位置不因切走而丢。 */}
       {notesOpen && (
         <Surface visible={surfaces.notes}>
-          <ReleaseNotesPane />
+          <Suspense fallback={<CenteredSpinner />}>
+            <ReleaseNotesPane />
+          </Suspense>
         </Surface>
       )}
 
