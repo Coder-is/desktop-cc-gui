@@ -17,15 +17,6 @@ import apiRouteIcon from "@/assets/model-icons/api-route.png";
 import ccplIcon from "@/assets/model-icons/ccpl.svg";
 import type { EngineId } from "./providers";
 
-/** ccpl account pool (Claude / Codex / Grok pools behind one token).
- *  Claude takes the root URL (Claude Code appends /v1/messages); Codex and
- *  Grok take /v1 and speak the OpenAI Responses / Chat protocols. Which
- *  engines a token may use is set per group on the ccpl side
- *  (设置 → 接入): the Claude group accepts Claude Code, the Codex group
- *  accepts Codex, the Grok group accepts Grok Build by default. Self-hosted
- *  deployments just edit the URL after picking the preset. */
-export const CCPL_BASE_URL = "https://ccpl.loifnk.uk";
-
 export interface ProviderPreset {
   /** Brand-literal display name (same convention as CLI_DISPLAY_NAMES). */
   name: string;
@@ -46,6 +37,11 @@ export interface ProviderPreset {
    *  `model` — so Claude Code resolves its own aliases: the picker's label is
    *  what is sent, and a CLI upgrade brings new models without an app change. */
   nativeModels?: boolean;
+  /** Written only by 设置 → 账号 (ccplChannels), never offered in the manual
+   *  channel picker: the ccpl server address has no default — the account
+   *  page takes it from the user and fills in baseUrl (root for Claude, /v1
+   *  for Codex and Grok). baseUrl stays empty here. */
+  accountOnly?: boolean;
   /** codex: wire_api for the generated config.toml (default "chat" — the
    *  relays below are chat-completions compatible). */
   wireApi?: "responses" | "chat";
@@ -204,7 +200,8 @@ export const PRESETS: Partial<Record<EngineId, ProviderPreset[]>> = {
   claude: [
     {
       name: "ccpl",
-      baseUrl: CCPL_BASE_URL,
+      baseUrl: "",
+      accountOnly: true,
       model: "claude-sonnet-5-5",
       iconSrc: ccplIcon,
       // ccpl 号池是官方订阅号，模型就用 Claude Code 自己的 id，渠道不做任何映射：以前写死 4.5 时，
@@ -377,11 +374,11 @@ export const PRESETS: Partial<Record<EngineId, ProviderPreset[]>> = {
     { name: "Moonshot", baseUrl: "https://api.moonshot.cn/v1", model: "", iconSrc: moonshotIcon, iconClassName: DARK_MONO_ICON_CLASS },
   ],
   grok: [
-    { name: "ccpl", baseUrl: `${CCPL_BASE_URL}/v1`, model: "grok-build", iconSrc: ccplIcon },
+    { name: "ccpl", baseUrl: "", model: "grok-build", iconSrc: ccplIcon, accountOnly: true },
     { name: "xAI Official", baseUrl: "https://api.x.ai/v1", model: "grok-build", iconSrc: xaiIcon, iconClassName: DARK_MONO_ICON_CLASS },
   ],
   codex: [
-    { name: "ccpl", baseUrl: `${CCPL_BASE_URL}/v1`, model: "gpt-5.1-codex", iconSrc: ccplIcon, wireApi: "responses" },
+    { name: "ccpl", baseUrl: "", model: "gpt-5.1-codex", iconSrc: ccplIcon, wireApi: "responses", accountOnly: true },
     { name: "API Route", baseUrl: "https://global.api-route.com/v1", model: "gpt-6.1-sol", iconSrc: apiRouteIcon, wireApi: "responses" },
     { name: "Zhipu GLM", baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.2", iconSrc: zhipuIcon, wireApi: "chat" },
     { name: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3", iconSrc: kimiIcon, iconClassName: DARK_MONO_ICON_CLASS, wireApi: "chat" },

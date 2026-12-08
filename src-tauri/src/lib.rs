@@ -443,10 +443,6 @@ pub fn run() {
             provider_models::fetch_provider_models,
             // ccpl 账号（只给桌面窗口，不进 web/dispatch.rs）
             ccpl_account::ccpl_account_status,
-            ccpl_account::ccpl_server_info,
-            ccpl_account::ccpl_captcha,
-            ccpl_account::ccpl_register,
-            ccpl_account::ccpl_login,
             ccpl_account::ccpl_token_login,
             ccpl_account::ccpl_me,
             ccpl_account::ccpl_set_pool,

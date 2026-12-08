@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CCPL_BASE_URL,
   CLAUDE_MODEL_ENV_KEYS,
   PRESETS,
   buildCodexConfigToml,
@@ -35,14 +34,17 @@ describe("API Route preset configuration", () => {
   });
 });
 
+// The ccpl server has no default address: the account page supplies it.
+const CCPL_SERVER = "https://cc.example.com";
+
 describe("ccpl preset configuration", () => {
   it("points Claude Code at the ccpl root so /v1/messages lands on the pool", () => {
     const preset = PRESETS.claude!.find((p) => p.name === "ccpl")!;
     const settings = JSON.parse(
-      claudeTemplateJson(preset.baseUrl, "ccpl-token", preset.env, { nativeModels: preset.nativeModels }),
+      claudeTemplateJson(CCPL_SERVER, "ccpl-token", preset.env, { nativeModels: preset.nativeModels }),
     );
     expect(new URL("/v1/messages", settings.env.ANTHROPIC_BASE_URL).href).toBe(
-      `${CCPL_BASE_URL}/v1/messages`,
+      `${CCPL_SERVER}/v1/messages`,
     );
     expect(settings.env.ANTHROPIC_AUTH_TOKEN).toBe("ccpl-token");
     // ccpl 是官方订阅号：渠道不映射模型，Claude Code 用自己的别名（列表显示什么就发什么）。
@@ -51,21 +53,25 @@ describe("ccpl preset configuration", () => {
     expect(settings.model).toBeUndefined();
     // 1M 上下文 beta 保留：5.5 三档实测可用。
     expect(settings.env.ANTHROPIC_BETAS).toBe("context-1m-2025-08-07");
-    expect(findMatchedPreset(PRESETS.claude!, settings.env.ANTHROPIC_BASE_URL)).toBe(preset);
+    // Account-only with no address of its own: never matched to a user's channel URL.
+    expect(findMatchedPreset(PRESETS.claude!, "")).toBeUndefined();
   });
 
   it("generates a Codex Responses config on ccpl's /v1", () => {
     const preset = PRESETS.codex!.find((p) => p.name === "ccpl")!;
-    const config = buildCodexConfigToml(preset.name, preset.baseUrl, preset.model, preset.wireApi ?? "chat");
-    expect(config).toContain(`base_url = "${CCPL_BASE_URL}/v1"`);
+    const config = buildCodexConfigToml(preset.name, `${CCPL_SERVER}/v1`, preset.model, preset.wireApi ?? "chat");
+    expect(config).toContain(`base_url = "${CCPL_SERVER}/v1"`);
     // ccpl's Codex group only accepts /v1/responses; chat would be rejected.
     expect(config).toContain('wire_api = "responses"');
-    expect(findMatchedPreset(PRESETS.codex!, preset.baseUrl)).toBe(preset);
   });
 
-  it("offers ccpl for Grok on /v1 alongside the official endpoint", () => {
-    const names = PRESETS.grok!.map((p) => p.name);
-    expect(names).toEqual(["ccpl", "xAI Official"]);
-    expect(PRESETS.grok![0].baseUrl).toBe(`${CCPL_BASE_URL}/v1`);
+  it("keeps ccpl out of the manual picker: only the account page writes it", () => {
+    for (const engine of ["claude", "codex", "grok"] as const) {
+      const ccpl = PRESETS[engine]!.filter((p) => p.name === "ccpl");
+      expect(ccpl).toHaveLength(1);
+      expect(ccpl[0].accountOnly).toBe(true);
+      expect(ccpl[0].baseUrl).toBe("");
+    }
+    expect(PRESETS.grok!.filter((p) => !p.accountOnly).map((p) => p.name)).toEqual(["xAI Official"]);
   });
 });

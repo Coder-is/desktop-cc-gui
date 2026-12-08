@@ -1579,10 +1579,6 @@ export const ipc = {
     invoke<ProviderModelList>("fetch_provider_models", { baseUrl, apiKey }),
   // ccpl account (desktop only; not routed over web access)
   ccplAccountStatus: () => invoke<CcplAccountStatus>("ccpl_account_status"),
-  ccplServerInfo: (baseUrl: string) => invoke<CcplServerInfo>("ccpl_server_info", { baseUrl }),
-  ccplCaptcha: (baseUrl: string) => invoke<CcplCaptcha>("ccpl_captcha", { baseUrl }),
-  ccplRegister: (form: CcplCredentials) => invoke<CcplSession>("ccpl_register", { form }),
-  ccplLogin: (form: CcplCredentials) => invoke<CcplSession>("ccpl_login", { form }),
   ccplTokenLogin: (form: CcplTokenForm) => invoke<CcplSession>("ccpl_token_login", { form }),
   ccplMe: (range: "24h" | "7d" | "30d") => invoke<CcplMe>("ccpl_me", { range }),
   ccplLogout: () => invoke<void>("ccpl_logout"),
@@ -2418,26 +2414,6 @@ export interface CcplAccountStatus {
 /** A ccpl token belongs to exactly one group; its type decides which engine
  *  the token works with. */
 export type CcplProvider = "anthropic" | "codex" | "grok" | "antigravity";
-
-export interface CcplServerInfo {
-  registration: boolean;
-  inviteRequired: boolean;
-}
-
-export interface CcplCaptcha {
-  id: string;
-  /** data:image/png;base64,… */
-  image: string;
-}
-
-export interface CcplCredentials {
-  baseUrl: string;
-  username: string;
-  password: string;
-  inviteCode?: string;
-  captchaId?: string;
-  captchaCode?: string;
-}
 
 /** Sign in with an existing `sk-…` token (e.g. one issued on the ccpl web
  *  console); the backend checks it against `GET /v1/me` before saving. */

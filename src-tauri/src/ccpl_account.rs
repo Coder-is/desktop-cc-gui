@@ -1,5 +1,4 @@
-//! ccpl 账号：在桌面端注册 / 登录自建的 ccpl 号池，拿到名下的 `sk-ccpl-…` 令牌，
-//! 或直接粘贴已申请的令牌（先用 `GET /v1/me` 验证），
+//! ccpl 账号：粘贴在自建 ccpl 号池申请的 `sk-ccpl-…` 令牌登录（先用 `GET /v1/me` 验证），
 //! 再查这个令牌的每日额度和用量（`GET /v1/me`）。
 //! 一个令牌只属于 ccpl 的一个分组，登录时顺带认出分组类型，页面只写这个引擎的渠道。
 //!
@@ -39,7 +38,7 @@ pub struct CcplAccountStatus {
     provider: String,
 }
 
-/// 登录 / 注册成功后返回：令牌原文只在这一次交给页面，用来写入它能用的那个引擎的渠道。
+/// 令牌登录成功后返回：令牌原文只在这一次交给页面，用来写入它能用的那个引擎的渠道。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CcplSession {
@@ -54,7 +53,7 @@ pub struct CcplSession {
 /// ccpl 一个令牌只属于一个分组，分组类型决定它能接哪个引擎。
 const KNOWN_PROVIDERS: [&str; 4] = ["anthropic", "codex", "grok", "antigravity"];
 
-/// 新版 ccpl 在登录、注册和 `/v1/me` 的回复里直接带 `provider`。
+/// 新版 ccpl 在 `/v1/me` 的回复里直接带 `provider`。
 fn provider_from_status(reply: &Value) -> Option<String> {
     let provider = reply.get("provider")?.as_str()?.trim();
     KNOWN_PROVIDERS.contains(&provider).then(|| provider.to_string())
@@ -125,7 +124,7 @@ fn token_hint(token: &str) -> String {
 }
 
 /// 规整服务器地址：只收 http(s)，去掉末尾的 `/` 和误填的 `/v1`。
-/// 明文 http 只允许本机地址，免得密码和令牌在网络上裸奔。
+/// 明文 http 只允许本机地址，免得令牌在网络上裸奔。
 fn normalize_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let trimmed = trimmed.strip_suffix("/v1").unwrap_or(trimmed).trim_end_matches('/');
@@ -157,21 +156,14 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("build http client: {e}"))
 }
 
-/// 把 ccpl 的错误响应转成页面能解析的 JSON 字符串：
-/// `{"status":401,"message":"…","captchaRequired":true,"retryAfter":60}`。
+/// 把 ccpl 的错误响应转成页面能解析的 JSON 字符串：`{"status":401,"message":"…"}`。
 fn error_text(status: u16, body: &Value) -> String {
     let message = body
         .pointer("/error/message")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    serde_json::json!({
-        "status": status,
-        "message": message,
-        "captchaRequired": body.get("captchaRequired").and_then(Value::as_bool).unwrap_or(false),
-        "retryAfter": body.get("retryAfter").and_then(Value::as_u64),
-    })
-    .to_string()
+    serde_json::json!({ "status": status, "message": message }).to_string()
 }
 
 fn network_error(e: reqwest::Error) -> String {
@@ -221,79 +213,6 @@ pub fn ccpl_account_status() -> CcplAccountStatus {
             provider: String::new(),
         },
     }
-}
-
-/// 服务器是否开放注册、要不要邀请码。
-#[tauri::command]
-pub async fn ccpl_server_info(base_url: String) -> Result<Value, String> {
-    let base = normalize_base_url(&base_url)?;
-    send(client()?.get(format!("{base}/client/api/config"))).await
-}
-
-/// 取一张验证码图片（data URL）和它的编号。
-#[tauri::command]
-pub async fn ccpl_captcha(base_url: String) -> Result<Value, String> {
-    let base = normalize_base_url(&base_url)?;
-    send(client()?.get(format!("{base}/admin/api/captcha"))).await
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CcplCredentials {
-    base_url: String,
-    username: String,
-    password: String,
-    #[serde(default)]
-    invite_code: String,
-    #[serde(default)]
-    captcha_id: String,
-    #[serde(default)]
-    captcha_code: String,
-}
-
-async fn sign_in(path: &str, form: CcplCredentials) -> Result<CcplSession, String> {
-    let base = normalize_base_url(&form.base_url)?;
-    let body = serde_json::json!({
-        "username": form.username.trim(),
-        "password": form.password,
-        "inviteCode": form.invite_code.trim(),
-        "captchaId": form.captcha_id,
-        "captchaCode": form.captcha_code.trim(),
-    });
-    let reply = send(client()?.post(format!("{base}{path}")).json(&body)).await?;
-    let token = reply.get("token").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    if !token.starts_with("sk-") {
-        return Err(error_text(502, &Value::Null));
-    }
-    let username = reply
-        .get("username")
-        .and_then(Value::as_str)
-        .unwrap_or(form.username.trim())
-        .to_string();
-    let provider = detect_provider(&base, &token, &reply).await;
-    write_account(&StoredAccount {
-        base_url: base.clone(),
-        username: username.clone(),
-        token: token.clone(),
-        provider: provider.clone(),
-    })?;
-    Ok(CcplSession {
-        base_url: base,
-        username,
-        token,
-        quota_pending: reply.get("quotaPending").and_then(Value::as_bool).unwrap_or(false),
-        provider,
-    })
-}
-
-#[tauri::command]
-pub async fn ccpl_register(form: CcplCredentials) -> Result<CcplSession, String> {
-    sign_in("/client/api/register", form).await
-}
-
-#[tauri::command]
-pub async fn ccpl_login(form: CcplCredentials) -> Result<CcplSession, String> {
-    sign_in("/client/api/login", form).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -431,13 +350,11 @@ mod tests {
     }
 
     #[test]
-    fn error_text_carries_captcha_hint() {
-        let body = serde_json::json!({"error": {"message": "请输入验证码"}, "captchaRequired": true, "retryAfter": 30});
+    fn error_text_carries_status_and_message() {
+        let body = serde_json::json!({"error": {"message": "invalid api key"}});
         let parsed: Value = serde_json::from_str(&error_text(401, &body)).unwrap();
         assert_eq!(parsed["status"], 401);
-        assert_eq!(parsed["message"], "请输入验证码");
-        assert_eq!(parsed["captchaRequired"], true);
-        assert_eq!(parsed["retryAfter"], 30);
+        assert_eq!(parsed["message"], "invalid api key");
     }
 
     #[test]

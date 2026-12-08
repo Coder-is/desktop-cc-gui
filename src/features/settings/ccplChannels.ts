@@ -1,7 +1,8 @@
 /** Channel records written after signing in to a ccpl account: a `ccpl`
  *  channel for the engine the token's group serves (Claude, Codex or Grok),
- *  built from the same presets the provider dialog offers, carrying the
- *  account's token. A fixed id keeps a re-login (or a rotated token) updating
+ *  built from the account-only `ccpl` presets (providerPresets.ts; not offered
+ *  in the manual channel picker) with the account's server and token. A fixed
+ *  id keeps a re-login (or a rotated token) updating
  *  the same channel instead of piling up copies.
  *
  *  A ccpl token belongs to exactly one group and the group's type decides the

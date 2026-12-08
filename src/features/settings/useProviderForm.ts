@@ -126,7 +126,8 @@ export function useProviderForm({
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState("");
 
-  const presets = PRESETS[engine] ?? [];
+  // Account-only presets (ccpl) are written by 设置 → 账号 with the user's server.
+  const presets = (PRESETS[engine] ?? []).filter((preset) => !preset.accountOnly);
   const patch = (p: Partial<ProviderFormValue>) => setValue((v) => ({ ...v, ...p }));
 
   // ── claude JSON <-> field sync ────────────────────────────────────────────

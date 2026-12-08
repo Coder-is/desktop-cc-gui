@@ -41,8 +41,6 @@ function engineList(engines: CcplEngine[]): string {
 interface CcplError {
   status?: number;
   message?: string;
-  captchaRequired?: boolean;
-  retryAfter?: number | null;
   network?: string;
 }
 
