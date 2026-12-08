@@ -136,6 +136,12 @@ const generalEntries: SettingsSearchEntry[] = [
   },
   {
     page: "general",
+    anchor: "chatViewMode",
+    labelKey: "settings.chatViewMode",
+    sectionKey: "settings.behavior",
+  },
+  {
+    page: "general",
     anchor: "thinkingAutoCollapse",
     labelKey: "settings.thinkingAutoCollapse",
     sectionKey: "settings.behavior",
