@@ -1637,14 +1637,13 @@ mod tests {
 
         // Wait for the drain task to see EOF and flush the second line.
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut logged = String::new();
-        loop {
-            logged = std::fs::read_to_string(&path).unwrap_or_default();
-            if logged.contains("ready on") || Instant::now() > deadline {
-                break;
+        let logged = loop {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("ready on") || Instant::now() > deadline {
+                break text;
             }
             sleep(Duration::from_millis(10)).await;
-        }
+        };
 
         let ring = ring_snapshot(&buf);
         assert!(ring.contains("token=AbC-123_xyz"), "{ring}");

@@ -1094,6 +1094,8 @@ fn remote_callbacks(config: git2::Config) -> git2::RemoteCallbacks<'static> {
 /// discovery matches the git CLI; without it HTTPS push/pull on a stock
 /// macOS machine finds no helper and fails authentication.
 fn remote_config(repo: &Repository) -> Result<git2::Config, String> {
+    // Mutated only by the macOS block below.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut config = repo.config().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     {

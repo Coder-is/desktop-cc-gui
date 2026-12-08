@@ -335,6 +335,8 @@ pub fn run() {
             // 窗口大小/位置/最大化/全屏跨启动记忆（issue #1381）。窗口以隐藏
             // 状态建出来，几何与状态先应用再 show，避免先闪默认尺寸。
             let (window_restore, saved_window) = window_state::restore_plan(app.handle());
+            // Reassigned only in the macOS / Windows blocks below.
+            #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_mut))]
             let mut window_builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",

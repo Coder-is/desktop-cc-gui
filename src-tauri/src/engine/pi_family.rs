@@ -940,7 +940,8 @@ pub(crate) fn extension_ui_answer_frame(
     })
 }
 
-/// Shared NDJSON parser for pi and omp (`--mode json`).
+/// Shared NDJSON parser for pi and omp (`--mode json`), without a sidecar.
+#[cfg(test)]
 fn parse_pi_family_line(line: &str, out: &mut Vec<EngineEvent>) {
     parse_pi_family_line_with_sidecar(line, out, None);
 }
