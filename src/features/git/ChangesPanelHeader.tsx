@@ -24,6 +24,7 @@ import {
 import { type BranchInfo } from "@/lib/ipc";
 import { cx } from "@/utils/cx";
 import { useGitStore } from "./store";
+import { isWeb } from "@/lib/platform";
 
 interface ChangesPanelHeaderProps {
   workspacePath: string;
@@ -247,14 +248,17 @@ function HeaderActions({
       >
         <ActionFeedbackIcon icon={CloudUpload} feedback={pushFeedback} />
       </IconButton>
-      <IconButton
-        icon={ScanSearch}
-        size="small"
-        aria-label={t("review.open")}
-        title={t("review.openHint")}
-        disabled={notRepo}
-        onClick={onReview}
-      />
+      {/* Reviews run as background agent turns, which only the desktop app hosts. */}
+      {!isWeb && (
+        <IconButton
+          icon={ScanSearch}
+          size="small"
+          aria-label={t("review.open")}
+          title={t("review.openHint")}
+          disabled={notRepo}
+          onClick={onReview}
+        />
+      )}
       <IconButton
         icon={GitPullRequest}
         size="small"
