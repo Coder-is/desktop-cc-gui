@@ -1532,6 +1532,9 @@ export const ko: Messages = {
   worktree: {
     groupLabel: "워크트리 · {{count}}",
     newWorktree: "새 워크트리…",
+    copyFilesLabel: "로컬 파일 복사(선택)",
+    copyFilesHint: "새 워크트리에는 git이 무시하는 파일이 없습니다. 메인 체크아웃에서 복사할 파일을 쉼표로 구분해 적으세요(예: .env, apps/web/.env.local). 복사만 하며 스크립트는 실행하지 않습니다.",
+    progressCopy: "로컬 파일 복사 중…",
     deleteWorktree: "워크트리 삭제…",
     showInFinder: "Finder에서 보기",
     prBadge: "PR#{{number}}",

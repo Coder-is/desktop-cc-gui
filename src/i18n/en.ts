@@ -1657,6 +1657,9 @@ export const en: Messages = {
     // Sidebar
     groupLabel: "Worktrees · {{count}}",
     newWorktree: "New Worktree…",
+    copyFilesLabel: "Copy local files (optional)",
+    copyFilesHint: "A new worktree lacks git-ignored files. List files to copy from the main checkout, comma separated, e.g. .env, apps/web/.env.local. They are only copied; no script runs.",
+    progressCopy: "Copying local files…",
     deleteWorktree: "Delete Worktree…",
     showInFinder: "Reveal in Finder",
     prBadge: "PR#{{number}}",

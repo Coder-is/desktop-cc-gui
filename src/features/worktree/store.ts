@@ -33,6 +33,8 @@ interface WorktreePrefs {
   /** 上次自定义的位置（null = 用默认 <repo>-worktrees 布局）。 */
   location: string | null;
   openSessionAfter: boolean;
+  /** 新建 worktree 时从主目录复制过去的本地文件（如 .env），逗号分隔；空 = 不复制。 */
+  copyFiles?: string;
 }
 
 /** 撞名失败的重试：把末尾三位随机后缀换一个新值（目录还指向旧名字时同步换），
@@ -71,14 +73,15 @@ function loadCollapsedGroups(): Record<string, true> {
 function loadPrefs(): WorktreePrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { location: null, openSessionAfter: true };
+    if (!raw) return { location: null, openSessionAfter: true, copyFiles: "" };
     const parsed = JSON.parse(raw) as Partial<WorktreePrefs>;
     return {
       location: typeof parsed.location === "string" ? parsed.location : null,
       openSessionAfter: parsed.openSessionAfter !== false,
+      copyFiles: typeof parsed.copyFiles === "string" ? parsed.copyFiles : "",
     };
   } catch {
-    return { location: null, openSessionAfter: true };
+    return { location: null, openSessionAfter: true, copyFiles: "" };
   }
 }
 

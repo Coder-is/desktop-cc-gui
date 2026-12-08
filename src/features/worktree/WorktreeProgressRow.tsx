@@ -36,6 +36,7 @@ const STAGE_KEY: Record<string, string> = {
   validate: "worktree.progressValidate",
   fetch: "worktree.progressFetch",
   add: "worktree.progressAdd",
+  copy: "worktree.progressCopy",
   register: "worktree.progressRegister",
 };
 

@@ -1587,6 +1587,9 @@ export const zh = {
     // 侧栏
     groupLabel: "Worktrees · {{count}}",
     newWorktree: "新建 Worktree…",
+    copyFilesLabel: "复制本地文件（可选）",
+    copyFilesHint: "新 worktree 不含 git 忽略的文件。填写要从主目录复制过去的文件，逗号分隔，如 .env, apps/web/.env.local；只复制，不执行任何脚本。",
+    progressCopy: "正在复制本地文件…",
     deleteWorktree: "删除 Worktree…",
     showInFinder: "在访达中显示",
     prBadge: "PR#{{number}}",

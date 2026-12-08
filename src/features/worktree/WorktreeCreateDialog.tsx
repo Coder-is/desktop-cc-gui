@@ -153,6 +153,7 @@ function buildCreateArgs({
   prNumber,
   preview,
   prInput,
+  copyFiles = "",
 }: {
   parent: Workspace;
   tab: SourceTab;
@@ -162,6 +163,7 @@ function buildCreateArgs({
   prNumber: number | null;
   preview: PrPreview | null;
   prInput: string;
+  copyFiles?: string;
 }): WorktreeCreateArgs {
   return {
     repoPath: parent.path,
@@ -178,7 +180,13 @@ function buildCreateArgs({
           : `https://github.com/${preview?.repo}/pull/${prNumber}`
         : null,
     existingBranch: tab === "existing",
+    copyFiles: parseCopyFiles(copyFiles),
   };
+}
+
+/** ".env, apps/web/.env.local" → [".env", "apps/web/.env.local"] (comma or newline separated). */
+export function parseCopyFiles(text: string): string[] {
+  return [...new Set(text.split(/[,\n]/).map((part) => part.trim()).filter(Boolean))];
 }
 
 /** Worktree-create form state, derived values, and submit. Kept JSX-free so
@@ -207,6 +215,7 @@ function useWorktreeCreateForm(parent: Workspace, onClose: () => void) {
   const [location, setLocation] = useState(prefs.location ?? "");
   const [locationTouched, setLocationTouched] = useState(prefs.location != null);
   const [openSessionAfter, setOpenSessionAfter] = useState(prefs.openSessionAfter);
+  const [copyFiles, setCopyFiles] = useState(prefs.copyFiles ?? "");
   const [submitting, setSubmitting] = useState(false);
 
   const prNumber = tab === "pr" ? parsePrInput(prInput) : null;
@@ -286,6 +295,7 @@ function useWorktreeCreateForm(parent: Workspace, onClose: () => void) {
     store.setPrefs({
       location: locationTouched ? location.trim() : null,
       openSessionAfter,
+      copyFiles: copyFiles.trim(),
     });
     store.start(
       buildCreateArgs({
@@ -297,6 +307,7 @@ function useWorktreeCreateForm(parent: Workspace, onClose: () => void) {
         prNumber,
         preview,
         prInput,
+        copyFiles,
       }),
       { parentPath: parent.path, openSessionAfter },
     );
@@ -331,6 +342,8 @@ function useWorktreeCreateForm(parent: Workspace, onClose: () => void) {
     onLocationChange,
     openSessionAfter,
     setOpenSessionAfter,
+    copyFiles,
+    setCopyFiles,
     canSubmit,
     submit,
     effectiveBranch,
@@ -420,6 +433,15 @@ export function WorktreeCreateDialog({
           hint={t("worktree.locationHint")}
           value={form.location}
           onChange={form.onLocationChange}
+        />
+
+        <Input
+          size="small"
+          label={t("worktree.copyFilesLabel")}
+          hint={t("worktree.copyFilesHint")}
+          placeholder=".env, .env.local"
+          value={form.copyFiles}
+          onChange={form.setCopyFiles}
         />
 
         <Switch

@@ -18,7 +18,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 
 import { useGitStore } from "@/features/git/store";
 import { useWorktreeStore } from "./store";
-import { WorktreeCreateDialog } from "./WorktreeCreateDialog";
+import { WorktreeCreateDialog, parseCopyFiles } from "./WorktreeCreateDialog";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -153,5 +153,12 @@ describe("WorktreeCreateDialog 默认 base", () => {
     expect(baseTrigger().textContent).toBe("main");
     // 键盘/焦点引发的 react-aria 状态更新收尾，别漏到 act 之外。
     await act(async () => {});
+  });
+});
+
+describe("复制本地文件", () => {
+  it("splits on commas and newlines, trims and de-duplicates", () => {
+    expect(parseCopyFiles(" .env, apps/web/.env.local\n.env ,, ")).toEqual([".env", "apps/web/.env.local"]);
+    expect(parseCopyFiles("")).toEqual([]);
   });
 });

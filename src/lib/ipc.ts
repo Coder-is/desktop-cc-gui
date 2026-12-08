@@ -241,6 +241,8 @@ export interface WorktreeCreateArgs {
   prTitle: string | null;
   prUrl: string | null;
   existingBranch: boolean;
+  /** 从主目录复制到新 worktree 的本地文件（如 .env），用户在对话框里设定；只复制不执行。 */
+  copyFiles?: string[];
 }
 
 /** git_worktree_create 的阶段事件载荷（"worktree://create-progress"）。 */
@@ -248,6 +250,7 @@ export type WorktreeCreateStage =
   | "validate"
   | "fetch"
   | "add"
+  | "copy"
   | "register"
   | "done"
   | "failed"

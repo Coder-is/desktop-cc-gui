@@ -58,6 +58,48 @@ pub struct WorktreeCreateArgs {
     pub pr_url: Option<String>,
     /// true = check out an existing local branch instead of creating one.
     pub existing_branch: bool,
+    /// Local files to copy from the main checkout into the new worktree
+    /// (untracked files such as `.env` that `git worktree add` leaves
+    /// behind). Workspace-relative paths chosen by the user; never read
+    /// from the repository, and only copied, never executed.
+    #[serde(default)]
+    pub copy_files: Vec<String>,
+}
+
+const MAX_COPY_FILES: usize = 20;
+const MAX_COPY_BYTES: u64 = 1024 * 1024;
+
+/// Copy the user's listed local files into a fresh worktree. Skips what is
+/// missing, already present (tracked files), a link, a directory or over
+/// 1 MB; paths must stay inside both trees. Returns the copied paths.
+fn copy_local_files(source_root: &Path, target_root: &Path, files: &[String]) -> Vec<String> {
+    let mut copied = Vec::new();
+    for raw in files.iter().take(MAX_COPY_FILES) {
+        let rel = raw.trim().replace('\\', "/");
+        let path = Path::new(&rel);
+        if rel.is_empty()
+            || path.is_absolute()
+            || rel.starts_with('/')
+            || path.components().any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        let from = source_root.join(path);
+        let to = target_root.join(path);
+        let Ok(meta) = std::fs::symlink_metadata(&from) else { continue };
+        if !meta.is_file() || meta.len() > MAX_COPY_BYTES || to.exists() {
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                continue;
+            }
+        }
+        if std::fs::copy(&from, &to).is_ok() {
+            copied.push(rel);
+        }
+    }
+    copied
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -641,6 +683,14 @@ async fn run_create(
     }
     check_cancel(cancel)?;
 
+    // ---- copy local files ---------------------------------------------------
+    if !args.copy_files.is_empty() {
+        let copied = copy_local_files(&repo_path, &target, &args.copy_files);
+        if !copied.is_empty() {
+            emit_progress(app, creation_id, "copy", Some(copied.join(", ")), None, None);
+        }
+    }
+
     // ---- register ----------------------------------------------------------
     if let Some(state) = state {
         emit_progress(app, creation_id, "register", None, None, None);
@@ -1091,7 +1141,40 @@ mod tests {
             pr_title: None,
             pr_url: None,
             existing_branch: false,
+            copy_files: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn create_copies_only_the_listed_local_files() {
+        let scratch = Scratch::new();
+        let repo_dir = scratch.join("repo");
+        std::fs::create_dir_all(repo_dir.join("apps/web")).unwrap();
+        init_repo(&repo_dir);
+        std::fs::write(repo_dir.join(".env"), "KEY=1").unwrap();
+        std::fs::write(repo_dir.join("apps/web/.env.local"), "X=2").unwrap();
+        std::fs::write(repo_dir.join("secret.txt"), "no").unwrap();
+        std::fs::write(scratch.join("outside.txt"), "no").unwrap();
+        let target = scratch.join("wt-copy");
+        let mut args = create_args(&repo_dir, "feat-copy", &target);
+        args.copy_files = vec![
+            ".env".into(),
+            r"apps\web\.env.local".into(),
+            "missing.env".into(),
+            "../outside.txt".into(),
+            "init.txt".into(),
+        ];
+        run_create(None, None, "tc", &args, &cancel_handle()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(target.join(".env")).unwrap(), "KEY=1");
+        assert_eq!(std::fs::read_to_string(target.join("apps/web/.env.local")).unwrap(), "X=2");
+        assert!(!target.join("secret.txt").exists(), "only listed files");
+        assert!(!target.join("outside.txt").exists() && !target.parent().unwrap().join("outside.txt").metadata().unwrap().is_dir());
+        // A tracked file already in the checkout is not overwritten.
+        assert_eq!(
+            std::fs::read_to_string(target.join("init.txt")).unwrap(),
+            std::fs::read_to_string(repo_dir.join("init.txt")).unwrap()
+        );
+        assert!(copy_local_files(&repo_dir, &target, &["/etc/passwd".into(), "..".into()]).is_empty());
     }
 
     fn cancel_handle() -> Arc<CreationCancel> {
