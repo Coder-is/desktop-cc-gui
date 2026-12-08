@@ -405,6 +405,7 @@ pub fn run() {
                     state.dsh_host.kill_spawned();
                     state.opencode_server.kill_spawned();
                     plugin_caps::kill_all_tracked_children();
+                    browser_agent::server::kill_all();
                     tauri::async_runtime::block_on(terminal::kill_all(&state.terminals));
                     computer_use::disarm_esc(&window.app_handle());
                     cu_overlay::shutdown();
@@ -438,6 +439,8 @@ pub fn run() {
             browser_agent::browser_agent_set_user_control,
             browser_agent::browser_agent_revoke,
             browser_agent::browser_agent_resolve_gate,
+            browser_agent::server::browser_agent_stop_server,
+            browser_agent::server::browser_agent_server_log,
             // cc-switch interop
             cc_switch::check_cc_switch,
             cc_switch::dismiss_cc_switch,

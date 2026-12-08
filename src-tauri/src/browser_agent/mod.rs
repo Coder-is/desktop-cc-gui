@@ -21,6 +21,7 @@
 //! Everything read from the page is labelled as untrusted page content.
 
 pub mod mcp;
+pub mod server;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -110,6 +111,8 @@ pub enum GateKind {
     Destructive,
     Send,
     RemoteSubmit,
+    /// Run a local test server command (label = command, url = folder).
+    StartServer,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -223,6 +226,9 @@ pub fn revoke_tab(tab_id: &str) {
     guard.tokens.retain(|_, tab| tab != tab_id);
     guard.user_control.remove(tab_id);
     drop_gate(&mut guard, tab_id);
+    drop(guard);
+    // The page is gone: so is the test server the user allowed for it.
+    server::forget(tab_id);
 }
 
 fn tab_for_token(token: &str) -> Option<String> {
@@ -367,6 +373,14 @@ pub enum Action {
     },
     /// Keep waiting for the user to settle the open request.
     AwaitUser,
+    /// Ask the user to run a local test server (gated).
+    StartServer {
+        command: String,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    ServerStatus,
+    StopServer,
 }
 
 impl Action {
@@ -384,6 +398,9 @@ impl Action {
             Action::Reload => "reload",
             Action::WaitFor { .. } => "wait_for",
             Action::AwaitUser => "await_user",
+            Action::StartServer { .. } => "start_server",
+            Action::ServerStatus => "server_status",
+            Action::StopServer => "stop_server",
         }
     }
 
@@ -498,6 +515,33 @@ pub async fn act(tab_id: &str, action: Action) -> ActReply {
     }
     if user_has_control(tab_id) {
         return ActReply::err(USER_CONTROL_MESSAGE);
+    }
+    match &action {
+        Action::ServerStatus => return ActReply::ok(server::status_text(tab_id)),
+        Action::StopServer => {
+            return ActReply::ok(if server::stop(tab_id) { "Stopped the test server." } else { "No test server was running." })
+        }
+        Action::StartServer { command, cwd } => {
+            let Some(app) = APP.get() else {
+                return ActReply::err("browser agent is not initialized");
+            };
+            let command = match server::check_command(command) {
+                Ok(command) => command,
+                Err(error) => return ActReply::err(error),
+            };
+            let folder = match server::resolve_cwd(tab_id, cwd.as_deref()) {
+                Ok(folder) => folder,
+                Err(error) => return ActReply::err(error),
+            };
+            let info = Inspection {
+                label: command.clone(),
+                url: folder.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            let action = Action::StartServer { command, cwd: Some(info.url.clone()) };
+            return open_gate(app, tab_id, GateKind::StartServer, None, info, action).await;
+        }
+        _ => {}
     }
     let Some(app) = APP.get() else {
         return ActReply::err("browser agent is not initialized");
@@ -624,8 +668,9 @@ fn gate_subject(gate: &Gate) -> String {
         GateKind::Destructive => "an irreversible delete step".into(),
         GateKind::Send => "a send / publish step".into(),
         GateKind::RemoteSubmit => format!("submitting a form on {}", gate.url),
+        GateKind::StartServer => format!("running `{}` in {}", gate.label, gate.url),
     };
-    if gate.label.is_empty() {
+    if gate.label.is_empty() || gate.kind == GateKind::StartServer {
         what
     } else {
         format!("{what} ({:?})", gate.label)
@@ -641,6 +686,16 @@ async fn finish_gate(tab_id: &str, gate: Gate) -> ActReply {
         (GateKind::FillIn, _) => ActReply::err(format!(
             "The user chose not to fill in {subject}. Stop this flow and ask the user how to proceed; never type secrets yourself.",
         )),
+        (GateKind::StartServer, Some(GateDecision::Approve)) => {
+            let Action::StartServer { command, cwd } = gate.action else {
+                return ActReply::err("internal: start-server request without a command");
+            };
+            let folder = std::path::PathBuf::from(cwd.unwrap_or_default());
+            match server::start(tab_id, &command, &folder).await {
+                Ok(text) => ActReply::ok(format!("The user allowed the command. {text}")),
+                Err(error) => ActReply::err(format!("The user allowed the command, but {error}")),
+            }
+        }
         (_, Some(GateDecision::Approve)) => {
             let Some(webview) = APP
                 .get()
@@ -738,8 +793,10 @@ async fn run_action(webview: &tauri::Webview, action: Action) -> Result<String, 
             wait_loaded(webview).await
         }
         Action::WaitFor { text, timeout_ms } => wait_for_text(webview, &text, timeout_ms).await,
-        // Routed to await_gate by act(); never reaches the page.
-        Action::AwaitUser => Ok("Nothing is waiting for the user on this page. Continue.".into()),
+        // Routed to await_gate / handled in act(); never reaches the page.
+        Action::AwaitUser | Action::StartServer { .. } | Action::ServerStatus | Action::StopServer => {
+            Ok("Nothing is waiting for the user on this page. Continue.".into())
+        }
     }
 }
 

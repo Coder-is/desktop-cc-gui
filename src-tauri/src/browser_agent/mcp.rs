@@ -88,6 +88,15 @@ struct ScrollParams {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct StartServerParams {
+    /// One-line shell command that starts the app's local dev server, e.g.
+    /// "pnpm dev" or "python -m http.server 8000".
+    command: String,
+    /// Folder to run it in, relative to the workspace (default: workspace root).
+    cwd: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct WaitParams {
     /// Text that should appear on the page.
     text: String,
@@ -267,6 +276,30 @@ impl BrowserServer {
         self.call(Action::AwaitUser).await
     }
 
+    #[tool(
+        description = "Ask to start the local test server for this workspace (e.g. \"pnpm dev\"). The user sees the exact command and folder and must allow it; the app then runs it, shows it in the browser panel, and returns the local URL once printed (open it with browser_navigate). One server per conversation; it stops when the panel closes. Use this instead of starting long-running servers in your own shell."
+    )]
+    async fn browser_start_server(
+        &self,
+        Parameters(params): Parameters<StartServerParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.call(Action::StartServer {
+            command: params.command,
+            cwd: params.cwd,
+        })
+        .await
+    }
+
+    #[tool(description = "Status, URL and recent output of the test server started with browser_start_server.")]
+    async fn browser_server_status(&self) -> Result<CallToolResult, McpError> {
+        self.call(Action::ServerStatus).await
+    }
+
+    #[tool(description = "Stop the test server started with browser_start_server.")]
+    async fn browser_stop_server(&self) -> Result<CallToolResult, McpError> {
+        self.call(Action::StopServer).await
+    }
+
     #[tool(description = "Wait until some text appears on the page (e.g. after submitting a form or a slow dialog).")]
     async fn browser_wait_for(
         &self,
@@ -302,7 +335,9 @@ impl ServerHandler for BrowserServer {
              card fields are filled in by the user in the panel (never ask for or type secrets), \
              and paying, deleting, sending / publishing or submitting a form on a remote site \
              waits for the user's approval. When a tool says the user's answer is pending, call \
-             browser_await_user until it is settled; do not retry or work around it."
+             browser_await_user until it is settled; do not retry or work around it. \
+             To test the user's app, start its dev server with browser_start_server (the user \
+             approves the command), then open the URL it returns."
                 .into(),
         );
         info

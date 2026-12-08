@@ -32,11 +32,21 @@ export const AGENT_BROWSER_DEFAULT_URL = "https://www.google.com/";
 export const AGENT_BROWSER_ACTIVITY_EVENT = "browser-agent-activity";
 /** Backend event: a request waiting for the user opened or went away. */
 export const AGENT_BROWSER_GATE_EVENT = "browser-agent-gate";
+/** Backend event: the page's test server changed state. */
+export const AGENT_BROWSER_SERVER_EVENT = "browser-agent-server";
 /** How long an action counts as "the agent is working on this page". */
 export const AGENT_ACTIVITY_WINDOW_MS = 4000;
 
 /** What the backend is waiting for the user to do on one page. */
-export type AgentGateKind = "fill_in" | "payment" | "destructive" | "send" | "remote_submit";
+export type AgentGateKind = "fill_in" | "payment" | "destructive" | "send" | "remote_submit" | "start_server";
+
+/** The local test server the user allowed for a page. */
+export interface AgentServer {
+  command: string;
+  status: "starting" | "running" | "exited";
+  url: string | null;
+  exitCode: number | null;
+}
 
 export interface AgentGate {
   gateId: string;
@@ -289,6 +299,9 @@ interface AgentBrowserRuntime {
   activity: Record<string, { action: string; at: number }>;
   /** The request waiting for the user, per tab (at most one). */
   gates: Record<string, AgentGate>;
+  /** The test server per tab, while one exists. */
+  servers: Record<string, AgentServer>;
+  setServer: (tabId: string, server: AgentServer | null) => void;
   /** Routine pages currently listed in the panel, by tab id. */
   routineRuns: Record<string, RoutineBrowserRun>;
   source: AgentBrowserSource;
@@ -311,8 +324,16 @@ export const useAgentBrowserRuntime = create<AgentBrowserRuntime>((set) => ({
   userControl: {},
   activity: {},
   gates: {},
+  servers: {},
   routineRuns: {},
   source: { kind: "conversation" },
+  setServer: (tabId, server) =>
+    set((state) => {
+      const servers = { ...state.servers };
+      if (server) servers[tabId] = server;
+      else delete servers[tabId];
+      return { servers };
+    }),
   setUserControl: async (tabId, active) => {
     // Backend first: the indicator must never claim control the backend
     // does not enforce. A failure leaves the previous state in place.
@@ -346,10 +367,12 @@ export const useAgentBrowserRuntime = create<AgentBrowserRuntime>((set) => ({
       const userControl = { ...state.userControl };
       const activity = { ...state.activity };
       const gates = { ...state.gates };
+      const servers = { ...state.servers };
       delete userControl[tabId];
       delete activity[tabId];
       delete gates[tabId];
-      return { userControl, activity, gates };
+      delete servers[tabId];
+      return { userControl, activity, gates, servers };
     }),
   addRoutineRun: (tabId, run) =>
     set((state) => ({ routineRuns: { ...state.routineRuns, [tabId]: run } })),
@@ -411,6 +434,20 @@ export function useAgentBrowserActivity(onActivity?: (tabId: string) => void): v
       runtime.openGate(id, { gateId, kind, field: field ?? null, label: label ?? "", url: url ?? "" });
       onActivity?.(id);
     }).then(keep);
+    void listen<{ id: string; command?: string; status?: string; url?: string | null; exitCode?: number | null }>(
+      AGENT_BROWSER_SERVER_EVENT,
+      (event) => {
+        if (disposed) return;
+        const { id, command, status, url, exitCode } = event.payload;
+        if (!id) return;
+        const runtime = useAgentBrowserRuntime.getState();
+        if (status === "starting" || status === "running" || status === "exited") {
+          runtime.setServer(id, { command: command ?? "", status, url: url ?? null, exitCode: exitCode ?? null });
+        } else {
+          runtime.setServer(id, null);
+        }
+      },
+    ).then(keep);
     return () => {
       disposed = true;
       for (const un of unlisteners) un();
@@ -425,6 +462,7 @@ export function resetAgentBrowserForTests(): void {
     userControl: {},
     activity: {},
     gates: {},
+    servers: {},
     routineRuns: {},
     source: { kind: "conversation" },
   });

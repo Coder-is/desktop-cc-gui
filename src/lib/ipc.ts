@@ -1700,6 +1700,10 @@ export const ipc = {
   /** 回答面板里等待用户的请求：填写类给 done / deny，确认类给 approve / deny。 */
   browserAgentResolveGate: (id: string, gateId: string, decision: "approve" | "deny" | "done") =>
     invoke<void>("browser_agent_resolve_gate", { id, gateId, decision }),
+  /** 停止这一页的测试服务（Agent 申请、用户允许后由应用运行的本地开发服务）。 */
+  browserAgentStopServer: (id: string) => invoke<boolean>("browser_agent_stop_server", { id }),
+  /** 测试服务的输出（内存里最多 64 KB）。 */
+  browserAgentServerLog: (id: string) => invoke<string>("browser_agent_server_log", { id }),
   /** 任务工作台 agent 节点：原生桥（事件走 mission-agent://event）。 */
   missionAgentStart: (args: {
     /** 前端预生成的 runId（mission- 前缀）；先注册监听再 invoke。 */

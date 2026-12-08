@@ -727,7 +727,11 @@ fn prepare_launch(
         // run's token for this tab, which a refused send must not do.
         browser: browser_tab
             .as_deref()
-            .map(crate::browser_agent::issue_binding)
+            .map(|tab| {
+                // Test servers this conversation asks for run in its workspace.
+                crate::browser_agent::server::bind_workspace(tab, Path::new(workspace_path));
+                crate::browser_agent::issue_binding(tab)
+            })
             .transpose()?,
     };
     let bin = engine_bin(&settings, engine);

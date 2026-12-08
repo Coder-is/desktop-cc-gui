@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/base/buttons/button";
 import { Switch } from "@/components/base/switch/switch";
+import { ipc } from "@/lib/ipc";
 import { isWeb } from "@/lib/platform";
 import { cx } from "@/utils/cx";
 import { useChatStore } from "@/features/chat/store";
@@ -75,6 +76,7 @@ function GateCard({ tabId }: { tabId: string }) {
   };
 
   const fillIn = gate.kind === "fill_in";
+  const startServer = gate.kind === "start_server";
   const field =
     gate.field === "code"
       ? t("browser.gateFieldCode")
@@ -88,7 +90,9 @@ function GateCard({ tabId }: { tabId: string }) {
         ? t("browser.gateKindDestructive")
         : gate.kind === "send"
           ? t("browser.gateKindSend")
-          : t("browser.gateKindRemoteSubmit", { host: hostOf(gate.url) });
+          : startServer
+            ? t("browser.gateKindStartServer", { folder: gate.url })
+            : t("browser.gateKindRemoteSubmit", { host: hostOf(gate.url) });
 
   return (
     <section
@@ -101,11 +105,16 @@ function GateCard({ tabId }: { tabId: string }) {
       </p>
       <p className="text-caption-1-regular text-text-secondary">
         {fillIn ? t("browser.gateFillBody", { field }) : action}
-        {gate.label && <span className="text-text-primary">{t("browser.gateLabel", { label: gate.label })}</span>}
+        {gate.label && !startServer && <span className="text-text-primary">{t("browser.gateLabel", { label: gate.label })}</span>}
       </p>
+      {startServer && (
+        <code className="code-typography rounded bg-background-primary-default px-2 py-1 font-mono text-caption-1-regular break-all text-text-primary">
+          {gate.label}
+        </code>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button size="small" variant="primary" disabled={pending} onClick={() => void answer(fillIn ? "done" : "approve")}>
-          {fillIn ? t("browser.gateFillDone") : t("browser.gateApprove")}
+          {fillIn ? t("browser.gateFillDone") : startServer ? t("browser.gateRunServer") : t("browser.gateApprove")}
         </Button>
         <Button size="small" variant="secondary" disabled={pending} onClick={() => void answer("deny")}>
           {fillIn ? t("browser.gateFillDecline") : t("browser.gateDeny")}
@@ -113,6 +122,69 @@ function GateCard({ tabId }: { tabId: string }) {
       </div>
       {error && <p className="text-caption-1-regular text-text-error-primary">{error}</p>}
     </section>
+  );
+}
+
+/** The test server the user allowed for this page: status, URL, log, stop. */
+function ServerStrip({ tabId }: { tabId: string }) {
+  const { t } = useTranslation();
+  const server = useAgentBrowserRuntime((s) => s.servers[tabId]);
+  const [log, setLog] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!server) return null;
+  const status =
+    server.status === "running"
+      ? t("browser.serverRunning")
+      : server.status === "starting"
+        ? t("browser.serverStarting")
+        : t("browser.serverExited", { code: server.exitCode ?? "?" });
+  const toggleLog = async () => {
+    if (log !== null) {
+      setLog(null);
+      return;
+    }
+    try {
+      setLog(await ipc.browserAgentServerLog(tabId));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+  const stop = async () => {
+    try {
+      await ipc.browserAgentStopServer(tabId);
+      useAgentBrowserRuntime.getState().setServer(tabId, null);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+  return (
+    <div className="flex shrink-0 flex-col gap-1 border-b border-separator-border px-3 py-1.5" aria-label={t("browser.serverLabel")}>
+      <div className="flex items-center gap-2 text-caption-1-regular">
+        <span
+          aria-hidden
+          className={cx(
+            "size-1.5 shrink-0 rounded-full",
+            server.status === "running" ? "bg-state-success-text" : server.status === "starting" ? "animate-pulse bg-accent-500" : "bg-text-error-primary",
+          )}
+        />
+        <span className="shrink-0 text-text-secondary">{status}</span>
+        <code className="min-w-0 flex-1 truncate font-mono text-text-tertiary" title={server.command}>
+          {server.url ?? server.command}
+        </code>
+        <Button size="xs" variant="ghost" onClick={() => void toggleLog()}>
+          {log === null ? t("browser.serverShowLog") : t("browser.serverHideLog")}
+        </Button>
+        <Button size="xs" variant="ghost" onClick={() => void stop()}>
+          {t("browser.serverStop")}
+        </Button>
+      </div>
+      {log !== null && (
+        <pre className="code-typography max-h-40 overflow-auto rounded bg-background-secondary-default px-2 py-1 font-mono text-caption-1-regular whitespace-pre-wrap text-text-secondary">
+          {log || t("browser.serverNoOutput")}
+        </pre>
+      )}
+      {error && <p className="text-caption-1-regular text-text-error-primary">{error}</p>}
+    </div>
   );
 }
 
@@ -200,6 +272,7 @@ function AgentPage({
         )}
       </div>
       {!finished && <GateCard tabId={tabId} />}
+      <ServerStrip tabId={tabId} />
       {notice && (
         <p className="shrink-0 border-b border-separator-border px-3 py-1.5 text-caption-1-regular text-text-warning-primary">
           {notice}

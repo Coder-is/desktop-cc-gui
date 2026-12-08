@@ -12,6 +12,8 @@ import i18n from "@/lib/i18n";
 const mocks = vi.hoisted(() => ({
   setUserControl: vi.fn(async () => {}),
   resolveGate: vi.fn(async () => {}),
+  stopServer: vi.fn(async () => true),
+  serverLog: vi.fn(async () => "VITE ready"),
   revoke: vi.fn(async () => {}),
   close: vi.fn(async () => {}),
   chat: {
@@ -32,6 +34,8 @@ vi.mock("@/lib/ipc", () => ({
     browserAgentSetUserControl: mocks.setUserControl,
     browserAgentRevoke: mocks.revoke,
     browserAgentResolveGate: mocks.resolveGate,
+    browserAgentStopServer: mocks.stopServer,
+    browserAgentServerLog: mocks.serverLog,
   },
 }));
 vi.mock("./webview", () => ({ closeBrowserWebview: mocks.close }));
@@ -200,5 +204,36 @@ describe("AgentBrowserPanel", () => {
     // The backend withdrew it (cleared event): the card goes away.
     act(() => useAgentBrowserRuntime.getState().clearGate(tabId, "g2"));
     expect(container.querySelector("section[role=alert]")).toBeNull();
+  });
+
+  it("shows the exact command of a test server request, then the running server with log and stop", async () => {
+    setAgentBrowserEnabled("claude/s-1", true);
+    const tabId = agentBrowserTabFor("claude/s-1")!;
+    render();
+    act(() =>
+      useAgentBrowserRuntime.getState().openGate(tabId, {
+        gateId: "g3",
+        kind: "start_server",
+        field: null,
+        label: "pnpm dev --port 5173",
+        url: "/ws/app",
+      }),
+    );
+    const card = container.querySelector("section[role=alert]")!;
+    expect(card.querySelector("code")?.textContent).toBe("pnpm dev --port 5173");
+    expect(card.textContent).toContain(i18n.t("browser.gateKindStartServer", { folder: "/ws/app" }));
+    await act(async () => buttonByText(i18n.t("browser.gateRunServer")).click());
+    expect(mocks.resolveGate).toHaveBeenCalledWith(tabId, "g3", "approve");
+
+    act(() =>
+      useAgentBrowserRuntime.getState().setServer(tabId, { command: "pnpm dev", status: "running", url: "http://localhost:5173/", exitCode: null }),
+    );
+    expect(container.textContent).toContain(i18n.t("browser.serverRunning"));
+    expect(container.textContent).toContain("http://localhost:5173/");
+    await act(async () => buttonByText(i18n.t("browser.serverShowLog")).click());
+    expect(container.querySelector("pre")?.textContent).toBe("VITE ready");
+    await act(async () => buttonByText(i18n.t("browser.serverStop")).click());
+    expect(mocks.stopServer).toHaveBeenCalledWith(tabId);
+    expect(container.textContent).not.toContain(i18n.t("browser.serverRunning"));
   });
 });
