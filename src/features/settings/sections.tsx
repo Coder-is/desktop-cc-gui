@@ -257,15 +257,20 @@ settingsRegistry.register({
   order: 1,
   component: UpdateSection,
 });
-settingsRegistry.register({
-  id: "about",
-  key: "about",
-  label: () => i18n.t("settings.about"),
-  icon: Info,
-  group: "misc",
-  order: 2,
-  component: AboutSection,
-});
+// 「社区与反馈」暂时隐藏：页面里的社交账号与文档链接仍是原作者的，本仓库还没有自己的。
+// 恢复时改回 true 即可，页面实现（AboutSection）保持不动。
+const SHOW_COMMUNITY_SECTION = false;
+if (SHOW_COMMUNITY_SECTION) {
+  settingsRegistry.register({
+    id: "about",
+    key: "about",
+    label: () => i18n.t("settings.about"),
+    icon: Info,
+    group: "misc",
+    order: 2,
+    component: AboutSection,
+  });
+}
 settingsRegistry.register({
   id: "diagnostics",
   key: "diagnostics",

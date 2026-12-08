@@ -192,18 +192,18 @@ async function render(engines: EngineInfo[], page = "stub") {
 
 
 describe("SettingsPage misc rail", () => {
-  it("lists 内测功能, 检查更新, 社区与反馈 and 性能诊断 in that order", async () => {
+  it("lists 内测功能, 检查更新 and 性能诊断 in that order, with 社区与反馈 hidden", async () => {
     await render([]);
 
     const labels = navLabels();
     const betaAt = labels.indexOf(i18n.t("settings.betaFeatures"));
     const updateAt = labels.indexOf(i18n.t("settings.checkUpdates"));
-    const aboutAt = labels.indexOf(i18n.t("settings.about"));
     const diagnosticsAt = labels.indexOf(i18n.t("diagnostics.title"));
     expect(betaAt).toBeGreaterThan(-1);
     expect(updateAt).toBeGreaterThan(betaAt);
-    expect(aboutAt).toBeGreaterThan(updateAt);
-    expect(diagnosticsAt).toBeGreaterThan(aboutAt);
+    expect(diagnosticsAt).toBeGreaterThan(updateAt);
+    // 暂时隐藏（sections.tsx 的 SHOW_COMMUNITY_SECTION）。
+    expect(labels).not.toContain(i18n.t("settings.about"));
   });
 });
 
@@ -223,10 +223,10 @@ describe("SettingsPage system rail", () => {
     // 其他 holds the release/feedback pages, the 性能诊断 entry, the
     // 内测功能 gate and the extracted 桌面宠物 page — engine sections used to
     // lead that group.
+    // 社区与反馈 is hidden for now (SHOW_COMMUNITY_SECTION in sections.tsx).
     expect(itemsUnder("settings.groupMisc")).toEqual([
       i18n.t("settings.betaFeatures"),
       i18n.t("settings.checkUpdates"),
-      i18n.t("settings.about"),
       i18n.t("diagnostics.title"),
       i18n.t("settings.pet"),
     ]);
