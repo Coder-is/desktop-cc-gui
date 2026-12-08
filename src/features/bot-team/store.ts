@@ -19,7 +19,8 @@ export const BOT_TEAM_TAB_KEY = "bot-team:main";
 export type BotTeamSelection =
   | { kind: "bot"; id: string }
   | { kind: "group"; id: string }
-  | { kind: "calendar" };
+  | { kind: "calendar" }
+  | { kind: "inbox" };
 
 export interface RunningRoutine {
   runId: string;

@@ -701,6 +701,8 @@ pub fn run() {
             bot_team::bot_routine_finish,
             bot_team::bot_routine_runs,
             bot_team::bot_routine_run_save,
+            bot_team::bot_inbox,
+            bot_team::bot_inbox_mark,
             bot_team::bot_group_save,
             bot_team::bot_group_delete,
             bot_team::bot_group_messages,

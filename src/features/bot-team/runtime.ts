@@ -1,4 +1,5 @@
 import i18n from "@/lib/i18n";
+import { useInboxStore } from "./inbox";
 import type { BotConfig, BotGroup, BotGroupMessage, BotRoutine, BotRoutineRun, EngineInfo } from "@/lib/ipc";
 import { ipc } from "@/lib/ipc";
 import { getNotificationPreferences, sendOSNotification, formatNotificationBody } from "@/lib/notifications";
@@ -127,6 +128,8 @@ async function executeRoutine(routine: BotRoutine, trigger: RoutineTrigger): Pro
   const persist = async (value: BotRoutineRun) => {
     useBotTeamStore.getState().upsertRun(value);
     await ipc.botRoutineRunSave(value).catch((error) => console.warn("[bot-team] save run failed", error));
+    // A finished run lands in the 收件箱: refresh it (cheap file read).
+    if (value.status !== "running") void useInboxStore.getState().load();
   };
   await persist(run);
 

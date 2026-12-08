@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import CalendarDays from "lucide-react/dist/esm/icons/calendar-days";
+import Inbox from "lucide-react/dist/esm/icons/inbox";
 import Info from "lucide-react/dist/esm/icons/info";
 import Plus from "lucide-react/dist/esm/icons/plus";
 import UsersRound from "lucide-react/dist/esm/icons/users-round";
@@ -12,12 +13,14 @@ import { useBotStore, visibleBots } from "@/features/bots/bot-store";
 import { useBotTeamStore, type BotTeamSelection } from "../store";
 import { BotRoutinesView } from "./BotRoutinesView";
 import { CalendarView } from "./CalendarView";
+import { InboxView } from "./InboxView";
+import { unreadCount, useInboxStore } from "../inbox";
 import { GroupChatView } from "./GroupChatView";
 import { GroupEditor } from "./GroupEditor";
 
 function same(a: BotTeamSelection | null, b: BotTeamSelection): boolean {
   if (!a || a.kind !== b.kind) return false;
-  return a.kind === "calendar" || (b.kind !== "calendar" && a.id === b.id);
+  return a.kind === "calendar" || a.kind === "inbox" || (b.kind !== "calendar" && b.kind !== "inbox" && "id" in a && a.id === b.id);
 }
 
 /**
@@ -43,6 +46,11 @@ export function BotTeamPane() {
       loaded: s.loaded,
     })),
   );
+  const unread = useInboxStore((s) => unreadCount(s.items));
+  const loadInbox = useInboxStore((s) => s.load);
+  useEffect(() => {
+    void loadInbox();
+  }, [loadInbox]);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
@@ -95,6 +103,19 @@ export function BotTeamPane() {
           >
             <CalendarDays className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
             <span className="flex-1 text-body-2-regular text-text-primary">{t("botTeam.calendar")}</span>
+          </button>
+          <button
+            type="button"
+            className={rowClass(same(selection, { kind: "inbox" }))}
+            onClick={() => select({ kind: "inbox" })}
+          >
+            <Inbox className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+            <span className="flex-1 text-body-2-regular text-text-primary">{t("botTeam.inbox")}</span>
+            {unread > 0 && (
+              <span className="rounded-full bg-accent-500 px-1.5 text-caption-1-medium text-text-white" aria-label={t("botTeam.inboxUnread", { count: unread })}>
+                {unread}
+              </span>
+            )}
           </button>
 
           <div className="mt-3 mb-1 flex items-center justify-between px-2">
@@ -167,9 +188,10 @@ export function BotTeamPane() {
           </p>
         )}
         {selection?.kind === "calendar" && <CalendarView />}
+        {selection?.kind === "inbox" && <InboxView />}
         {selectedBot && <BotRoutinesView key={selectedBot.id} bot={selectedBot} />}
         {selectedGroup && <GroupChatView key={selectedGroup.id} group={selectedGroup} />}
-        {!selectedBot && !selectedGroup && selection?.kind !== "calendar" && loaded && (
+        {!selectedBot && !selectedGroup && selection?.kind !== "calendar" && selection?.kind !== "inbox" && loaded && (
           <div className="flex h-full items-center justify-center px-8">
             <div className="max-w-md text-center">
               <UsersRound className="mx-auto size-8 text-foreground-icon-secondary" aria-hidden />

@@ -121,6 +121,30 @@ pub struct RoutineRun {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Seen in the 收件箱; runs that found nothing are filed as read on save.
+    #[serde(default)]
+    pub read: bool,
+}
+
+/// One finished run in the 收件箱, with the routine it belongs to.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxItem {
+    pub run: RoutineRun,
+    pub routine_name: String,
+}
+
+const INBOX_LIMIT: usize = 200;
+
+/// A run whose answer says it found nothing (exact short phrases only: a
+/// real report that merely mentions them stays unread).
+fn reports_nothing(output: &str) -> bool {
+    let text = output.trim().trim_end_matches(['.', '。', '!', '！']).to_lowercase();
+    text.is_empty()
+        || matches!(
+            text.as_str(),
+            "no findings" | "nothing to report" | "no issues found" | "no_findings" | "无发现" | "没有发现问题" | "未发现问题" | "一切正常"
+        )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -495,8 +519,16 @@ fn run_save_in(root: &Path, run: RoutineRun) -> Result<(), String> {
     if run.output.chars().count() > MAX_MESSAGE_CHARS {
         run.output = run.output.chars().take(MAX_MESSAGE_CHARS).collect();
     }
+    // The page saves a run while it runs and once more when it ends; it does
+    // not know the read flag, so a later save never marks it unread again.
+    if run.status == "ok" && reports_nothing(&run.output) {
+        run.read = true;
+    }
     match runs.iter_mut().find(|r| r.id == run.id) {
-        Some(existing) => *existing = run,
+        Some(existing) => {
+            run.read = run.read || existing.read;
+            *existing = run;
+        }
         None => runs.push(run),
     }
     runs.sort_by_key(|r| r.started_at);
@@ -505,6 +537,45 @@ fn run_save_in(root: &Path, run: RoutineRun) -> Result<(), String> {
         runs.drain(..excess);
     }
     write_json(&path, &runs)
+}
+
+/// Finished runs of every routine, newest first.
+fn inbox_in(root: &Path) -> Result<Vec<InboxItem>, String> {
+    let routines: Vec<Routine> = read_json(&routines_file(root))?;
+    let mut items = Vec::new();
+    for routine in &routines {
+        for run in runs_in(root, &routine.id)? {
+            if run.status == "running" {
+                continue;
+            }
+            items.push(InboxItem { run, routine_name: routine.name.clone() });
+        }
+    }
+    items.sort_by_key(|item| std::cmp::Reverse(item.run.finished_at.unwrap_or(item.run.started_at)));
+    items.truncate(INBOX_LIMIT);
+    Ok(items)
+}
+
+/// Mark runs (routine id, run id) read or unread.
+fn inbox_mark_in(root: &Path, runs: &[(String, String)], read: bool) -> Result<(), String> {
+    let mut by_routine: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for (routine_id, run_id) in runs {
+        validate_id(routine_id, "routine")?;
+        by_routine.entry(routine_id.as_str()).or_default().push(run_id.as_str());
+    }
+    for (routine_id, ids) in by_routine {
+        let path = runs_file(root, routine_id);
+        let mut stored: Vec<RoutineRun> = read_json(&path)?;
+        let mut changed = false;
+        for run in stored.iter_mut().filter(|r| ids.contains(&r.id.as_str())) {
+            changed |= run.read != read;
+            run.read = read;
+        }
+        if changed {
+            write_json(&path, &stored)?;
+        }
+    }
+    Ok(())
 }
 
 fn group_save_in(root: &Path, input: BotGroup) -> Result<BotGroup, String> {
@@ -631,6 +702,24 @@ pub async fn bot_routine_runs(routine_id: String) -> Result<Vec<RoutineRun>, Str
 #[tauri::command]
 pub async fn bot_routine_run_save(run: RoutineRun) -> Result<(), String> {
     blocking(move |root| run_save_in(root, run)).await
+}
+
+#[tauri::command]
+pub async fn bot_inbox() -> Result<Vec<InboxItem>, String> {
+    blocking(inbox_in).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxRef {
+    pub routine_id: String,
+    pub run_id: String,
+}
+
+#[tauri::command]
+pub async fn bot_inbox_mark(runs: Vec<InboxRef>, read: bool) -> Result<(), String> {
+    let pairs: Vec<(String, String)> = runs.into_iter().map(|r| (r.routine_id, r.run_id)).collect();
+    blocking(move |root| inbox_mark_in(root, &pairs, read)).await
 }
 
 #[tauri::command]
@@ -1063,6 +1152,43 @@ mod tests {
     }
 
     #[test]
+    fn inbox_lists_finished_runs_newest_first_and_files_empty_reports_as_read() {
+        let root = TempRoot::new("inbox");
+        routine_save_in(&root.0, routine("r1")).unwrap();
+        let run = |id: &str, status: &str, finished: u64, output: &str| RoutineRun {
+            id: id.into(),
+            routine_id: "r1".into(),
+            bot_id: "bot1".into(),
+            trigger: "schedule".into(),
+            started_at: finished.saturating_sub(5),
+            finished_at: (status != "running").then_some(finished),
+            status: status.into(),
+            output: output.into(),
+            error: None,
+            session_id: None,
+            read: false,
+        };
+        run_save_in(&root.0, run("a", "ok", 100, "发现 2 个失败的测试")).unwrap();
+        run_save_in(&root.0, run("b", "ok", 300, "无发现。")).unwrap();
+        run_save_in(&root.0, run("c", "running", 400, "")).unwrap();
+        run_save_in(&root.0, run("d", "error", 200, "")).unwrap();
+        let inbox = inbox_in(&root.0).unwrap();
+        assert_eq!(inbox.iter().map(|i| i.run.id.as_str()).collect::<Vec<_>>(), ["b", "d", "a"]);
+        assert_eq!(inbox[0].routine_name, "Daily digest");
+        assert_eq!(inbox.iter().map(|i| i.run.read).collect::<Vec<_>>(), [true, false, false]);
+
+        inbox_mark_in(&root.0, &[("r1".into(), "a".into())], true).unwrap();
+        // The page re-saving the run (it never sends `read`) keeps it read.
+        run_save_in(&root.0, run("a", "ok", 100, "发现 2 个失败的测试")).unwrap();
+        assert!(inbox_in(&root.0).unwrap().iter().find(|i| i.run.id == "a").unwrap().run.read);
+        inbox_mark_in(&root.0, &[("r1".into(), "a".into())], false).unwrap();
+        assert!(!inbox_in(&root.0).unwrap().iter().find(|i| i.run.id == "a").unwrap().run.read);
+        assert!(inbox_mark_in(&root.0, &[("../x".into(), "a".into())], true).is_err());
+        assert!(reports_nothing("  No findings. "));
+        assert!(!reports_nothing("No findings in module A, but B has a crash"));
+    }
+
+    #[test]
     fn runs_are_capped_and_upserted() {
         let root = TempRoot::new("runs");
         for i in 0..(RUNS_KEPT + 5) {
@@ -1079,6 +1205,7 @@ mod tests {
                     output: String::new(),
                     error: None,
                     session_id: None,
+                    read: false,
                 },
             )
             .unwrap();

@@ -899,6 +899,8 @@ export interface BotRoutineRun {
   output: string;
   error?: string | null;
   sessionId?: string | null;
+  /** 收件箱已读；没有发现的运行保存时就记为已读（后端）。 */
+  read?: boolean;
 }
 
 export interface BotGroup {
@@ -2010,6 +2012,10 @@ export const ipc = {
   botRoutineRuns: (routineId: string) =>
     invoke<BotRoutineRun[]>("bot_routine_runs", { routineId }),
   botRoutineRunSave: (run: BotRoutineRun) => invoke<void>("bot_routine_run_save", { run }),
+  /** 收件箱：所有定时任务已结束的运行，新的在前（最多 200 条）。 */
+  botInbox: () => invoke<{ run: BotRoutineRun; routineName: string }[]>("bot_inbox"),
+  botInboxMark: (runs: { routineId: string; runId: string }[], read: boolean) =>
+    invoke<void>("bot_inbox_mark", { runs, read }),
   botGroupSave: (group: BotGroup) => invoke<BotGroup>("bot_group_save", { group }),
   botGroupDelete: (id: string) => invoke<boolean>("bot_group_delete", { id }),
   botGroupMessages: (groupId: string) =>
