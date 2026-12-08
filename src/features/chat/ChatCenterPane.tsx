@@ -30,6 +30,10 @@ const BotTeamPane = lazy(() =>
 const ReleaseNotesPane = lazy(() =>
   import("@/features/update/ReleaseNotesPane").then((m) => ({ default: m.ReleaseNotesPane })),
 );
+// 多模型代码审查页只在打开时加载。
+const ReviewPane = lazy(() =>
+  import("@/features/review/ReviewPane").then((m) => ({ default: m.ReviewPane })),
+);
 // 插件 hub 也在打开时才加载（插件商店/管理不是启动路径）。
 const PluginHub = lazy(() =>
   import("@/features/plugins/hub/PluginHub").then((m) => ({ default: m.PluginHub })),
@@ -317,12 +321,18 @@ export function ChatCenterPane({
           sits in the strip; ← or closing the tab returns to the chat. */}
       {diffView && (
         <div className="relative flex min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-background-primary-default">
-          <DiffView
-            workspacePath={diffView.workspacePath}
-            target={diffView.target}
-            status={diffStatus}
-            onBack={closeDiff}
-          />
+          {diffView.target.review ? (
+            <Suspense fallback={<CenteredSpinner />}>
+              <ReviewPane workspacePath={diffView.workspacePath} onBack={closeDiff} />
+            </Suspense>
+          ) : (
+            <DiffView
+              workspacePath={diffView.workspacePath}
+              target={diffView.target}
+              status={diffStatus}
+              onBack={closeDiff}
+            />
+          )}
         </div>
       )}
     </>

@@ -10,6 +10,9 @@ const TTL_MS = 30_000;
 export interface DiffTarget {
   file: string;
   staged: boolean;
+  /** The slot shows the workspace's multi-model review instead of a file
+   *  diff (features/review); `file` is unused then. */
+  review?: boolean;
 }
 
 function isNotARepo(err: unknown): boolean {

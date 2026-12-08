@@ -8,6 +8,7 @@ import GitBranch from "lucide-react/dist/esm/icons/git-branch";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
 import CloudUpload from "lucide-react/dist/esm/icons/cloud-upload";
 import GitPullRequest from "lucide-react/dist/esm/icons/git-pull-request";
+import ScanSearch from "lucide-react/dist/esm/icons/scan-search";
 import FolderTree from "lucide-react/dist/esm/icons/folder-tree";
 import List from "lucide-react/dist/esm/icons/list";
 import { ActionFeedbackIcon, useActionFeedback } from "@/components/base/action-feedback";
@@ -127,6 +128,7 @@ export function ChangesPanelHeader({
               pushAction.start(() => useGitStore.getState().push(workspacePath)),
             )
           }
+          onReview={() => useGitStore.getState().openDiff(workspacePath, { file: "", staged: false, review: true })}
           onPullRequest={() =>
             run("pr", () =>
               prAction.start(() => useGitStore.getState().openPullRequest(workspacePath)),
@@ -187,6 +189,7 @@ function HeaderActions({
   onPull,
   onPush,
   onPullRequest,
+  onReview,
 }: {
   notRepo: boolean;
   pending: Record<string, true>;
@@ -200,6 +203,7 @@ function HeaderActions({
   onPull: () => void;
   onPush: () => void;
   onPullRequest: () => void;
+  onReview: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -243,6 +247,14 @@ function HeaderActions({
       >
         <ActionFeedbackIcon icon={CloudUpload} feedback={pushFeedback} />
       </IconButton>
+      <IconButton
+        icon={ScanSearch}
+        size="small"
+        aria-label={t("review.open")}
+        title={t("review.openHint")}
+        disabled={notRepo}
+        onClick={onReview}
+      />
       <IconButton
         icon={GitPullRequest}
         size="small"

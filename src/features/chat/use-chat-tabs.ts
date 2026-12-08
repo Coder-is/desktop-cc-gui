@@ -364,8 +364,8 @@ export function useChatTabs({
         ? [
             {
               key: DIFF_TAB_KEY,
-              label: fileName(diffView.target.file),
-              title: diffView.target.file,
+              label: diffView.target.review ? t("review.tabTitle") : fileName(diffView.target.file),
+              title: diffView.target.review ? t("review.tabTitle") : diffView.target.file,
               icon: GitBranch,
               streaming: false,
             },

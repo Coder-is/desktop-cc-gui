@@ -44,6 +44,9 @@ const MAX_GROUP_MEMBERS: usize = 6;
 
 /// 只读白名单（claude 工具名），与任务工作台只读节点一致。
 const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebFetch", "WebSearch"];
+/// 代码审查（Git 面板「多模型审查」）：只读本地文件、不联网——审查员读到的是
+/// 用户未提交的代码，不能经网页工具外传。Codex 用同一个经审计的只读档（禁网）。
+const REVIEW_TOOLS: &[&str] = &["Read", "Glob", "Grep"];
 
 /// 进程级锁：所有文件读改写都在它下面，claim 的比较-写入因此是原子的。
 static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -682,7 +685,7 @@ struct TurnPlan {
 ///   full      → 引擎 bypass 档
 fn plan_for(mode: &str, engine: &str) -> Result<TurnPlan, String> {
     match mode {
-        "" | "ask" if engine == "codex" => Ok(TurnPlan {
+        "" | "ask" | "review" if engine == "codex" => Ok(TurnPlan {
             permission: Some(engine::codex_read_only_permission().to_string()),
             allowed_tools: None,
             resumable: false,
@@ -692,6 +695,12 @@ fn plan_for(mode: &str, engine: &str) -> Result<TurnPlan, String> {
             permission: None,
             allowed_tools: Some(READ_ONLY_TOOLS.iter().map(|t| t.to_string()).collect()),
             resumable: true,
+            memory: false,
+        }),
+        "review" => Ok(TurnPlan {
+            permission: None,
+            allowed_tools: Some(REVIEW_TOOLS.iter().map(|t| t.to_string()).collect()),
+            resumable: false,
             memory: false,
         }),
         "auto-safe" => Ok(TurnPlan {
@@ -1137,6 +1146,13 @@ mod tests {
 
     #[test]
     fn permission_mapping_fails_closed() {
+        let review = plan_for("review", "claude").unwrap();
+        assert_eq!(review.allowed_tools.unwrap(), REVIEW_TOOLS);
+        assert!(!review.resumable && !review.memory);
+        assert_eq!(
+            plan_for("review", "codex").unwrap().permission.as_deref(),
+            Some(engine::codex_read_only_permission())
+        );
         let ask = plan_for("ask", "claude").unwrap();
         assert_eq!(ask.permission, None);
         assert_eq!(ask.allowed_tools.unwrap(), READ_ONLY_TOOLS);
