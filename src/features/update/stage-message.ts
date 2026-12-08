@@ -40,10 +40,31 @@ export function useUpdateStageMessage({
     case "restarting":
       return t("settings.updateRestarting");
     case "error":
-      return t("settings.updateError", { message: error });
+      return t("settings.updateError", { message: describeUpdateError(error, t) });
     default:
       return null;
   }
+}
+
+type Translate = ReturnType<typeof useTranslation>["t"];
+
+/**
+ * Plain-language reason for the updater's raw (English, Rust-side) error.
+ * Unknown errors pass through unchanged so nothing is hidden; the raw text
+ * is also logged by the store (`[updater] … failed`).
+ */
+export function describeUpdateError(error: string | undefined, t: Translate): string {
+  const raw = (error ?? "").trim();
+  // tauri-plugin-updater `Error::ReleaseNotFound`: the endpoint returned no
+  // usable latest.json (404 before the first release, or a broken manifest).
+  if (/could not fetch a valid release json/i.test(raw)) return t("settings.updateErrorNoRelease");
+  if (/the platform .* was not found/i.test(raw)) return t("settings.updateErrorNoPlatform");
+  if (/signature|minisign/i.test(raw)) return t("settings.updateErrorSignature");
+  if (/timed out|timeout/i.test(raw)) return t("settings.updateErrorTimeout");
+  if (/error sending request|network error|dns error|connection (refused|reset|closed)|tcp connect error/i.test(raw)) {
+    return t("settings.updateErrorNetwork");
+  }
+  return raw;
 }
 
 interface UpdateDescriptionInput extends StageMessageInput {

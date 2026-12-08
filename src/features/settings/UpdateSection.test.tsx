@@ -115,4 +115,15 @@ describe("UpdateSection update row", () => {
     expect(rowButton("立即更新")).toBeUndefined();
     expect(rowButton("检查更新")!.disabled).toBe(false);
   });
+
+  it("error: explains a known updater failure instead of the raw English text", async () => {
+    useUpdateStore.setState({
+      stage: "error",
+      error: "Could not fetch a valid release JSON from the remote",
+    });
+    await render();
+
+    expect(container.textContent).toContain("更新失败：暂时没有可用的发布版本，请稍后再试。");
+    expect(container.textContent).not.toContain("release JSON");
+  });
 });
