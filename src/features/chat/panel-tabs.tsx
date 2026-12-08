@@ -1,6 +1,7 @@
 import FolderSymlink from "lucide-react/dist/esm/icons/folder-symlink";
 import GitBranch from "lucide-react/dist/esm/icons/git-branch";
 import Globe from "lucide-react/dist/esm/icons/globe";
+import MessagesSquare from "lucide-react/dist/esm/icons/messages-square";
 import i18n from "@/lib/i18n";
 import { panelTabRegistry } from "@ccgui/plugin-sdk";
 import { FilesPanel } from "@/features/files/FilesPanel";
@@ -8,6 +9,10 @@ import { ChangesPanel } from "@/features/git/ChangesPanel";
 import { AgentBrowserPanel } from "@/features/browser/AgentBrowserPanel";
 import { AGENT_BROWSER_PANEL_TAB } from "@/features/browser/agent-browser";
 import { isWeb } from "@/lib/platform";
+import { SideChatPanel } from "@/features/side-chat/SideChatPanel";
+import { SIDE_CHAT_FOCUS_EVENT, SIDE_CHAT_PANEL_TAB } from "@/features/side-chat/side-chat";
+import { registerShortcutHandler } from "@/features/shortcuts/runtime";
+import { requestPanelTab } from "./use-layout-panels";
 
 /**
  * Builtin right-panel tabs, registered through the same extension-point
@@ -51,5 +56,25 @@ if (!isWeb) {
     icon: Globe,
     order: 2,
     component: AgentBrowserTab,
+  });
+}
+
+/** 旁问: questions about the active conversation that never touch it.
+ *  Desktop only (background turns are not routed over web access). */
+export const SideChatTab = () => <SideChatPanel />;
+
+if (!isWeb) {
+  panelTabRegistry.register({
+    id: SIDE_CHAT_PANEL_TAB,
+    label: () => i18n.t("sideChat.tab"),
+    icon: MessagesSquare,
+    order: 3,
+    component: SideChatTab,
+  });
+  // Module scope, like the registration: one handler for the app's lifetime.
+  registerShortcutHandler("sideChat", () => {
+    requestPanelTab(SIDE_CHAT_PANEL_TAB);
+    // The tab mounts on the next frame; focus its input once it is there.
+    window.setTimeout(() => window.dispatchEvent(new Event(SIDE_CHAT_FOCUS_EVENT)), 50);
   });
 }

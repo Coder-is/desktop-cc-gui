@@ -20,6 +20,7 @@ export type ShortcutSettingKey = keyof Pick<
   | "commandPaletteShortcut"
   | "sidebarSearchShortcut"
   | "chatSearchShortcut"
+  | "sideChatShortcut"
   | "closeTabShortcut"
   | "toggleTerminalShortcut"
   | "toggleSidebarShortcut"
@@ -107,6 +108,13 @@ export const shortcutActions: ShortcutAction[] = [
     commandId: "builtin:openSettings",
   },
   // 面板
+  {
+    id: "sideChat",
+    setting: "sideChatShortcut",
+    category: "panels",
+    labelKey: "shortcuts.actions.sideChat",
+    defaultMac: "cmd+;",
+  },
   {
     id: "toggleSidebar",
     setting: "toggleSidebarShortcut",
