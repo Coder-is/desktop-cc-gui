@@ -2036,6 +2036,7 @@ export const zh = {
       sidebarSearch: "侧边栏搜索",
       chatSearch: "搜索内容",
       sideChat: "打开旁问",
+      shortcutsGuide: "快捷键速查",
       closeTab: "关闭标签页",
       openSettings: "打开设置",
       toggleSidebar: "切换侧边栏",

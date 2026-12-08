@@ -21,6 +21,7 @@ export type ShortcutSettingKey = keyof Pick<
   | "sidebarSearchShortcut"
   | "chatSearchShortcut"
   | "sideChatShortcut"
+  | "shortcutsGuideShortcut"
   | "closeTabShortcut"
   | "toggleTerminalShortcut"
   | "toggleSidebarShortcut"
@@ -106,6 +107,14 @@ export const shortcutActions: ShortcutAction[] = [
     labelKey: "shortcuts.actions.openSettings",
     defaultMac: "cmd+,",
     commandId: "builtin:openSettings",
+  },
+  {
+    id: "shortcutsGuide",
+    setting: "shortcutsGuideShortcut",
+    category: "app",
+    labelKey: "shortcuts.actions.shortcutsGuide",
+    defaultMac: "cmd+/",
+    commandId: "builtin:openShortcutsGuide",
   },
   // 面板
   {

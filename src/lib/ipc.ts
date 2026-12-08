@@ -582,6 +582,7 @@ export interface AppSettings {
   sidebarSearchShortcut?: string | null;
   chatSearchShortcut?: string | null;
   sideChatShortcut?: string | null;
+  shortcutsGuideShortcut?: string | null;
   closeTabShortcut?: string | null;
   toggleTerminalShortcut?: string | null;
   toggleSidebarShortcut?: string | null;

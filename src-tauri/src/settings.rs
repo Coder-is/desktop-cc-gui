@@ -160,6 +160,9 @@ pub struct AppSettings {
     /// 旁问 (side chat panel).
     #[serde(default = "default_side_chat_shortcut")]
     pub side_chat_shortcut: Option<String>,
+    /// 快捷键速查 (the guide modal).
+    #[serde(default = "default_shortcuts_guide_shortcut")]
+    pub shortcuts_guide_shortcut: Option<String>,
     #[serde(default = "default_close_tab_shortcut")]
     pub close_tab_shortcut: Option<String>,
     #[serde(default = "default_toggle_terminal_shortcut")]
@@ -318,6 +321,9 @@ fn default_chat_search_shortcut() -> Option<String> {
 fn default_side_chat_shortcut() -> Option<String> {
     Some("cmd+;".to_string())
 }
+fn default_shortcuts_guide_shortcut() -> Option<String> {
+    Some("cmd+/".to_string())
+}
 fn default_close_tab_shortcut() -> Option<String> {
     Some("cmd+w".to_string())
 }
@@ -452,6 +458,7 @@ impl Default for AppSettings {
             sidebar_search_shortcut: default_sidebar_search_shortcut(),
             chat_search_shortcut: default_chat_search_shortcut(),
             side_chat_shortcut: default_side_chat_shortcut(),
+            shortcuts_guide_shortcut: default_shortcuts_guide_shortcut(),
             close_tab_shortcut: default_close_tab_shortcut(),
             toggle_terminal_shortcut: default_toggle_terminal_shortcut(),
             toggle_sidebar_shortcut: default_toggle_sidebar_shortcut(),

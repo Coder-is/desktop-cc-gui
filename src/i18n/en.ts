@@ -2106,6 +2106,7 @@ export const en: Messages = {
       sidebarSearch: "Sidebar search",
       chatSearch: "Search content",
       sideChat: "Open side chat",
+      shortcutsGuide: "Keyboard shortcuts",
       closeTab: "Close tab",
       openSettings: "Open settings",
       toggleSidebar: "Toggle sidebar",

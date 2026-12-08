@@ -1976,6 +1976,7 @@ export const ko: Messages = {
       sidebarSearch: "사이드바 검색",
       chatSearch: "내용 검색",
       sideChat: "곁질문 열기",
+      shortcutsGuide: "단축키 보기",
       closeTab: "탭 닫기",
       openSettings: "설정 열기",
       toggleSidebar: "사이드바 표시/숨기기",
