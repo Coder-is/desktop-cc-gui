@@ -90,6 +90,9 @@ pub struct ProcessRegistry(
     /// run id -> channel feeding the user's Claude tool-permission decisions
     /// into that run's reader loop (it owns the CLI's stdin ordering).
     pub(crate) Mutex<HashMap<String, tokio::sync::mpsc::Sender<ToolPermissionDecision>>>,
+    /// Fired whenever a run or a save lease releases a session, so a deferred
+    /// native edit (rename during a running turn) can retry promptly.
+    tokio::sync::Notify,
 );
 
 pub(crate) struct ToolPermissionDecision {
@@ -106,6 +109,7 @@ pub(crate) struct SessionEditGuard<'a> {
 impl Drop for SessionEditGuard<'_> {
     fn drop(&mut self) {
         self.registry.3.lock().unwrap_or_else(|e| e.into_inner()).remove(self.session_id);
+        self.registry.5.notify_waiters();
     }
 }
 /// Count in-flight runs, not map entries: one run is keyed twice (run id +
@@ -143,6 +147,13 @@ impl ProcessRegistry {
             return Err("native session is being saved; wait for the save to finish".into());
         }
         Ok(())
+    }
+
+    /// Resolves after the next session release (run removed or save lease
+    /// dropped). Create it *before* re-checking `begin_session_edit`: a
+    /// `notify_waiters` that fires in between still wakes it.
+    pub(crate) fn session_released(&self) -> tokio::sync::futures::Notified<'_> {
+        self.5.notified()
     }
 
     /// 注册答题命令需要等待的 JSON-RPC 回复，并按运行 id 隔离 app-server 连接。
@@ -460,6 +471,7 @@ impl ProcessRegistry {
                 map.retain(|_, entry| entry.run_id != key || entry.pid != 0 || entry.child.is_some());
             }
         }
+        self.5.notify_waiters();
     }
 
     /// Remove only if the entry is still the same child (pid match): a run
@@ -471,6 +483,7 @@ impl ProcessRegistry {
                 map.remove(key);
             }
         }
+        self.5.notify_waiters();
     }
     /// Backstop for the abort path in `kill`: an aborted reader never
     /// reaches its `remove_if_pid` calls, so its entries would pin a run
@@ -482,6 +495,7 @@ impl ProcessRegistry {
         if let Ok(mut map) = self.0.lock() {
             map.retain(|_, entry| entry.run_id != run_id || entry.pid != pid);
         }
+        self.5.notify_waiters();
     }
 
     /// Kill one entry (pid-reuse guarded). Returns false when the child was

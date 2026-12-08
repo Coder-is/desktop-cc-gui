@@ -1278,7 +1278,12 @@ pub async fn delete_session(
     let sink = Arc::clone(&state.sink);
     let processes = Arc::clone(&state.processes);
     tauri::async_runtime::spawn_blocking(move || {
-        with_native_session_mutation(&processes, &engine, &session_id, || delete_session_blocking(&db, &engine, &session_id))
+        with_native_session_mutation(&processes, &engine, &session_id, || {
+            delete_session_blocking(&db, &engine, &session_id)?;
+            // 已删除的会话不再补写排队中的标题。
+            PENDING_NATIVE_TITLES.lock().remove(&session_id);
+            Ok(())
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1384,13 +1389,113 @@ pub async fn rename_session(
     let db = Arc::clone(&state.db);
     let sink = Arc::clone(&state.sink);
     let processes = Arc::clone(&state.processes);
-    tauri::async_runtime::spawn_blocking(move || {
-        with_native_session_mutation(&processes, &engine, &session_id, || rename_session_in(&db, &engine, &session_id, &title))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let needs_sync = {
+        let (db, processes, session_id) = (Arc::clone(&db), Arc::clone(&processes), session_id.clone());
+        tauri::async_runtime::spawn_blocking(move || rename_or_defer(&db, &processes, &engine, &session_id, &title))
+            .await
+            .map_err(|e| e.to_string())??
+    };
+    if needs_sync {
+        spawn_deferred_native_rename(db, Arc::clone(&sink), processes, session_id);
+    }
     sink.emit_sessions_changed();
     Ok(())
+}
+
+/// Claude 运行中改名的原生标题：会话 id -> 最新标题。
+/// 回合运行时转录本归 CLI 写，追加标题会与之争用文件，所以先只改本地索引，
+/// 会话释放后再写原生文件。多次改名只保留最后一次；之后的即时改名或删除会取消待同步项。
+static PENDING_NATIVE_TITLES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+/// 返回 true 表示原生标题已排队，需要启动等待任务。
+fn rename_or_defer(
+    db: &crate::db::Db,
+    processes: &crate::engine::ProcessRegistry,
+    engine: &str,
+    session_id: &str,
+    title: &str,
+) -> Result<bool, String> {
+    let immediate = with_native_session_mutation(processes, engine, session_id, || {
+        // 本次改名比排队中的更新，排队项作废。
+        PENDING_NATIVE_TITLES.lock().remove(session_id);
+        rename_session_in(db, engine, session_id, title)
+    });
+    match immediate {
+        Ok(()) => Ok(false),
+        Err(error) if engine == "claude" && error.starts_with("CCGUI_SESSION_NATIVE_BUSY:") => {
+            defer_native_rename(db, session_id, title)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn defer_native_rename(db: &crate::db::Db, session_id: &str, title: &str) -> Result<bool, String> {
+    super::claude_sessions::validate_title(title.trim())?;
+    let value = (!title.trim().is_empty()).then(|| title.trim());
+    // 只改 custom_title、不动 native_title：重扫时原生标题未变，扫描会保留这个名字。
+    let changed = db
+        .0
+        .lock()
+        .execute(
+            "UPDATE sessions SET custom_title=?2 WHERE engine='claude' AND session_id=?1",
+            rusqlite::params![session_id, value],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("CCGUI_SESSION_NOT_FOUND".into());
+    }
+    Ok(PENDING_NATIVE_TITLES
+        .lock()
+        .insert(session_id.to_string(), title.to_string())
+        .is_none())
+}
+
+/// 等会话的运行和保存都结束后写入排队的原生标题。被新回合抢先时继续等待。
+fn spawn_deferred_native_rename(
+    db: Arc<crate::db::Db>,
+    sink: Arc<crate::event_sink::EventSink>,
+    processes: Arc<crate::engine::ProcessRegistry>,
+    session_id: String,
+) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            // 先登记唤醒再尝试，尝试期间发生的释放不会漏掉。
+            let released = processes.session_released();
+            let attempt = {
+                let (db, processes, session_id) = (Arc::clone(&db), Arc::clone(&processes), session_id.clone());
+                tauri::async_runtime::spawn_blocking(move || {
+                    with_native_session_mutation(&processes, "claude", &session_id, || {
+                        let Some(title) = PENDING_NATIVE_TITLES.lock().remove(&session_id) else {
+                            return Ok(false);
+                        };
+                        rename_session_in(&db, "claude", &session_id, &title).map(|()| true)
+                    })
+                })
+                .await
+            };
+            match attempt {
+                Ok(Ok(applied)) => {
+                    if applied {
+                        sink.emit_sessions_changed();
+                    }
+                    return;
+                }
+                Ok(Err(error)) if error.starts_with("CCGUI_SESSION_NATIVE_BUSY:") => {}
+                Ok(Err(error)) => {
+                    // 本地名已生效；原生文件没写上，只影响 Claude CLI 里看到的标题。
+                    eprintln!("[history] deferred Claude rename for {session_id} failed: {error}");
+                    sink.emit_sessions_changed();
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("[history] deferred Claude rename for {session_id} aborted: {error}");
+                    return;
+                }
+            }
+            // 兜底轮询：万一某条释放路径没有发通知，也不会永久挂起。
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), released).await;
+        }
+    });
 }
 
 // 原生文件变更与本应用的启动、运行、编辑互斥；不探测外部 CLI 进程。
@@ -2509,6 +2614,85 @@ mod tests {
             list_sessions_from(&db).unwrap()[0].custom_title.as_deref(),
             Some("committed native title")
         );
+    }
+
+    #[test]
+    fn claude_rename_while_running_updates_index_now_and_native_title_after_release() {
+        let _lock = crate::history::scanner::tests::HOME_LOCK.lock();
+        let home = scratch_dir("claude-running-rename");
+        let previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+        std::env::set_var("CLAUDE_CONFIG_DIR", &home);
+        let workspace = home.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let project = home
+            .join("projects")
+            .join(super::super::claude_encode_project_path(&workspace.to_string_lossy()));
+        std::fs::create_dir_all(&project).unwrap();
+        let sid = "running-rename-sid";
+        let path = project.join(format!("{sid}.jsonl"));
+        let transcript = "{\"type\":\"user\",\"message\":{\"content\":\"first\"}}\n";
+        std::fs::write(&path, transcript).unwrap();
+        let db = crate::db::Db::open_at(&home.join("app.db")).unwrap();
+        db.0.lock()
+            .execute(
+                "INSERT INTO workspaces(id,path,name) VALUES('w',?1,'ws')",
+                [workspace.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        super::super::scanner::scan_with(&db, || {}).unwrap();
+
+        let processes = crate::engine::ProcessRegistry::default();
+        processes.insert(
+            sid.into(),
+            crate::engine::ChildEntry {
+                child: None,
+                pid: 0,
+                run_id: "run".into(),
+                killed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                reader_abort: Arc::new(std::sync::OnceLock::new()),
+                stdin: None,
+                questions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+                plans: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            },
+        );
+        // 运行中：不报错，侧栏名立即生效，转录本不被触碰；第二次改名复用同一排队项。
+        assert!(rename_or_defer(&db, &processes, "claude", sid, "旧名").unwrap());
+        assert!(!rename_or_defer(&db, &processes, "claude", sid, "运行中改名😀").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), transcript);
+        assert!(rename_or_defer(&db, &processes, "claude", sid, &"x".repeat(70 * 1024)).is_err());
+        super::super::scanner::scan_with(&db, || {}).unwrap();
+        let current = list_sessions_from(&db).unwrap();
+        let row = current.iter().find(|s| s.session_id == sid).unwrap();
+        assert_eq!(row.custom_title.as_deref(), Some("运行中改名😀"));
+
+        // 会话释放后按最新标题写原生文件，排队项清空。
+        processes.remove_run_if_pid("run", 0);
+        with_native_session_mutation(&processes, "claude", sid, || {
+            let title = PENDING_NATIVE_TITLES.lock().remove(sid).unwrap();
+            rename_session_in(&db, "claude", sid, &title)
+        })
+        .unwrap();
+        assert_eq!(
+            super::super::claude_sessions::read_title(&path).unwrap().as_deref(),
+            Some("运行中改名😀")
+        );
+        assert!(!PENDING_NATIVE_TITLES.lock().contains_key(sid));
+
+        // 空闲时的即时改名会作废更早的排队项，晚到的同步不得覆盖它。
+        PENDING_NATIVE_TITLES.lock().insert(sid.into(), "过期".into());
+        assert!(!rename_or_defer(&db, &processes, "claude", sid, "即时").unwrap());
+        assert!(!PENDING_NATIVE_TITLES.lock().contains_key(sid));
+        assert_eq!(
+            super::super::claude_sessions::read_title(&path).unwrap().as_deref(),
+            Some("即时")
+        );
+
+        match previous {
+            Some(value) => std::env::set_var("CLAUDE_CONFIG_DIR", value),
+            None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+        }
+        drop(db);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

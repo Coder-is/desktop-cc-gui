@@ -49,5 +49,6 @@ it("explains native session contention and a committed title with a failed index
   expect(partial).toContain("原生标题已保存");
   expect(partial).toContain("database locked");
   await i18n.changeLanguage("en");
-  expect(errorText(new Error("CCGUI_SESSION_NATIVE_BUSY: running"))).toContain("before renaming or deleting");
+  // Renaming a running session is deferred, not refused; only deletion still reports busy.
+  expect(errorText(new Error("CCGUI_SESSION_NATIVE_BUSY: running"))).toContain("before deleting it");
 });

@@ -160,16 +160,22 @@ pub(super) fn rename(path: &Path, title: &str) -> Result<(), String> {
     rename_with(path, title, append_title)
 }
 
+/// 读取端拒收超过上限的标题文件；写入端同一上限，免得写出之后再也改不了名。
+/// 运行中延后同步的改名也先过这一关，不接受之后注定写不进原生文件的标题。
+pub(super) fn validate_title(title: &str) -> Result<(), String> {
+    if serde_json::json!({"customTitle": title}).to_string().len() as u64 > MAX_TITLE_BYTES {
+        return Err("Claude title exceeds 64 KiB".into());
+    }
+    Ok(())
+}
+
 fn rename_with(
     path: &Path,
     title: &str,
     append: impl FnOnce(&Path, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     validate(path)?;
-    // 读取端拒收超过上限的标题文件；写入端同一上限，免得写出之后再也改不了名。
-    if serde_json::json!({"customTitle": title}).to_string().len() as u64 > MAX_TITLE_BYTES {
-        return Err("Claude title exceeds 64 KiB".into());
-    }
+    validate_title(title)?;
     // 先确认正文可追加，标题副本写失败时正文保持不变。
     let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.permissions().readonly() {
