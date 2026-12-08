@@ -380,8 +380,14 @@ fn logical_size(physical: tauri::PhysicalSize<u32>, scale: f64) -> Option<(u32, 
 /// old hm.js install was production-only too); failures are logged once and
 /// never retried. The web-access bridge cannot reach this: it is not a
 /// command, and the switch below is desktop-only.
+/// Master switch for this fork. `SITE_ID` above is the upstream author's
+/// Baidu Tongji site, so beacons would land in someone else's dashboard; and
+/// the user-facing toggle lives on the hidden 社区与反馈 page. Off until this
+/// repository has its own site id — then set the id and flip this back.
+const BEACON_ENABLED: bool = false;
+
 pub(crate) fn spawn_startup_pageview(app: &tauri::AppHandle) {
-    if cfg!(debug_assertions) {
+    if !BEACON_ENABLED || cfg!(debug_assertions) {
         return;
     }
     let app = app.clone();
