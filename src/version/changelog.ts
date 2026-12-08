@@ -29,6 +29,86 @@ export function changelogEntryFor(version: string): ChangelogEntry | undefined {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    version: "1.2.7",
+    date: "2026-12-08",
+    content: {
+      zh: `本仓库（Coder-is/desktop-cc-gui）的首个版本，自动更新改由本仓库发布。
+
+✨ 新功能
+- **账号**：用 ccpl 令牌登录，按令牌所在分组把渠道写入 Claude、Codex 或 Grok（Gemini 反重力分组通过 Codex 使用），令牌同时有多个分组时各引擎都写；账号页显示每日额度进度条与重置倒计时、可切换号池，并汇总本机各 CLI 的用量统计与洞察；侧栏新增账号菜单。
+- **让 Agent 使用浏览器**：对话与例行任务可以驱动应用内的浏览器页，你可以旁观或随时接管；例行任务每次使用浏览器都要确认。
+- **在对话里处理 Claude 工具审批**：输入区显示工具名和完整参数，可「仅允许本次」或「拒绝」，并行审批按顺序排队，5 分钟无响应自动拒绝。
+- **运行中的对话也能重命名**：名称立即在侧栏生效，Claude 原生标题在本轮结束后同步。
+- **会话右键「复制 Claude 续接命令」**：复制 \`claude --resume <会话 ID>\`，可在终端接着聊（请在该会话的工作区目录运行）。
+- **Codex 子代理显示在运行状态条**：能看到派生了哪些子代理、各自是否结束。
+- **/ 命令面板显示 Claude CLI 上报的内置与插件命令**。
+- **工具生成的图片在对话中直接显示**，所有引擎通用。
+- **对话正文里的文件路径可点击**，右键可复制、复制到文件夹或另存为。
+- **可配置追加到 Claude 的系统提示词**。
+- **Bot 团队（内测）**：定时例行任务与 Bot 群聊。
+
+🐛 修复
+- 后台任务续接会话时不再抢到前台、冲掉正在编辑的新对话。
+- 在有记录的对话里切换引擎，会开新对话并带上前文。
+- 刚建的对话改名不再报「会话尚未入库」。
+- 没选过渠道的会话跟随引擎当前渠道；固定在已删除的渠道时提示一键切换。
+- Codex 会请求可读的推理摘要，「思考」行正常出现。
+- macOS 上百度输入法按左右方向键不再插入方框。
+- 界面缩放时浏览器网页层不再错位盖住后退 / 关闭按钮。
+- OMP / Qoder 的工具行显示真实工具名，不再把命令内容当标题；同名工具并发时结果不再错位。
+- Windows 上 Antigravity 会话归到正确的项目，续聊使用正确的路径。
+- 从原版同步：Claude 会话标题与 CLI 双向同步，删除会话时清理会话目录；Codex 子代理结束不再切断主回合；压缩状态按会话隔离等。
+
+⚡ 性能
+- 切换页签时保留最近 4 个会话的时间线与滚动位置。
+- 历史会话里的图片改为按需加载。
+- 模型探测合并并发请求并缓存结果，探测超时会结束整个进程树。
+- 反复展开大的差异或工具参数时不再重复解析。
+
+🔧 其他
+- 自动更新源切换到本仓库的发布。本版本只提供 Windows 与 Linux 安装包。
+- 账号页只保留令牌登录，服务器地址需要自己填写。
+- 「社区与反馈」页暂时隐藏。`,
+      en: `The first release from this repository (Coder-is/desktop-cc-gui); automatic updates now come from its releases.
+
+✨ Features
+- **Account**: sign in with a ccpl token; channels are written into Claude, Codex or Grok by the token's group (the Gemini Antigravity group runs through Codex), and into every engine when the token has several groups. The Account page shows the daily quota as a progress bar with a reset countdown, lets you switch pools, and summarises local usage stats and insights from each CLI; the sidebar gains an account menu.
+- **Let the agent use the browser**: conversations and routines can drive the in-app browser page while you watch or take over; routines confirm each time they use it.
+- **Answer Claude tool approvals in the conversation**: the composer shows the tool name and full arguments with "Allow once" or "Deny"; parallel requests queue in order and are denied after 5 minutes without an answer.
+- **Rename a conversation while it runs**: the name updates in the sidebar at once; Claude's native title syncs when the turn ends.
+- **"Copy Claude resume command" in the session menu**: copies \`claude --resume <session id>\` to continue in a terminal (run it in the session's workspace folder).
+- **Codex sub-agents in the run status strip**: see which sub-agents were spawned and whether each has finished.
+- **The / menu lists the built-in and plugin commands Claude CLI reports**.
+- **Tool-generated images show inline** for every engine.
+- **File paths in message text are clickable**, with copy, copy-to-folder and save-as in the context menu.
+- **Configurable text appended to Claude's system prompt**.
+- **Bot team (beta)**: scheduled routines and bot group chats.
+
+🐛 Fixes
+- Background tasks resuming a session no longer steal focus or wipe the conversation you are drafting.
+- Switching engine in a conversation with history opens a new conversation carrying the context.
+- Renaming a just-created conversation no longer reports it as not yet indexed.
+- Sessions without a chosen channel follow the engine's current one; a session pinned to a deleted channel offers a one-click switch.
+- Codex requests a readable reasoning summary, so thinking rows appear.
+- Baidu IME on macOS no longer inserts boxes on the arrow keys.
+- The browser page no longer covers the back / close buttons when the UI is zoomed.
+- OMP / Qoder tool rows show the real tool name instead of the command text, and concurrent calls of one tool no longer mix up their results.
+- Antigravity sessions on Windows belong to the right project and resume with the right path.
+- Synced from upstream: Claude session titles sync both ways with the CLI and deleting a session cleans its folder; a finished Codex sub-agent no longer ends the main turn; compaction state is per session, and more.
+
+⚡ Performance
+- Switching tabs keeps the timeline and scroll position of the last 4 sessions.
+- Images in session history load on demand.
+- Model probes coalesce concurrent requests and cache results; a timed-out probe ends its whole process tree.
+- Re-opening large diffs or tool arguments no longer re-parses them.
+
+🔧 Other
+- Automatic updates now come from this repository's releases. This release ships Windows and Linux installers only.
+- The Account page keeps token sign-in only; enter the server address yourself.
+- The Community & Feedback page is hidden for now.`,
+    },
+  },
+  {
     version: "1.2.5",
     date: "2026-11-18",
     content: {
