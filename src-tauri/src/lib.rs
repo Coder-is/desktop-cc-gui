@@ -636,6 +636,7 @@ pub fn run() {
             files::revoke_granted_root,
             // git
             git::git_status,
+            git::git_repo_root,
             git::git_repository_summaries,
             git::git_workspace_owners,
             git::git_file_colors,

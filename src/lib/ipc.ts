@@ -2142,6 +2142,8 @@ export const ipc = {
   revokeGrantedRoot: (path: string) => invoke<void>("revoke_granted_root", { path }),
   // git
   gitStatus: (path: string) => invoke<GitStatus>("git_status", { path }),
+  /** Working-tree root of the repository `path` is in (status paths are relative to it). */
+  gitRepoRoot: (path: string) => invoke<string>("git_repo_root", { path }),
   gitRepositorySummaries: (paths: string[]) =>
     invoke<RepositorySummary[]>("git_repository_summaries", { paths }),
   /** Owner avatars for sidebar rows (GitHub `origin` remote → login). */

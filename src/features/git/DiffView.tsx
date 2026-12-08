@@ -2,7 +2,10 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type ReactVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left";
+import MessageSquarePlus from "lucide-react/dist/esm/icons/message-square-plus";
 import { IconButton } from "@/components/base/buttons/icon-button";
+import { workspacePathOf } from "./diff-comments";
+import { CommentComposer, ReviewBar } from "./DiffReview";
 import { ImageLightbox } from "@/components/base/image-lightbox";
 import {
   ipc,
@@ -38,6 +41,26 @@ export function DiffView({
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const isImage = IMAGE_FILE_RE.test(target.file);
+  const [repoRoot, setRepoRoot] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setRepoRoot(null);
+    ipc
+      .gitRepoRoot(workspacePath)
+      .then((root) => {
+        if (!cancelled) setRepoRoot(root);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspacePath]);
+  // Null (no comment buttons) until the root is known, and for files outside
+  // the workspace folder, whose path the conversation could not resolve.
+  const commentPath = repoRoot ? workspacePathOf(repoRoot, workspacePath, target.file) : null;
+  /** [anchor, focus] row indexes of the lines picked for a new comment. */
+  const [picked, setPicked] = useState<[number, number] | null>(null);
+  useEffect(() => setPicked(null), [target.file, target.staged]);
 
   // Reload when the target changes or when THIS file's status row changes
   // (stage/unstage flips its list membership, edits move add/del counts).
@@ -99,16 +122,35 @@ export function DiffView({
       {isImage ? (
         <ImageDiffBody file={target.file} sides={imageDiff} error={error} />
       ) : (
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-          <DiffContent
-            error={error}
-            lines={lines}
-            truncated={truncated}
-            virtualize={virtualize}
-            rowVirtualizer={rowVirtualizer}
-          />
-        </div>
+        <>
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
+            <DiffContent
+              error={error}
+              lines={lines}
+              truncated={truncated}
+              virtualize={virtualize}
+              rowVirtualizer={rowVirtualizer}
+              picked={commentPath ? picked : null}
+              onPick={
+                commentPath
+                  ? (index, extend) =>
+                      setPicked((current) => (extend && current ? [current[0], index] : [index, index]))
+                  : undefined
+              }
+            />
+          </div>
+          {commentPath && picked && lines && (
+            <CommentComposer
+              workspacePath={workspacePath}
+              path={commentPath}
+              lines={lines}
+              picked={picked}
+              onDone={() => setPicked(null)}
+            />
+          )}
+        </>
       )}
+      <ReviewBar workspacePath={workspacePath} />
     </div>
   );
 }
@@ -152,14 +194,23 @@ function DiffContent({
   truncated,
   virtualize,
   rowVirtualizer,
+  picked,
+  onPick,
 }: {
   error: string | null;
   lines: AnnotatedLine[] | null;
   truncated: boolean;
   virtualize: boolean;
   rowVirtualizer: ReactVirtualizer<HTMLDivElement, Element>;
+  picked: [number, number] | null;
+  onPick?: (index: number, extend: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const low = picked ? Math.min(picked[0], picked[1]) : -1;
+  const high = picked ? Math.max(picked[0], picked[1]) : -1;
+  const renderRow = (index: number) => (
+    <DiffLine line={lines![index]} index={index} selected={index >= low && index <= high} onPick={onPick} />
+  );
   return (
     <>
       {error ? (
@@ -181,14 +232,14 @@ function DiffContent({
               }}
               className="w-full"
             >
-              <DiffLine line={lines[row.index]} />
+              {renderRow(row.index)}
             </div>
           ))}
         </div>
       ) : (
         <div className="py-1">
-          {lines.map((line) => (
-            <DiffLine key={`${line.oldNo ?? ""}-${line.newNo ?? ""}-${line.text}`} line={line} />
+          {lines.map((line, index) => (
+            <div key={`${index}-${line.oldNo ?? ""}-${line.newNo ?? ""}`}>{renderRow(index)}</div>
           ))}
         </div>
       )}
@@ -333,17 +384,46 @@ function diffLineKind(text: string): "add" | "del" | "hunk" | null {
   return null;
 }
 
-const DiffLine = memo(function DiffLine({ line }: { line: AnnotatedLine }) {
+const DiffLine = memo(function DiffLine({
+  line,
+  index,
+  selected = false,
+  onPick,
+}: {
+  line: AnnotatedLine;
+  index?: number;
+  selected?: boolean;
+  onPick?: (index: number, extend: boolean) => void;
+}) {
+  const { t } = useTranslation();
   const text = line.text;
   const kind = diffLineKind(text);
+  const commentable = onPick !== undefined && index !== undefined && (line.oldNo !== null || line.newNo !== null);
   return (
     <div
       className={cx(
-        "code-typography flex whitespace-pre-wrap break-all font-mono leading-[1.6]",
+        "group/line code-typography flex whitespace-pre-wrap break-all font-mono leading-[1.6]",
         kind === "add" && "bg-green-500/10",
         kind === "del" && "bg-red-500/10",
+        selected && "bg-accent-500/15",
       )}
     >
+      <span className="flex w-5 shrink-0 items-start justify-center">
+        {commentable && (
+          <button
+            type="button"
+            aria-label={t("git.commentOnLine")}
+            title={t("git.commentOnLineHint")}
+            onClick={(event) => onPick(index, event.shiftKey)}
+            className={cx(
+              "mt-0.5 cursor-pointer rounded text-foreground-icon-tertiary hover:text-foreground-icon-primary focus-visible:opacity-100",
+              selected ? "opacity-100" : "opacity-0 group-hover/line:opacity-100",
+            )}
+          >
+            <MessageSquarePlus className="size-3.5" aria-hidden />
+          </button>
+        )}
+      </span>
       <span className="w-9 shrink-0 pr-2 text-right text-text-tertiary select-none">
         {line.oldNo ?? ""}
       </span>

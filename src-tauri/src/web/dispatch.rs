@@ -1368,6 +1368,10 @@ pub(super) async fn dispatch(
             let a: PathArgs = parse_args(&raw)?;
             ser(crate::git::git_status(a.path).await)
         }
+        "git_repo_root" => {
+            let a: PathArgs = parse_args(&raw)?;
+            ser(crate::git::git_repo_root(a.path).await)
+        }
         "git_repository_summaries" => {
             let a: PathsArgs = parse_args(&raw)?;
             ser(Ok(crate::git::git_repository_summaries(a.paths).await))

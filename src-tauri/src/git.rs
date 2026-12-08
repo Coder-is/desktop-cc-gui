@@ -698,6 +698,25 @@ pub async fn git_status(path: String) -> Result<GitStatus, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Working-tree root of the repository `path` belongs to. Status / diff paths
+/// are relative to it, and it can sit above the workspace folder (discover
+/// walks up), so callers that turn them into workspace paths need it.
+fn git_repo_root_blocking(path: &str) -> Result<String, String> {
+    let repo = open_repo(path)?;
+    let workdir = repo.workdir().ok_or("bare repository has no working tree")?;
+    Ok(workdir
+        .to_string_lossy()
+        .trim_end_matches(['/', '\\'])
+        .to_string())
+}
+
+#[tauri::command]
+pub async fn git_repo_root(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || git_repo_root_blocking(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Hard cap on the patch text handed to the frontend — with untracked content
 /// included, an arbitrarily large new file (build artifact, log) would
 /// otherwise be expanded into a full-content patch crossing IPC, while the
@@ -2825,5 +2844,24 @@ mod tests {
         commit_file(&repo, "a.txt", "a\n");
         let opened = open_repo(path.to_str().unwrap()).expect("unicode path opens");
         assert!(opened.workdir().is_some());
+    }
+
+    /// A workspace below the repository root reports the repository root,
+    /// which is what status / diff paths are relative to.
+    #[test]
+    fn repo_root_is_the_working_tree_above_a_nested_workspace() {
+        let scratch = Scratch::new();
+        let repo = Repository::init(&scratch.0).unwrap();
+        commit_file(&repo, "a.txt", "a\n");
+        let nested = scratch.0.join("packages").join("app");
+        std::fs::create_dir_all(&nested).unwrap();
+        let root = git_repo_root_blocking(nested.to_str().unwrap()).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&root).unwrap(),
+            std::fs::canonicalize(&scratch.0).unwrap()
+        );
+        assert!(!root.ends_with('/') && !root.ends_with('\\'));
+        let plain = Scratch::new();
+        assert_eq!(git_repo_root_blocking(plain.0.to_str().unwrap()).unwrap_err(), "NOT_A_REPO");
     }
 }
