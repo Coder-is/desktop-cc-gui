@@ -53,6 +53,9 @@ jobs:
             exit 1
           fi
           echo "version check ok: v${INPUT_VERSION}"
+          # The release body and latest.json notes come from the in-app
+          # changelog (src/version/changelog.ts); refuse a version without one.
+          node scripts/release-notes.mjs "$INPUT_VERSION" > /dev/null
 
       # Apple signing + notarization is optional: without a Developer ID the
       # macOS jobs are skipped and the release ships Windows + Linux only
@@ -645,52 +648,9 @@ jobs:
           PY
           )
 
-          LAST_TAG=$(git tag --sort=-version:refname \
-            | grep -v "^v${VERSION}$" \
-            | head -n 1 || true)
-          RANGE_END="${GITHUB_SHA}"
-          if [ -n "$LAST_TAG" ]; then
-            git log "${LAST_TAG}..${RANGE_END}" --pretty=format:"%s" > release-artifacts/release-commits.txt
-          else
-            git log "${RANGE_END}" --pretty=format:"%s" > release-artifacts/release-commits.txt
-          fi
-
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-
-          lines = Path("release-artifacts/release-commits.txt").read_text().splitlines()
-          pattern = re.compile(r"^(feat|fix|perf)(?:\([^)]*\))?:\s*(.+)$", re.IGNORECASE)
-          groups = {"feat": [], "fix": [], "perf": []}
-          for line in lines:
-              match = pattern.match(line.strip())
-              if not match:
-                  continue
-              kind = match.group(1).lower()
-              message = match.group(2).strip()
-              if message:
-                  groups[kind].append(message)
-
-          sections = [
-              ("## New Features", "feat"),
-              ("## Fixes", "fix"),
-              ("## Performance Improvements", "perf"),
-          ]
-          output = []
-          for title, key in sections:
-              items = groups[key]
-              if not items:
-                  continue
-              output.append(title)
-              output.extend([f"- {item}" for item in items])
-              output.append("")
-
-          notes = "\n".join(output).strip()
-          if not notes:
-              notes = "- No user-facing changes."
-
-          Path("release-artifacts/release-notes.md").write_text(notes + "\n")
-          PY
+          # Same text as the in-app 版本更新 page: the version's CHANGELOG_DATA
+          # entry, Chinese then English.
+          node scripts/release-notes.mjs "$VERSION" > release-artifacts/release-notes.md
 
           python3 - <<PY
           import json
