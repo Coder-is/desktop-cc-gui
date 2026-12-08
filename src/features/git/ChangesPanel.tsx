@@ -160,6 +160,7 @@ function useChangesActions(
     message: string;
     toStage: string[];
     toUnstage: string[];
+    push?: boolean;
   } | null>(null);
 
   /** Runs a mutating action: tracks busy state, surfaces errors inline. */
@@ -221,7 +222,7 @@ function useChangesActions(
   }, [run, gitWorkspacePath, discardTarget]);
 
   const runCommitPlan = useCallback(
-    (plan: { message: string; toStage: string[]; toUnstage: string[] }) => {
+    (plan: { message: string; toStage: string[]; toUnstage: string[]; push?: boolean }) => {
       run("commit", async () => {
         if (plan.toUnstage.length > 0) {
           await useGitStore.getState().unstage(gitWorkspacePath, plan.toUnstage);
@@ -231,6 +232,8 @@ function useChangesActions(
         }
         await useGitStore.getState().commit(gitWorkspacePath, plan.message);
         setCommitMsg("");
+        // 「提交并推送」: only after the commit landed.
+        if (plan.push) await useGitStore.getState().push(gitWorkspacePath);
       });
     },
     [run, gitWorkspacePath],
@@ -243,7 +246,7 @@ function useChangesActions(
     runCommitPlan(plan);
   }, [pendingCommitPlan, runCommitPlan]);
 
-  const handleCommitSelected = useCallback(async () => {
+  const handleCommitSelected = useCallback(async (push = false) => {
     const message = commitMsg.trim();
     if (!message || selectedFiles.size === 0 || !status) return;
 
@@ -268,7 +271,7 @@ function useChangesActions(
       }
     }
 
-    const plan = { message, toStage, toUnstage };
+    const plan = { message, toStage, toUnstage, push };
     if (toUnstage.length > 0) {
       setPendingCommitPlan(plan);
       return;

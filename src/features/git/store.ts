@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { ipc, type BranchInfo, type GitStatus } from "@/lib/ipc";
 import { errorText } from "@/lib/errors";
+import i18n from "@/lib/i18n";
+import { openExternal } from "@/lib/platform";
 
 const TTL_MS = 30_000;
 
@@ -47,6 +49,9 @@ interface GitStore {
   discard: (workspacePath: string, files: string[]) => Promise<void>;
   commit: (workspacePath: string, message: string) => Promise<string>;
   push: (workspacePath: string) => Promise<void>;
+  /** Push the branch if origin is behind, then open the platform's new-PR
+   *  page in the browser. Throws a readable reason when there is no PR to make. */
+  openPullRequest: (workspacePath: string) => Promise<void>;
   pull: (workspacePath: string) => Promise<void>;
   checkout: (workspacePath: string, branch: string) => Promise<void>;
   createBranch: (workspacePath: string, name: string) => Promise<void>;
@@ -171,6 +176,16 @@ export const useGitStore = create<GitStore>((set, get) => {
       runMutation(workspacePath, () => ipc.gitCommit(workspacePath, message)) as Promise<string>,
     push: (workspacePath) =>
       runMutation(workspacePath, () => ipc.gitPush(workspacePath)) as Promise<void>,
+    openPullRequest: async (workspacePath) => {
+      let target: Awaited<ReturnType<typeof ipc.gitPullRequestTarget>>;
+      try {
+        target = await ipc.gitPullRequestTarget(workspacePath);
+      } catch (error) {
+        throw new Error(pullRequestReason(error));
+      }
+      if (!target.pushed) await get().push(workspacePath);
+      openExternal(target.url);
+    },
     pull: (workspacePath) =>
       runMutation(workspacePath, () => ipc.gitPull(workspacePath)) as Promise<void>,
     checkout: async (workspacePath, branch) => {
@@ -194,3 +209,17 @@ export const useGitStore = create<GitStore>((set, get) => {
     },
   };
 });
+
+const PR_REASONS: Record<string, string> = {
+  NO_ORIGIN: "git.prNoOrigin",
+  UNSUPPORTED_REMOTE: "git.prUnsupportedRemote",
+  NO_BASE_BRANCH: "git.prNoBase",
+  ON_BASE_BRANCH: "git.prOnBase",
+  "detached HEAD": "git.prDetached",
+};
+
+function pullRequestReason(error: unknown): string {
+  const text = errorText(error);
+  const key = PR_REASONS[text.trim()];
+  return key ? i18n.t(key) : text;
+}

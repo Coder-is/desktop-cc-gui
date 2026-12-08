@@ -2166,6 +2166,9 @@ export const ipc = {
   gitCommit: (path: string, message: string) =>
     invoke<string>("git_commit", { path, message }),
   gitPush: (path: string) => invoke<void>("git_push", { path }),
+  /** The platform page for a new PR of the current branch (read-only, no network). */
+  gitPullRequestTarget: (path: string) =>
+    invoke<{ url: string; branch: string; base: string; pushed: boolean }>("git_pull_request_target", { path }),
   gitPull: (path: string) => invoke<void>("git_pull", { path }),
   gitBranches: (path: string) => invoke<BranchInfo[]>("git_branches", { path }),
   gitCheckout: (path: string, branch: string) =>

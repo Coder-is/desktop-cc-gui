@@ -3,13 +3,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ipcMock = vi.hoisted(() => ({
   gitInit: vi.fn(),
   gitStatus: vi.fn(),
+  gitPush: vi.fn(),
+  gitPullRequestTarget: vi.fn(),
 }));
+const opened = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/ipc", () => ({ ipc: ipcMock }));
+vi.mock("@/lib/platform", async (original) => ({
+  ...(await original<typeof import("@/lib/platform")>()),
+  openExternal: opened,
+}));
 vi.mock("@/features/files/store", () => ({
   useFilesStore: { getState: () => ({ refreshTree: vi.fn().mockResolvedValue(undefined) }) },
 }));
 
+import i18n from "@/lib/i18n";
 import { useGitStore } from "./store";
 
 const freshStatus = { branch: "main", staged: [], unstaged: [], untracked: [] };
@@ -81,5 +89,44 @@ describe("git store init", () => {
 
     await vi.waitFor(() => expect(ipcMock.gitStatus).toHaveBeenCalled());
     expect(useGitStore.getState().notRepoByWorkspace["/plain"]).toBe(true);
+  });
+});
+
+describe("git store pull request", () => {
+  beforeEach(() => {
+    useGitStore.setState({ statusByWorkspace: {}, notRepoByWorkspace: {}, errorByWorkspace: {}, fetchedAtByWorkspace: {} });
+    ipcMock.gitStatus.mockResolvedValue(freshStatus);
+  });
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it("pushes an unpushed branch first, then opens the platform page", async () => {
+    const order: string[] = [];
+    ipcMock.gitPullRequestTarget.mockResolvedValue({ url: "https://github.com/o/r/compare/main...f?expand=1", branch: "f", base: "main", pushed: false });
+    ipcMock.gitPush.mockImplementation(async () => { order.push("push"); });
+    opened.mockImplementation(() => order.push("open"));
+    await useGitStore.getState().openPullRequest("/ws");
+    expect(order).toEqual(["push", "open"]);
+    expect(opened).toHaveBeenCalledWith("https://github.com/o/r/compare/main...f?expand=1");
+  });
+
+  it("skips the push when origin already has the branch, and never opens after a failed push", async () => {
+    ipcMock.gitPullRequestTarget.mockResolvedValue({ url: "u", branch: "f", base: "main", pushed: true });
+    await useGitStore.getState().openPullRequest("/ws");
+    expect(ipcMock.gitPush).not.toHaveBeenCalled();
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    opened.mockClear();
+    ipcMock.gitPullRequestTarget.mockResolvedValue({ url: "u", branch: "f", base: "main", pushed: false });
+    ipcMock.gitPush.mockRejectedValue("auth failed");
+    await expect(useGitStore.getState().openPullRequest("/ws")).rejects.toBeTruthy();
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("explains why there is no PR to make", async () => {
+    ipcMock.gitPullRequestTarget.mockRejectedValue("ON_BASE_BRANCH");
+    await expect(useGitStore.getState().openPullRequest("/ws")).rejects.toThrow(i18n.t("git.prOnBase"));
+    expect(opened).not.toHaveBeenCalled();
   });
 });

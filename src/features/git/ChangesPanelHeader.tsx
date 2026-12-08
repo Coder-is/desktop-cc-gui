@@ -7,6 +7,7 @@ import CloudDownload from "lucide-react/dist/esm/icons/cloud-download";
 import GitBranch from "lucide-react/dist/esm/icons/git-branch";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
 import CloudUpload from "lucide-react/dist/esm/icons/cloud-upload";
+import GitPullRequest from "lucide-react/dist/esm/icons/git-pull-request";
 import FolderTree from "lucide-react/dist/esm/icons/folder-tree";
 import List from "lucide-react/dist/esm/icons/list";
 import { ActionFeedbackIcon, useActionFeedback } from "@/components/base/action-feedback";
@@ -70,6 +71,7 @@ export function ChangesPanelHeader({
   const refreshAction = useActionFeedback({ spin: true });
   const pullAction = useActionFeedback();
   const pushAction = useActionFeedback();
+  const prAction = useActionFeedback();
 
   const handleRefresh = () => {
     if (refreshAction.feedback === "running") return;
@@ -113,6 +115,7 @@ export function ChangesPanelHeader({
           refreshFeedback={refreshAction.feedback}
           pullFeedback={pullAction.feedback}
           pushFeedback={pushAction.feedback}
+          prFeedback={prAction.feedback}
           onRefresh={handleRefresh}
           onPull={() =>
             run("pull", () =>
@@ -122,6 +125,11 @@ export function ChangesPanelHeader({
           onPush={() =>
             run("push", () =>
               pushAction.start(() => useGitStore.getState().push(workspacePath)),
+            )
+          }
+          onPullRequest={() =>
+            run("pr", () =>
+              prAction.start(() => useGitStore.getState().openPullRequest(workspacePath)),
             )
           }
         />
@@ -174,9 +182,11 @@ function HeaderActions({
   refreshFeedback,
   pullFeedback,
   pushFeedback,
+  prFeedback,
   onRefresh,
   onPull,
   onPush,
+  onPullRequest,
 }: {
   notRepo: boolean;
   pending: Record<string, true>;
@@ -185,9 +195,11 @@ function HeaderActions({
   refreshFeedback: ReturnType<typeof useActionFeedback>["feedback"];
   pullFeedback: ReturnType<typeof useActionFeedback>["feedback"];
   pushFeedback: ReturnType<typeof useActionFeedback>["feedback"];
+  prFeedback: ReturnType<typeof useActionFeedback>["feedback"];
   onRefresh: () => void;
   onPull: () => void;
   onPush: () => void;
+  onPullRequest: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -230,6 +242,16 @@ function HeaderActions({
         onClick={onPush}
       >
         <ActionFeedbackIcon icon={CloudUpload} feedback={pushFeedback} />
+      </IconButton>
+      <IconButton
+        icon={GitPullRequest}
+        size="small"
+        aria-label={t("git.createPullRequest")}
+        title={t("git.createPullRequestHint")}
+        disabled={notRepo || pending.pr === true || pending.push === true}
+        onClick={onPullRequest}
+      >
+        <ActionFeedbackIcon icon={GitPullRequest} feedback={prFeedback} />
       </IconButton>
     </div>
   );

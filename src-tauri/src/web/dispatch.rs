@@ -1418,6 +1418,10 @@ pub(super) async fn dispatch(
             let a: PathArgs = parse_args(&raw)?;
             ser(crate::git::git_push(a.path).await)
         }
+        "git_pull_request_target" => {
+            let a: PathArgs = parse_args(&raw)?;
+            ser(crate::git::git_pull_request_target(a.path).await)
+        }
         "git_pull" => {
             let a: PathArgs = parse_args(&raw)?;
             ser(crate::git::git_pull(a.path).await)

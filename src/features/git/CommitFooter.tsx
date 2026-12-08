@@ -14,7 +14,7 @@ interface CommitFooterProps {
   /** Total files currently selected for commit */
   selectedCount?: number;
   /** Custom handler when committing selected files (auto-stages selected before commit) */
-  onCommitSelected?: () => Promise<void>;
+  onCommitSelected?: (push: boolean) => Promise<void>;
 }
 
 /** Commit message box + commit button pinned to the bottom of the panel. */
@@ -29,6 +29,23 @@ export function CommitFooter({
   onCommitSelected,
 }: CommitFooterProps) {
   const { t } = useTranslation();
+  const disabled =
+    (selectedCount !== undefined ? selectedCount === 0 : stagedCount === 0) ||
+    commitMsg.trim().length === 0 ||
+    busy;
+  const commit = (andPush: boolean) => {
+    if (onCommitSelected) {
+      // The panel's commit plan pushes once the commit (and any confirmation) is done.
+      void onCommitSelected(andPush);
+      return;
+    }
+    const message = commitMsg.trim();
+    run("commit", async () => {
+      await useGitStore.getState().commit(workspacePath, message);
+      onCommitMsgChange("");
+      if (andPush) await useGitStore.getState().push(workspacePath);
+    });
+  };
   return (
     <div className="flex flex-col gap-2 border-t border-separator-border p-3">
       <textarea
@@ -42,29 +59,20 @@ export function CommitFooter({
           "outline-none focus:border-border-focus-ring",
         )}
       />
+      <div className="flex gap-2">
       <Button
-        className="self-stretch"
-        disabled={
-          (selectedCount !== undefined ? selectedCount === 0 : stagedCount === 0) ||
-          commitMsg.trim().length === 0 ||
-          busy
-        }
-        onClick={() => {
-          if (onCommitSelected) {
-            void onCommitSelected();
-          } else {
-            const message = commitMsg.trim();
-            run("commit", async () => {
-              await useGitStore.getState().commit(workspacePath, message);
-              onCommitMsgChange("");
-            });
-          }
-        }}
+        className="flex-1"
+        disabled={disabled}
+        onClick={() => commit(false)}
       >
         {selectedCount !== undefined && selectedCount > 0
           ? t("git.commitWithCount", { count: selectedCount })
           : t("git.commit")}
       </Button>
+      <Button variant="secondary" disabled={disabled} title={t("git.commitAndPushHint")} onClick={() => commit(true)}>
+        {t("git.commitAndPush")}
+      </Button>
+      </div>
     </div>
   );
 }

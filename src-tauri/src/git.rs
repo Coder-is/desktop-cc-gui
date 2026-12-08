@@ -1222,6 +1222,119 @@ fn fetch_options(config: git2::Config) -> git2::FetchOptions<'static> {
     opts
 }
 
+/// Web page of an `origin` remote: `https://host/owner/repo` from the https,
+/// `ssh://` or scp-like (`git@host:owner/repo.git`) form. Credentials and
+/// ports of ssh remotes are dropped; plain http stays http.
+fn remote_web_base(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        ("http", rest)
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        ("https", rest)
+    } else if !url.contains("://") && url.contains(':') {
+        // scp-like: [user@]host:owner/repo
+        let (host, path) = url.split_once(':')?;
+        let host = host.rsplit('@').next()?;
+        return (!host.is_empty() && !path.is_empty() && !path.starts_with('/'))
+            .then(|| format!("https://{host}/{path}"));
+    } else {
+        return None;
+    };
+    let (authority, path) = rest.split_once('/')?;
+    let host = authority.rsplit('@').next()?;
+    // An ssh port is not the web port.
+    let host = if scheme == "https" && url.starts_with("ssh://") {
+        host.split(':').next()?
+    } else {
+        host
+    };
+    (!host.is_empty() && !path.is_empty()).then(|| format!("{scheme}://{host}/{path}"))
+}
+
+fn encode_branch(name: &str) -> String {
+    name.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The platform's "new pull request" page for `branch` into `base`. GitHub's
+/// compare URL is the default; GitLab and Gitee use their own paths.
+fn pull_request_url(web: &str, base: &str, branch: &str) -> String {
+    let host = web.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("").to_lowercase();
+    let (b, h) = (encode_branch(base), encode_branch(branch));
+    if host.contains("gitlab") {
+        format!("{web}/-/merge_requests/new?merge_request%5Bsource_branch%5D={h}&merge_request%5Btarget_branch%5D={b}")
+    } else if host.contains("gitee") {
+        format!("{web}/pull/new/{h}...{b}")
+    } else {
+        format!("{web}/compare/{b}...{h}?expand=1")
+    }
+}
+
+/// The base branch a PR should target: origin's default (`origin/HEAD`), else
+/// `main` / `master` when they exist on origin.
+fn default_base_branch(repo: &Repository) -> Option<String> {
+    if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD") {
+        if let Some(target) = reference.symbolic_target() {
+            if let Some(name) = target.strip_prefix("refs/remotes/origin/") {
+                return Some(name.to_string());
+            }
+        }
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|name| repo.find_reference(&format!("refs/remotes/origin/{name}")).is_ok())
+        .map(str::to_string)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestTarget {
+    pub url: String,
+    pub branch: String,
+    pub base: String,
+    /// origin has the branch at the local commit; otherwise the user should
+    /// push first or the page shows an outdated or missing branch.
+    pub pushed: bool,
+}
+
+fn git_pull_request_target_blocking(path: &str) -> Result<PullRequestTarget, String> {
+    let repo = open_repo(path)?;
+    let branch = current_branch_name(&repo)?;
+    let remote = repo.find_remote("origin").map_err(|_| "NO_ORIGIN".to_string())?;
+    let web = remote.url().and_then(remote_web_base).ok_or("UNSUPPORTED_REMOTE")?;
+    let base = default_base_branch(&repo).ok_or("NO_BASE_BRANCH")?;
+    if base == branch {
+        return Err("ON_BASE_BRANCH".into());
+    }
+    let local = repo.head().ok().and_then(|h| h.target());
+    let remote_tip = repo
+        .find_reference(&format!("refs/remotes/origin/{branch}"))
+        .ok()
+        .and_then(|r| r.target());
+    Ok(PullRequestTarget {
+        url: pull_request_url(&web, &base, &branch),
+        pushed: local.is_some() && local == remote_tip,
+        branch,
+        base,
+    })
+}
+
+/// Where to open a PR for the current branch. Nothing is sent anywhere: the
+/// page opens in the user's browser, which holds their platform login.
+#[tauri::command]
+pub async fn git_pull_request_target(path: String) -> Result<PullRequestTarget, String> {
+    tauri::async_runtime::spawn_blocking(move || git_pull_request_target_blocking(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn git_push(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -2844,6 +2957,61 @@ mod tests {
         commit_file(&repo, "a.txt", "a\n");
         let opened = open_repo(path.to_str().unwrap()).expect("unicode path opens");
         assert!(opened.workdir().is_some());
+    }
+
+    #[test]
+    fn remote_urls_map_to_their_web_page() {
+        for (remote, web) in [
+            ("https://github.com/o/r.git", "https://github.com/o/r"),
+            ("https://token@github.com/o/r/", "https://github.com/o/r"),
+            ("git@github.com:o/r.git", "https://github.com/o/r"),
+            ("ssh://git@gitlab.example.com:2222/g/sub/r.git", "https://gitlab.example.com/g/sub/r"),
+            ("http://host:8000/o/r", "http://host:8000/o/r"),
+        ] {
+            assert_eq!(remote_web_base(remote).as_deref(), Some(web), "{remote}");
+        }
+        for bad in ["/local/path/repo", "file:///srv/r.git", "C:/repos/r", ""] {
+            assert_eq!(remote_web_base(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pull_request_pages_follow_the_platform() {
+        assert_eq!(
+            pull_request_url("https://github.com/o/r", "main", "feat/x y"),
+            "https://github.com/o/r/compare/main...feat/x%20y?expand=1"
+        );
+        assert!(pull_request_url("https://gitlab.com/o/r", "main", "f").starts_with(
+            "https://gitlab.com/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=f"
+        ));
+        assert_eq!(pull_request_url("https://gitee.com/o/r", "master", "f"), "https://gitee.com/o/r/pull/new/f...master");
+    }
+
+    #[test]
+    fn pull_request_target_reads_branch_base_and_push_state() {
+        let scratch = Scratch::new();
+        let repo = Repository::init(&scratch.0).unwrap();
+        commit_file(&repo, "a.txt", "a\n");
+        let path = scratch.0.to_str().unwrap();
+        assert_eq!(git_pull_request_target_blocking(path).unwrap_err(), "NO_ORIGIN");
+        repo.remote("origin", "git@github.com:o/r.git").unwrap();
+        let head = repo.head().unwrap().target().unwrap();
+        let local = current_branch_name(&repo).unwrap();
+        // origin's default branch is the one we are on: nothing to propose.
+        repo.reference(&format!("refs/remotes/origin/{local}"), head, true, "t").unwrap();
+        repo.reference_symbolic("refs/remotes/origin/HEAD", &format!("refs/remotes/origin/{local}"), true, "t").unwrap();
+        assert_eq!(git_pull_request_target_blocking(path).unwrap_err(), "ON_BASE_BRANCH");
+
+        let commit = repo.find_commit(head).unwrap();
+        repo.branch("feat/pr", &commit, false).unwrap();
+        repo.set_head("refs/heads/feat/pr").unwrap();
+        let target = git_pull_request_target_blocking(path).unwrap();
+        assert_eq!(target.branch, "feat/pr");
+        assert_eq!(target.base, local);
+        assert!(!target.pushed, "origin has no feat/pr yet");
+        assert_eq!(target.url, format!("https://github.com/o/r/compare/{local}...feat/pr?expand=1"));
+        repo.reference("refs/remotes/origin/feat/pr", head, true, "t").unwrap();
+        assert!(git_pull_request_target_blocking(path).unwrap().pushed);
     }
 
     /// A workspace below the repository root reports the repository root,
