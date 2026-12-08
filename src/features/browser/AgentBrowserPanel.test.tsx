@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(async () => {}),
   chat: {
     active: { engine: "claude", sessionId: "s-1", workspacePath: "/ws" } as unknown,
+    drafts: {} as Record<string, string>,
+    setDraft: vi.fn(),
     engines: [
       { id: "claude", available: true, enabled: true, supportsImages: true, supportsBrowserUse: true, permissions: [] },
       { id: "omp", available: true, enabled: true, supportsImages: true, supportsBrowserUse: false, permissions: [] },
@@ -45,8 +47,13 @@ vi.mock("./BrowserPane", () => ({
   ),
 }));
 vi.mock("@/features/chat/store", () => ({
-  useChatStore: (selector: (state: typeof mocks.chat) => unknown) => selector(mocks.chat),
+  useChatStore: Object.assign((selector: (state: typeof mocks.chat) => unknown) => selector(mocks.chat), {
+    getState: () => mocks.chat,
+  }),
 }));
+vi.mock("@/features/chat/center-surfaces", () => ({ dismissCenterSurfaces: vi.fn() }));
+vi.mock("@/features/chat/focus-composer", () => ({ focusComposerWhenVisible: vi.fn() }));
+vi.mock("@/features/chat/split/composer-bridge", () => ({ composerBridgeRef: { current: null } }));
 
 const { AgentBrowserPanel } = await import("./AgentBrowserPanel");
 const {
@@ -235,5 +242,21 @@ describe("AgentBrowserPanel", () => {
     await act(async () => buttonByText(i18n.t("browser.serverStop")).click());
     expect(mocks.stopServer).toHaveBeenCalledWith(tabId);
     expect(container.textContent).not.toContain(i18n.t("browser.serverRunning"));
+  });
+
+  it("「让 Agent 测试」 turns the browser on and appends the test workflow to the draft", () => {
+    mocks.chat.drafts = { "claude/s-1": "改了登录页" };
+    mocks.chat.setDraft = vi.fn();
+    render();
+    expect(agentBrowserTabFor("claude/s-1")).toBeNull();
+    act(() => buttonByText(i18n.t("browser.testRequest")).click());
+    expect(agentBrowserTabFor("claude/s-1")).not.toBeNull();
+    expect(mocks.chat.setDraft).toHaveBeenCalledWith("claude/s-1", `改了登录页\n\n${i18n.t("browser.testRequestPrompt")}`);
+  });
+
+  it("offers no test entry on an engine that cannot use the browser", () => {
+    mocks.chat.active = { engine: "omp", sessionId: "s-2", workspacePath: "/ws" };
+    render();
+    expect(container.textContent).not.toContain(i18n.t("browser.testRequest"));
   });
 });

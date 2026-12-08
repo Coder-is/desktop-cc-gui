@@ -1388,6 +1388,9 @@ export const zh = {
     serverHideLog: "收起日志",
     serverStop: "停止",
     serverNoOutput: "还没有输出",
+    testRequest: "让 Agent 测试",
+    testRequestHint: "把「启动服务 → 打开页面 → 逐项点击验证 → 汇报结果」的测试流程填进输入框，补充要测什么后发送",
+    testRequestPrompt: "请像真人一样测试刚才改的功能：\n1. 用 browser_start_server 启动这个项目的本地开发服务（我会确认命令），拿到地址后用浏览器打开。\n2. 先列出要验证的场景（正常流程、边界情况、错误提示），再逐个在页面上操作：点击、输入、选择，每一步后重新读取页面确认结果。\n3. 遇到密码、验证码、支付、删除或发送这类步骤，等我在面板里处理，不要绕过。\n4. 最后汇报：每个场景「通过 / 不通过」，不通过的写清操作步骤、期望和实际看到的内容；测完用 browser_stop_server 停掉服务。\n\n要重点测的：",
     agentNoSession: "打开一个对话后，可以在这里让 Agent 使用浏览器。",
     agentDesktopOnly: "Agent 浏览器只能在桌面端使用。",
     agentUnsupportedEngine:

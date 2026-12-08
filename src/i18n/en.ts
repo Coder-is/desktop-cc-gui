@@ -1455,6 +1455,9 @@ export const en: Messages = {
     serverHideLog: "Hide log",
     serverStop: "Stop",
     serverNoOutput: "No output yet",
+    testRequest: "Ask agent to test",
+    testRequestHint: "Fill the composer with the test workflow (start server → open page → click through and check → report), add what to check, then send",
+    testRequestPrompt: "Please test the feature we just changed the way a person would:\n1. Start this project's local dev server with browser_start_server (I will approve the command), then open the URL it returns in the browser.\n2. First list the scenarios to check (happy path, edge cases, error messages), then go through each on the page — click, type, select — and read the page again after every step to confirm the result.\n3. For passwords, verification codes, payments, deletions or sending, wait for me to handle it in the panel; do not work around it.\n4. Finally report each scenario as pass / fail; for failures give the steps, what you expected and what you saw. Stop the server with browser_stop_server when done.\n\nFocus on:",
     agentNoSession: "Open a conversation to let its agent use the browser here.",
     agentDesktopOnly: "The agent browser is only available on desktop.",
     agentUnsupportedEngine:

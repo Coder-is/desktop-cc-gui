@@ -1,6 +1,7 @@
 import Globe from "lucide-react/dist/esm/icons/globe";
 import Hand from "lucide-react/dist/esm/icons/hand";
 import Play from "lucide-react/dist/esm/icons/play";
+import FlaskConical from "lucide-react/dist/esm/icons/flask-conical";
 import X from "lucide-react/dist/esm/icons/x";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,6 +12,9 @@ import { isWeb } from "@/lib/platform";
 import { cx } from "@/utils/cx";
 import { useChatStore } from "@/features/chat/store";
 import { sessionKey } from "@/features/chat/store/persistence";
+import { dismissCenterSurfaces } from "@/features/chat/center-surfaces";
+import { focusComposerWhenVisible } from "@/features/chat/focus-composer";
+import { composerBridgeRef } from "@/features/chat/split/composer-bridge";
 import { BrowserPane } from "./BrowserPane";
 import {
   AGENT_ACTIVITY_WINDOW_MS,
@@ -381,6 +385,18 @@ function RoutineSource({ tabId, visible }: { tabId: string; visible: boolean }) 
   );
 }
 
+/** 「让 Agent 测试」: put the test workflow into the conversation's composer
+ *  (appended, not sent) so the user can add what to check, then send. */
+export function prefillTestRequest(key: string, prompt: string): void {
+  const { drafts, setDraft } = useChatStore.getState();
+  const previous = (drafts[key] ?? "").trim();
+  setDraft(key, previous ? `${previous}
+
+${prompt}` : prompt);
+  dismissCenterSurfaces();
+  focusComposerWhenVisible(composerBridgeRef);
+}
+
 function ConversationSource({ visible }: { visible: boolean }) {
   const { t } = useTranslation();
   const active = useChatStore((s) => s.active);
@@ -403,12 +419,29 @@ function ConversationSource({ visible }: { visible: boolean }) {
           <Globe className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
           <span className="truncate text-body-2-medium text-text-primary">{t("browser.agentToggle")}</span>
         </div>
-        <Switch
-          size="sm"
-          aria-label={t("browser.agentToggle")}
-          isSelected={settings.enabled}
-          onChange={(on) => setAgentBrowserEnabled(key, on)}
-        />
+        <div className="flex shrink-0 items-center gap-2">
+          {!refusal && (
+            <Button
+              size="xs"
+              variant="secondary"
+              leadingIcon={FlaskConical}
+              title={t("browser.testRequestHint")}
+              onClick={() => {
+                // Turning the browser on is part of asking for a test.
+                if (!settings.enabled) setAgentBrowserEnabled(key, true);
+                prefillTestRequest(key, t("browser.testRequestPrompt"));
+              }}
+            >
+              {t("browser.testRequest")}
+            </Button>
+          )}
+          <Switch
+            size="sm"
+            aria-label={t("browser.agentToggle")}
+            isSelected={settings.enabled}
+            onChange={(on) => setAgentBrowserEnabled(key, on)}
+          />
+        </div>
       </div>
       {tabId ? (
         <AgentPage
