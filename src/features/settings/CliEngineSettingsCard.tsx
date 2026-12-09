@@ -419,19 +419,62 @@ function CustomModelsRow({ engine }: { engine: EngineId }) {
   const { t } = useTranslation();
   const { settings, save } = useEngineAppSettings();
   const [open, setOpen] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [error, setError] = useState("");
   const models = settings?.customModels?.[engine] ?? [];
+  // Delete straight from the row: the added ids are listed here so the user
+  // can see what was added without opening the dialog.
+  const remove = async (model: string) => {
+    if (removing) return;
+    setRemoving(model);
+    setError("");
+    try {
+      const latest = await ipc.getAppSettings().catch(() => null);
+      const current = latest?.customModels?.[engine] ?? models;
+      const failed = await save({
+        customModels: { ...(latest?.customModels ?? {}), [engine]: current.filter((m) => m !== model) },
+      });
+      if (failed) {
+        setError(failed);
+        return;
+      }
+      notifyCliConfigChanged();
+    } finally {
+      setRemoving(null);
+    }
+  };
   return (
     <>
       <RowShell
         anchor="cliCustomModels"
         title={<span className="truncate">{t("settings.cliCustomModels")}</span>}
-        desc={t("settings.cliCustomModelsDesc")}
+        desc={error || t("settings.cliCustomModelsDesc")}
         onClick={() => setOpen(true)}
       >
         {models.length > 0 && (
-          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-background-tertiary-default text-[11px] font-medium text-text-secondary">
-            {models.length}
-          </span>
+          <div className="flex max-w-[60%] flex-wrap justify-end gap-1.5">
+            {models.map((model) => (
+              <span
+                key={model}
+                className="flex min-w-0 items-center gap-1 rounded-md bg-background-tertiary-default py-0.5 pr-0.5 pl-2 font-mono text-body-2-regular text-text-primary"
+              >
+                <span className="truncate" title={model}>{model}</span>
+                <button
+                  type="button"
+                  aria-label={`${t("settings.cliDelete")} ${model}`}
+                  disabled={removing !== null}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void remove(model);
+                  }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  className="flex size-5 shrink-0 items-center justify-center rounded text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-foreground-icon-primary disabled:opacity-50"
+                >
+                  <X className="size-3" aria-hidden />
+                </button>
+              </span>
+            ))}
+          </div>
         )}
         <RowChevron label={t("settings.cliCustomModels")} />
       </RowShell>
