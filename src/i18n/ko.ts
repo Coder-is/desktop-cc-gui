@@ -111,6 +111,8 @@ export const ko: Messages = {
     permissionLabel: "권한: {{label}}",
     permissionAuto: "자동",
     permissionAutoDesc: "에이전트가 스스로 결정",
+    permissionSmart: "대신 승인",
+    permissionSmartDesc: "위험해 보이는 작업만 승인 요청",
     permissionManual: "수동",
     permissionManualDesc: "변경하기 전에 항상 질문",
     permissionPlan: "계획 모드",

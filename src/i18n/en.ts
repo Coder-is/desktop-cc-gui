@@ -119,6 +119,8 @@ export const en: Messages = {
     permissionLabel: "Permission: {{label}}",
     permissionAuto: "Auto",
     permissionAutoDesc: "Agent decides by itself",
+    permissionSmart: "Approve for me",
+    permissionSmartDesc: "Only asks when a call looks risky",
     permissionManual: "Manual",
     permissionManualDesc: "Always ask before making a change",
     permissionPlan: "Plan mode",

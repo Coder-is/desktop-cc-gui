@@ -115,6 +115,8 @@ export const zh = {
     permissionLabel: "权限：{{label}}",
     permissionAuto: "自动",
     permissionAutoDesc: "Agent 自行决定",
+    permissionSmart: "帮我批准",
+    permissionSmartDesc: "仅在检测到风险时请你批准",
     permissionManual: "手动",
     permissionManualDesc: "每次更改前都先询问",
     permissionPlan: "计划模式",

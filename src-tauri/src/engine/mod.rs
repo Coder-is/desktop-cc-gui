@@ -147,7 +147,7 @@ pub struct SendRequest {
     /// OpenAI service tier override (OMP `--service-tier` / Codex `-c service_tier`),
     /// independent of reasoning effort.
     pub service_tier: Option<String>,
-    /// Permission mode ("auto" | "manual" | "plan" | "bypass"); each engine
+    /// Permission mode ("auto" | "smart" | "manual" | "plan" | "bypass"); each engine
     /// resolves it against the modes it can actually honor at spawn (see
     /// `Engine::resolve_permission`).
     pub permission: Option<String>,
@@ -311,7 +311,7 @@ pub trait Engine: Send + Sync {
     fn supports_no_tools(&self) -> bool {
         false
     }
-    /// Permission modes this engine can honor at spawn ("auto" | "manual" |
+    /// Permission modes this engine can honor at spawn ("auto" | "smart" | "manual" |
     /// "plan" | "bypass"). These are one-shot headless launches that cannot
     /// ask mid-turn, so most engines support only a subset; the UI greys out
     /// the rest rather than promising a mode the CLI would silently ignore.

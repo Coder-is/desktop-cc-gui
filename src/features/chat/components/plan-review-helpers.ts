@@ -12,6 +12,7 @@ export function execPermissionLabel(
 ): string {
   const keys: Record<string, string> = {
     auto: "chat.permissionAuto",
+    smart: "chat.permissionSmart",
     manual: "chat.permissionManual",
     plan: "chat.permissionPlan",
     bypass: "chat.permissionBypass",

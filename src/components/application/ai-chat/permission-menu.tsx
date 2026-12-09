@@ -26,7 +26,7 @@ import { COMPOSER_PERMISSIONS } from "./composer-permissions";
  * concept exists — the host can already observe/control it via the props.
  */
 
-export type ComposerPermission = "auto" | "manual" | "plan" | "bypass";
+export type ComposerPermission = "auto" | "smart" | "manual" | "plan" | "bypass";
 
 export interface ComposerPermissionOption {
   id: ComposerPermission;

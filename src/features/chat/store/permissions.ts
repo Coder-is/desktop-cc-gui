@@ -4,6 +4,7 @@ import { PERMISSION_PREF_KEY } from "./persistence";
 
 const PERMISSION_MODES: readonly ComposerPermission[] = [
   "auto",
+  "smart",
   "manual",
   "plan",
   "bypass",

@@ -328,7 +328,7 @@ export interface EngineInfo {
   /** Whether a conversation with 「让 Agent 使用浏览器」 on can send on this
    *  engine (it must mount the app's browser MCP server for one launch). */
   supportsBrowserUse?: boolean;
-  /** Permission modes the engine honors at spawn ("auto" | "manual" |
+  /** Permission modes the engine honors at spawn ("auto" | "smart" | "manual" |
    * "plan" | "bypass"); the composer picker greys out the rest. */
   permissions: string[];
   /** 引擎能否兑现逐次调用的工具白名单（任务工作台只读节点）；

@@ -250,7 +250,7 @@ impl Engine for ClaudeEngine {
         true
     }
     fn supported_permissions(&self) -> &'static [&'static str] {
-        &["auto", "manual", "plan", "bypass"]
+        &["auto", "smart", "manual", "plan", "bypass"]
     }
 
     /// 只读工具约束：claude 的 plan 模式会拒绝一切编辑/命令，再叠加
@@ -319,6 +319,11 @@ impl Engine for ClaudeEngine {
                     cmd.arg(match mode {
                         "manual" => "default",
                         "plan" => "plan",
+                        // 「帮我批准」: the CLI's own auto mode. A classifier
+                        // approves low-risk calls (read-only MCP, harmless
+                        // commands); only risky ones reach the host as
+                        // can_use_tool asks, i.e. the usual approval card.
+                        "smart" => "auto",
                         _ => "acceptEdits",
                     });
                     if mode == "auto" {
@@ -2515,6 +2520,50 @@ mod tests {
                 .and_then(|(_, v)| v),
             Some(std::ffi::OsStr::new("max"))
         );
+    }
+
+    /// 「帮我批准」走 CLI 自己的 auto 模式（分类器放行低风险调用）；原「自动」
+    /// 仍是 acceptEdits，且只有它预放行 WebSearch/WebFetch。
+    #[test]
+    fn smart_permission_launches_the_clis_auto_mode() {
+        let engine = ClaudeEngine::new();
+        let mut request = SendRequest {
+            session_id: None,
+            prompt: "hi".into(),
+            prompt_contributions: vec![],
+            native_compact: false,
+            images: vec![],
+            workspace: std::path::PathBuf::from("/tmp"),
+            model: None,
+            effort: None,
+            service_tier: None,
+            permission: Some("smart".into()),
+            additional_dirs: vec![],
+            provider_id: None,
+            computer_use: None,
+            memory_bot: None,
+            allowed_tools: None,
+            no_tools: false,
+            append_system_prompt: None,
+            browser: None,
+        };
+        let args_of = |req: &SendRequest| -> Vec<String> {
+            engine
+                .build_command(req, "claude")
+                .unwrap()
+                .command
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect()
+        };
+        let smart = args_of(&request);
+        assert!(smart.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(!smart.iter().any(|a| a == "--allowedTools"));
+        request.permission = Some("auto".into());
+        let auto = args_of(&request);
+        assert!(auto.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
+        assert!(auto.windows(2).any(|w| w == ["--allowedTools", "WebSearch"]));
     }
 
     /// 系统提示词注入：非空时以 --append-system-prompt 追加（不替换），
