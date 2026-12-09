@@ -1539,7 +1539,7 @@ mod tests {
     fn always_allow_falls_back_to_the_clis_own_suggestions() {
         let suggestions = serde_json::json!([
             { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "rm -rf build" }], "behavior": "allow", "destination": "localSettings" },
-            { "type": "addDirectories", "directories": ["D:\w"], "destination": "session" },
+            { "type": "addDirectories", "directories": ["D:\\w"], "destination": "session" },
             { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
         ]);
         let offer = super::always_allow("Bash", &serde_json::json!({ "command": "rm -rf build" }), Some(&suggestions)).unwrap();
