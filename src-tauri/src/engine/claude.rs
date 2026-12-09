@@ -47,14 +47,23 @@ pub(crate) enum ToolDenial {
     Unshown,
 }
 
-/// Reply using the exact input parked by the host.
+/// Reply using the exact input parked by the host. `remember` carries the
+/// PermissionUpdate list of an "always allow" answer; the CLI persists it
+/// (rules land in the workspace's `.claude/settings.local.json`).
 pub(crate) fn tool_permission_response(
     request_id: &str,
     tool_name: &str,
     reply: Result<&Value, ToolDenial>,
+    remember: Option<&Value>,
 ) -> Value {
     let response = match reply {
-        Ok(input) => serde_json::json!({ "behavior": "allow", "updatedInput": input }),
+        Ok(input) => {
+            let mut allow = serde_json::json!({ "behavior": "allow", "updatedInput": input });
+            if let Some(updates) = remember.filter(|u| u.as_array().is_some_and(|a| !a.is_empty())) {
+                allow["updatedPermissions"] = updates.clone();
+            }
+            allow
+        }
         Err(denial) => {
             let message = match denial {
                 ToolDenial::User => format!("The user denied permission for this {tool_name} call."),
@@ -72,6 +81,121 @@ pub(crate) fn tool_permission_response(
         "type": "control_response",
         "response": { "subtype": "success", "request_id": request_id, "response": response },
     })
+}
+
+/// Command heads that never get a prefix rule: a remembered `rm:*`, `sudo:*`
+/// or `curl:*` would approve far more than the call the user looked at, and
+/// wrappers (`xargs`, `env`, `timeout`, `find -exec`, shells) run arbitrary
+/// commands. These fall back to the CLI's own exact-command suggestion.
+const NO_PREFIX_COMMANDS: &[&str] = &[
+    "rm", "rmdir", "del", "erase", "rd", "sudo", "su", "doas", "dd", "mkfs", "format", "chmod",
+    "chown", "chgrp", "kill", "killall", "pkill", "taskkill", "shutdown", "reboot", "curl",
+    "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "eval", "exec", "source", ".", "sh",
+    "bash", "zsh", "fish", "pwsh", "powershell", "cmd", "xargs", "env", "nohup", "time",
+    "timeout", "find", "git-filter-repo",
+];
+
+/// Tools whose first argument is the actual action (`git push` vs `git log`):
+/// their rule covers the first two words, never the bare tool.
+const TWO_WORD_COMMANDS: &[&str] = &[
+    "git", "npm", "pnpm", "yarn", "npx", "bun", "cargo", "go", "docker", "kubectl", "gh", "pip",
+    "pip3", "uv", "python", "python3", "node", "deno", "dotnet", "make",
+];
+
+/// `Bash` prefixes for an "always allow" rule, one per sub-command of `command`
+/// (`cd x || cd y; cat a; ls | head` → `cd`, `cat`, `ls`, `head`). `None` when
+/// any part is not safe to generalise — command substitution, output
+/// redirection, an unparsable head, or a head in [`NO_PREFIX_COMMANDS`].
+fn bash_prefix_rules(command: &str) -> Option<Vec<String>> {
+    if command.contains("$(") || command.contains('`') {
+        return None;
+    }
+    let mut text = command.to_string();
+    for harmless in ["2>/dev/null", "&>/dev/null", ">/dev/null", "2>&1", "2>nul", ">nul"] {
+        text = text.replace(harmless, " ");
+    }
+    if text.contains('>') {
+        return None;
+    }
+    let text = text.replace("&&", ";").replace("||", ";");
+    let mut prefixes: Vec<String> = Vec::new();
+    for segment in text.split(|c| matches!(c, ';' | '|' | '&' | '\n')) {
+        let mut words = segment
+            .split_whitespace()
+            .skip_while(|w| {
+                w.split_once('=').is_some_and(|(name, _)| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            });
+        let Some(head) = words.next() else { continue };
+        let plain = |w: &str| {
+            !w.is_empty()
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '+'))
+        };
+        if !plain(head) || NO_PREFIX_COMMANDS.contains(&head) {
+            return None;
+        }
+        let prefix = if TWO_WORD_COMMANDS.contains(&head) {
+            match words.next() {
+                Some(action) if plain(action) && !action.starts_with('-') => format!("{head} {action}"),
+                _ => return None,
+            }
+        } else {
+            head.to_string()
+        };
+        if !prefixes.contains(&prefix) {
+            prefixes.push(prefix);
+        }
+    }
+    (!prefixes.is_empty() && prefixes.len() <= 6).then_some(prefixes)
+}
+
+/// The "always allow" offer for one permission request: the rules to show on
+/// the card and the PermissionUpdate list to send back. Bash gets prefix rules
+/// (an exact-command rule would never match the next call); everything else,
+/// and Bash commands unsafe to generalise, use the CLI's own `addRules`
+/// suggestions. `None` when there is nothing rememberable.
+pub(crate) fn always_allow(tool_name: &str, input: &Value, suggestions: Option<&Value>) -> Option<Value> {
+    let mut rules: Vec<String> = Vec::new();
+    let mut updates: Vec<Value> = Vec::new();
+    if tool_name == "Bash" {
+        if let Some(prefixes) = input
+            .get("command")
+            .and_then(Value::as_str)
+            .and_then(bash_prefix_rules)
+        {
+            let contents: Vec<Value> = prefixes
+                .iter()
+                .map(|p| serde_json::json!({ "toolName": "Bash", "ruleContent": format!("{p}:*") }))
+                .collect();
+            rules = prefixes.iter().map(|p| format!("Bash({p}:*)")).collect();
+            updates.push(serde_json::json!({
+                "type": "addRules",
+                "rules": contents,
+                "behavior": "allow",
+                "destination": "localSettings",
+            }));
+        }
+    }
+    if updates.is_empty() {
+        for suggestion in suggestions.and_then(Value::as_array).into_iter().flatten() {
+            if suggestion["type"] != "addRules" || suggestion["behavior"] != "allow" {
+                continue;
+            }
+            let Some(list) = suggestion["rules"].as_array().filter(|l| !l.is_empty()) else {
+                continue;
+            };
+            for rule in list {
+                let tool = rule["toolName"].as_str().unwrap_or(tool_name);
+                rules.push(match rule["ruleContent"].as_str().filter(|c| !c.is_empty()) {
+                    Some(content) => format!("{tool}({content})"),
+                    None => tool.to_string(),
+                });
+            }
+            updates.push(suggestion.clone());
+        }
+    }
+    (!updates.is_empty()).then(|| serde_json::json!({ "rules": rules, "updates": updates }))
 }
 
 impl ClaudeEngine {
@@ -705,6 +829,10 @@ impl Engine for ClaudeEngine {
                                 .and_then(|r| r.get("input"))
                                 .cloned()
                                 .unwrap_or(Value::Null),
+                            suggestions: request
+                                .and_then(|r| r.get("permission_suggestions"))
+                                .filter(|s| s.is_array())
+                                .cloned(),
                         });
                     }
                 } else if subtype == "elicitation" {
@@ -1368,21 +1496,69 @@ mod tests {
     #[test]
     fn tool_permission_response_is_scoped_to_one_request() {
         let input = serde_json::json!({ "command": "pwd", "description": "Show working directory" });
-        let allow = super::tool_permission_response("approval-1", "Bash", Ok(&input));
+        let allow = super::tool_permission_response("approval-1", "Bash", Ok(&input), None);
         assert_eq!(allow["response"]["request_id"], "approval-1");
         assert_eq!(
             allow["response"]["response"],
             serde_json::json!({ "behavior": "allow", "updatedInput": input })
         );
-        let deny = super::tool_permission_response("approval-1", "Bash", Err(super::ToolDenial::User));
+        let deny = super::tool_permission_response("approval-1", "Bash", Err(super::ToolDenial::User), None);
         assert_eq!(deny["response"]["response"]["behavior"], "deny");
         assert!(deny["response"]["response"].get("updatedInput").is_none());
+        // "Always allow" rides the same allow reply as updatedPermissions; a
+        // denial never carries rules even if some were parked.
+        let updates = serde_json::json!([{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "pwd:*" }],
+            "behavior": "allow", "destination": "localSettings" }]);
+        let always = super::tool_permission_response("approval-1", "Bash", Ok(&input), Some(&updates));
+        assert_eq!(always["response"]["response"]["behavior"], "allow");
+        assert_eq!(always["response"]["response"]["updatedPermissions"], updates);
+        let denied = super::tool_permission_response("approval-1", "Bash", Err(super::ToolDenial::User), Some(&updates));
+        assert!(denied["response"]["response"].get("updatedPermissions").is_none());
+    }
+
+    #[test]
+    fn always_allow_bash_uses_prefix_rules_per_sub_command() {
+        let offer = |command: &str| {
+            super::always_allow("Bash", &serde_json::json!({ "command": command }), None)
+                .map(|o| o["rules"].clone())
+        };
+        // The approval that prompted this feature: read-only memory lookups.
+        assert_eq!(
+            offer(r#"cd "C:/Users/a/.claude/projects/D--work/memory/" 2>/dev/null || cd /c/Users/a/memory/; cat a.md b.md; ls -t | head -20"#),
+            Some(serde_json::json!(["Bash(cd:*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)"]))
+        );
+        assert_eq!(offer("git status --short"), Some(serde_json::json!(["Bash(git status:*)"])));
+        assert_eq!(offer("FOO=1 pnpm test -- x"), Some(serde_json::json!(["Bash(pnpm test:*)"])));
+        // Never generalised: destructive / wrapper heads, substitution, writes.
+        for risky in ["rm -rf build", "cat a | xargs rm", "echo $(whoami)", "echo hi > out.txt", "git --version", "sudo ls"] {
+            assert_eq!(offer(risky), None, "{risky}");
+        }
+    }
+
+    #[test]
+    fn always_allow_falls_back_to_the_clis_own_suggestions() {
+        let suggestions = serde_json::json!([
+            { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "rm -rf build" }], "behavior": "allow", "destination": "localSettings" },
+            { "type": "addDirectories", "directories": ["D:\w"], "destination": "session" },
+            { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
+        ]);
+        let offer = super::always_allow("Bash", &serde_json::json!({ "command": "rm -rf build" }), Some(&suggestions)).unwrap();
+        // Only the exact-command rule: mode switches and directory grants are
+        // not what an "always allow this" button promises.
+        assert_eq!(offer["rules"], serde_json::json!(["Bash(rm -rf build)"]));
+        assert_eq!(offer["updates"], serde_json::json!([suggestions[0].clone()]));
+        let fetch = serde_json::json!([{ "type": "addRules", "rules": [{ "toolName": "WebFetch", "ruleContent": "domain:example.com" }], "behavior": "allow", "destination": "localSettings" }]);
+        assert_eq!(
+            super::always_allow("WebFetch", &serde_json::json!({ "url": "https://example.com/x" }), Some(&fetch)).unwrap()["rules"],
+            serde_json::json!(["WebFetch(domain:example.com)"])
+        );
+        assert!(super::always_allow("Write", &serde_json::json!({}), None).is_none());
     }
 
     #[test]
     fn tool_denial_text_tells_the_model_who_refused() {
         let message = |denial| {
-            super::tool_permission_response("r", "Bash", Err(denial))["response"]["response"]["message"]
+            super::tool_permission_response("r", "Bash", Err(denial), None)["response"]["response"]["message"]
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -1405,7 +1581,9 @@ mod tests {
         let line = serde_json::json!({
             "type": "control_request",
             "request_id": "req-2",
-            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "pwd" } }
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "pwd" },
+                "permission_suggestions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "pwd" }],
+                    "behavior": "allow", "destination": "localSettings" }] }
         })
         .to_string();
         let mut out = Vec::new();
@@ -1415,11 +1593,13 @@ mod tests {
                 request_id,
                 tool_name,
                 input,
+                suggestions,
                 ..
             }] => {
                 assert_eq!(request_id, "req-2");
                 assert_eq!(tool_name, "Bash");
                 assert_eq!(input, &serde_json::json!({ "command": "pwd" }));
+                assert_eq!(suggestions.as_ref().and_then(|s| s.as_array()).map(Vec::len), Some(1));
             }
             other => panic!("expected tool permission request, got {other:?}"),
         }

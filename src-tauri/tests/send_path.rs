@@ -644,6 +644,8 @@ echo '{"type":"result","subtype":"success","session_id":"fake-approval","permiss
         ask["data"]["permission"],
         serde_json::json!({
             "toolName": "Bash", "input": { "command": "pwd" },
+            // Offered "always allow" rule: a prefix of the command, not the exact text.
+            "alwaysRules": ["Bash(pwd:*)"],
         })
     );
     let denied_ask = wait_for("question", Some("deny")).await;

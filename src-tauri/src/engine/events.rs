@@ -125,6 +125,9 @@ pub enum EngineEvent {
         tool_name: String,
         tool_use_id: Option<String>,
         input: Value,
+        /// The CLI's own `permission_suggestions` (PermissionUpdate list), the
+        /// raw material for an "always allow" answer. Absent on older CLIs.
+        suggestions: Option<Value>,
     },
     /// An MCP `elicitation` control_request (the MCP server asked the user
     /// for form input or a confirmation). This client has no elicitation

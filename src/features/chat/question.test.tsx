@@ -365,6 +365,29 @@ describe("QuestionCard free-form Other", () => {
     container.remove();
   });
 
+  it("always allow shows the rules it will save and sends the always decision", async () => {
+    vi.spyOn(notifications, "notifyQuestion").mockResolvedValue();
+    const rules = ["Bash(cat:*)", "Bash(ls:*)"];
+    handleEngineEvents([{
+      ...questionEvent(),
+      data: {
+        requestId: "approval-a",
+        permission: { toolName: "Bash", input: { command: "cat a; ls" }, alwaysRules: rules },
+      },
+    }], deps());
+    act(() => root.render(<QuestionCard message={cardRows().at(-1)!} />));
+    expect(container.querySelectorAll("button")).toHaveLength(3);
+    expect(container.textContent).toContain("Bash(cat:*)");
+    expect(container.textContent).toContain("Bash(ls:*)");
+    await act(async () => buttonByText("始终允许")?.click());
+    expect(ipc.answerQuestion).toHaveBeenCalledExactlyOnceWith("run-1", "approval-a", { decision: "always" });
+    handleEngineEvents([{ ...settledEvent("approval-a"), data: { requestId: "approval-a", decision: "always" } }], deps());
+    expect(cardRows().at(-1)?.question?.status).toBe("answered");
+    expect(cardRows().at(-1)?.question?.permission).toEqual({ toolName: "Bash", remembered: true });
+    act(() => root.render(<QuestionRecord message={cardRows().at(-1)!} />));
+    expect(container.textContent).toContain("已始终允许");
+  });
+
   it.each([
     ["仅允许本次", { decision: "allow" }, "answered"],
     ["拒绝", null, "dismissed"],

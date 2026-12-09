@@ -1841,7 +1841,7 @@ function onQuestionSettled(
   key: string,
   deps: EngineEventDeps,
 ) {
-  const data = event.data as { requestId?: string; decision?: "allow" | "deny" } | null;
+  const data = event.data as { requestId?: string; decision?: "allow" | "always" | "deny" } | null;
   const requestId = data?.requestId?.trim();
   if (!requestId) return;
   patchQuestionByRequestId(deps.set, key, requestId, (question) => {
@@ -1850,9 +1850,12 @@ function onQuestionSettled(
       if (question.runId !== event.runId) return question;
       return {
         ...question,
-        status: data?.decision === "allow" ? "answered" :
+        status: data?.decision === "allow" || data?.decision === "always" ? "answered" :
           data?.decision === "deny" ? "dismissed" : "cancelled",
-        permission: { toolName: question.permission.toolName },
+        permission: {
+          toolName: question.permission.toolName,
+          ...(data?.decision === "always" ? { remembered: true } : {}),
+        },
       };
     }
     return data?.decision ? question : { ...question, status: "cancelled" };

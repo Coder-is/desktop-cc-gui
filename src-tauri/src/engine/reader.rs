@@ -354,7 +354,8 @@ impl TurnCore {
         &self,
         state: &mut TurnState,
         request_id: &str,
-        verdict: Result<(), ToolDenial>,
+        // Ok(true): allow and remember (send the parked "always allow" rules).
+        verdict: Result<bool, ToolDenial>,
     ) -> Result<(), String> {
         let entry = self
             .registry
@@ -371,10 +372,15 @@ impl TurnCore {
             .get("claudePermission")
             .ok_or_else(|| "request is not a tool permission".to_string())?;
         let tool_name = pending["toolName"].as_str().unwrap_or("tool");
+        let remember = match verdict {
+            Ok(true) => pending.get("alwaysAllow").filter(|u| !u.is_null()),
+            _ => None,
+        };
         let line = super::claude::tool_permission_response(
             request_id,
             tool_name,
-            verdict.map(|()| input),
+            verdict.map(|_| input),
+            remember,
         );
         self.registry
             .write_line(&self.run_id, line.to_string())
@@ -393,7 +399,9 @@ impl TurnCore {
         }
         // Only the user's own choice is a decision; automatic denials expire the card.
         let decision = match verdict {
-            Ok(()) => Some("allow"),
+            // "always" only when rules actually went out with the reply.
+            Ok(true) if remember.is_some() => Some("always"),
+            Ok(_) => Some("allow"),
             Err(ToolDenial::User) => Some("deny"),
             Err(_) => None,
         };
@@ -833,6 +841,7 @@ impl TurnCore {
                 tool_name,
                 tool_use_id,
                 input,
+                suggestions,
             } => {
                 if self.engine_id == "claude"
                     && self.sink.is_chat()
@@ -846,12 +855,21 @@ impl TurnCore {
                             if questions.contains_key(&request_id) {
                                 return;
                             }
+                            // The "always allow" offer is computed once here and parked
+                            // with the request: the card shows its rules, and the
+                            // answer sends back exactly what the user was shown.
+                            let always = super::claude::always_allow(
+                                &tool_name,
+                                &input,
+                                suggestions.as_ref(),
+                            );
                             questions.insert(
                                 request_id.clone(),
                                 serde_json::json!({
                                     "claudePermission": input,
                                     "toolName": tool_name,
                                     "toolUseId": tool_use_id,
+                                    "alwaysAllow": always.as_ref().map(|a| a["updates"].clone()),
                                 }),
                             );
                             drop(questions);
@@ -868,7 +886,11 @@ impl TurnCore {
                                 serde_json::json!({
                                     "requestId": request_id,
                                     "toolUseId": tool_use_id,
-                                    "permission": { "toolName": tool_name, "input": input },
+                                    "permission": {
+                                        "toolName": tool_name,
+                                        "input": input,
+                                        "alwaysRules": always.as_ref().map(|a| a["rules"].clone()),
+                                    },
                                 }),
                             );
                             return;
@@ -881,6 +903,7 @@ impl TurnCore {
                     &request_id,
                     &tool_name,
                     Err(ToolDenial::Unshown),
+                    None,
                 )
                 .to_string();
                 tokio::spawn(async move {
@@ -1302,7 +1325,7 @@ pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
         let read = tokio::select! {
             line = read_line_capped(&mut reader, &mut line_buf) => line,
             Some(decision) = async { decisions.as_mut()?.recv().await }, if !child_exited => {
-                let verdict = if decision.allow { Ok(()) } else { Err(ToolDenial::User) };
+                let verdict = if decision.allow { Ok(decision.remember) } else { Err(ToolDenial::User) };
                 let result = ctx.core.resolve_tool_permission(
                     &mut state, &decision.request_id, verdict,
                 ).await;

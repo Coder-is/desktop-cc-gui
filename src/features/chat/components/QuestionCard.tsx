@@ -324,11 +324,13 @@ function ToolPermissionCard({ message }: { message: Message }) {
   const permission = message.question?.permission;
   if (!permission) return null;
 
-  const decide = async (allow: boolean) => {
+  const alwaysRules = permission.alwaysRules?.filter((rule) => rule.trim()) ?? [];
+
+  const decide = async (decision: "allow" | "always" | null) => {
     if (!key || submitting) return;
     setSubmitting(true);
     try {
-      await respond(key, message.seq, allow ? { decision: "allow" } : null);
+      await respond(key, message.seq, decision ? { decision } : null);
     } finally {
       setSubmitting(false);
     }
@@ -343,12 +345,25 @@ function ToolPermissionCard({ message }: { message: Message }) {
         {JSON.stringify(permission.input, null, 2)?.replace(/\p{Bidi_Control}/gu, (char) =>
           `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)}
       </pre>
+      {alwaysRules.length > 0 && (
+        <div className="text-caption-1-regular text-text-tertiary">
+          {t("chat.toolPermissionAlwaysHint")}{" "}
+          <bdi dir="ltr" className="font-mono text-text-secondary">{alwaysRules.join("  ")}</bdi>
+        </div>
+      )}
       <div className="flex justify-end gap-2">
-        <button type="button" disabled={submitting} onClick={() => void decide(false)}
+        <button type="button" disabled={submitting} onClick={() => void decide(null)}
           className="rounded-md bg-background-tertiary-default px-2.5 py-1 text-caption-1-medium text-text-secondary hover:bg-background-tertiary-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-focus-ring active:opacity-80 disabled:opacity-50">
           {t("chat.toolPermissionDeny")}
         </button>
-        <button type="button" disabled={submitting} onClick={() => void decide(true)}
+        {alwaysRules.length > 0 && (
+          <button type="button" disabled={submitting} onClick={() => void decide("always")}
+            title={alwaysRules.join(", ")}
+            className="rounded-md bg-background-tertiary-default px-2.5 py-1 text-caption-1-medium text-text-primary hover:bg-background-tertiary-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-focus-ring active:opacity-80 disabled:opacity-50">
+            {t("chat.toolPermissionAlwaysAllow")}
+          </button>
+        )}
+        <button type="button" disabled={submitting} onClick={() => void decide("allow")}
           className="rounded-md bg-button-primary px-2.5 py-1 text-caption-1-medium text-text-white hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-focus-ring active:opacity-80 disabled:opacity-50">
           {t("chat.toolPermissionAllowOnce")}
         </button>
@@ -481,7 +496,8 @@ export function QuestionRecord({ message }: { message: Message }) {
     } as const;
     return (
       <div className="rounded-xl border border-border-secondary bg-background-secondary-default px-3.5 py-2.5 text-caption-1-regular text-text-secondary">
-        {t("chat.grantTitleAction")} · <bdi>{permission.toolName}</bdi> · {t(label[status])}
+        {t("chat.grantTitleAction")} · <bdi>{permission.toolName}</bdi> ·{" "}
+        {t(status === "answered" && permission.remembered ? "chat.toolPermissionAlwaysAllowed" : label[status])}
       </div>
     );
   }

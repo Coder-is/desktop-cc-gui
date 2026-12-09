@@ -98,6 +98,8 @@ pub struct ProcessRegistry(
 pub(crate) struct ToolPermissionDecision {
     pub(crate) request_id: String,
     pub(crate) allow: bool,
+    /// Allow and persist the request's parked "always allow" rules.
+    pub(crate) remember: bool,
     pub(crate) reply: oneshot::Sender<Result<(), String>>,
 }
 
@@ -274,9 +276,10 @@ impl ProcessRegistry {
         request_id: String,
         answer: Option<&Value>,
     ) -> Result<(), String> {
-        let allow = match answer {
-            None => false,
-            Some(value) if *value == serde_json::json!({ "decision": "allow" }) => true,
+        let (allow, remember) = match answer {
+            None => (false, false),
+            Some(value) if *value == serde_json::json!({ "decision": "allow" }) => (true, false),
+            Some(value) if *value == serde_json::json!({ "decision": "always" }) => (true, true),
             Some(_) => return Err("invalid tool permission decision".into()),
         };
         let sender = self.4.lock()
@@ -284,7 +287,7 @@ impl ProcessRegistry {
             .get(run_id).cloned()
             .ok_or_else(|| "tool permission request has ended".to_string())?;
         let (reply, response) = oneshot::channel();
-        sender.send(ToolPermissionDecision { request_id, allow, reply }).await
+        sender.send(ToolPermissionDecision { request_id, allow, remember, reply }).await
             .map_err(|_| "tool permission request has ended".to_string())?;
         response.await.map_err(|_| "tool permission request has ended".to_string())?
     }
