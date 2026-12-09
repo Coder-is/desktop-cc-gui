@@ -25,13 +25,13 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "10.13"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.29.3
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
@@ -93,7 +93,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           test -n "$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg')"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ccgui-macos-${{ matrix.arch }}
           path: src-tauri/target/release/bundle/dmg/*.dmg

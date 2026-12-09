@@ -21,7 +21,7 @@ jobs:
       github.event.pull_request.user.login != github.repository_owner
     steps:
       - name: Redirect PRs to the development branch, when one exists
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const { owner, repo } = context.repo;
