@@ -271,6 +271,10 @@ impl Engine for ClaudeEngine {
             cmd.arg(text);
         }
         if let Some(effort) = req.effort.as_deref() {
+            // The UI's top stop is "ultra"; Claude Code only knows up to "max"
+            // and silently falls back to its default effort on anything else,
+            // so the strongest setting would quietly become a weak one.
+            let effort = if effort == "ultra" { "max" } else { effort };
             cmd.arg("--effort");
             cmd.arg(effort);
             cmd.env("CLAUDE_CODE_EFFORT_LEVEL", effort);
@@ -2320,7 +2324,8 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
-        assert!(args.windows(2).any(|w| w == ["--effort", "ultra"]));
+        assert!(args.windows(2).any(|w| w == ["--effort", "max"]));
+        assert!(!args.iter().any(|a| a == "ultra"));
         assert_eq!(
             built
                 .command
@@ -2328,7 +2333,7 @@ mod tests {
                 .get_envs()
                 .find(|(k, _)| *k == "CLAUDE_CODE_EFFORT_LEVEL")
                 .and_then(|(_, v)| v),
-            Some(std::ffi::OsStr::new("ultra"))
+            Some(std::ffi::OsStr::new("max"))
         );
     }
 

@@ -44,7 +44,7 @@ pub(super) fn resolve_model(
         .filter(|model| !model.trim().is_empty());
     // "default" (or no selection) means the channel's own default. With no
     // configured channel model there is nothing to pass: no --model flag is
-    // emitted and stage() masks the native settings.json model key instead.
+    // emitted here; stage() appends `--model default` so the CLI resolves it.
     let selected = match selected.filter(|s| !s.trim().is_empty()) {
         None | Some("default") => configured?,
         Some(s) => s,
@@ -115,19 +115,16 @@ fn stage(
             .map(|(key, value)| (key.clone(), Value::String(value.clone()))),
     );
     settings.insert("env".into(), Value::Object(overlay));
-    // An explicit model rides the overlay; without one, "default" (the CLI's
-    // own alias) masks any native settings.json model so the isolated channel
-    // never inherits the native account's model. No --model flag is passed in
-    // that case — resolve_model returns None (see prepare_launch).
-    settings.insert(
-        "model".into(),
-        Value::String(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or("default")
-                .to_string(),
-        ),
-    );
+    // An explicit model rides the overlay. Without one the channel must still
+    // not inherit the native settings.json model, but "default" cannot go in
+    // the overlay: the CLI does not resolve aliases read from settings and
+    // sends the literal "default" upstream, which every gateway rejects as an
+    // unknown model. `--model default` on argv is resolved by the CLI and
+    // outranks every settings layer, so it is appended below instead.
+    let explicit = model.filter(|m| !m.trim().is_empty());
+    if let Some(model) = explicit {
+        settings.insert("model".into(), Value::String(model.to_string()));
+    }
     // Mask any native apiKeyHelper (a shell command the CLI runs) so channel
     // auth wins; the channel's own helper is dropped by the whitelist above.
     settings.insert("apiKeyHelper".into(), Value::String(String::new()));
@@ -150,6 +147,9 @@ fn stage(
     file.write_all(&content)
         .map_err(|e| format!("write private Claude settings: {e}"))?;
     built.command.arg("--settings").arg(path);
+    if explicit.is_none() {
+        built.command.arg("--model").arg("default");
+    }
     Ok(())
 }
 
@@ -193,7 +193,7 @@ mod tests {
         }
         let empty = serde_json::json!({});
         // No selection and no configured channel model: nothing to pass —
-        // the send goes out without --model (stage masks the native key).
+        // resolve_model passes nothing (stage appends `--model default`).
         assert_eq!(resolve_model(None, Some(&empty), &HashMap::new()), None);
         assert_eq!(
             resolve_model(Some("default"), Some(&empty), &HashMap::new()),
@@ -271,8 +271,10 @@ mod tests {
         assert!(!first.cleanup_files[0].exists());
         assert!(second.cleanup_files[0].exists());
         super::super::cleanup_staged_files(&second.cleanup_files);
-        // No explicit model: the overlay masks the native model key with the
-        // CLI's own "default" alias instead of forcing one onto argv.
+        // No explicit model: "default" goes on argv, where the CLI resolves
+        // it and it outranks the native settings model. It must never be
+        // written into the overlay — the CLI sends a settings "default"
+        // upstream verbatim and gateways reject it as an unknown model.
         let mut no_model = built();
         stage(
             &mut no_model,
@@ -284,7 +286,17 @@ mod tests {
         .unwrap();
         let staged: Value =
             serde_json::from_slice(&std::fs::read(&no_model.cleanup_files[0]).unwrap()).unwrap();
-        assert_eq!(staged["model"], "default");
+        assert!(staged.get("model").is_none());
+        let args: Vec<_> = no_model.command.as_std().get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsStr::new("--settings"),
+                no_model.cleanup_files[0].as_os_str(),
+                std::ffi::OsStr::new("--model"),
+                std::ffi::OsStr::new("default"),
+            ]
+        );
         super::super::cleanup_staged_files(&no_model.cleanup_files);
 
         let mut failed = built();
