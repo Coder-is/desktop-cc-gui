@@ -1,10 +1,11 @@
 /**
- * MCP transport: `mcp_inventory` / `mcp_set_enabled` with normalized errors.
- * Both commands are desktop-only (the web bridge does not dispatch them), so
- * the page shows a local-management notice under `isWeb`.
+ * MCP transport: `mcp_inventory` / `mcp_set_enabled` / `mcp_catalog*` with
+ * normalized errors. These commands are desktop-only (the web bridge does not
+ * dispatch them), so the page shows a local-management notice under `isWeb`.
  */
 import { invoke } from "@/lib/transport";
 import type {
+  McpCatalogEntry,
   McpConfigEntry,
   McpErrorCode,
   McpInventory,
@@ -82,6 +83,25 @@ export const mcpApi = {
     try {
       return await invoke<McpProbePlan>("mcp_probe_plan", {
         request: { entryId: entry.id, workspace },
+      });
+    } catch (error) {
+      throw normalize(error);
+    }
+  },
+  /** 推荐 MCP 清单与它们在 Claude / Codex 用户级配置里的状态；只读文件，不运行任何东西。 */
+  catalog: async (): Promise<McpCatalogEntry[]> => {
+    try {
+      return await invoke<McpCatalogEntry[]>("mcp_catalog");
+    } catch (error) {
+      throw normalize(error);
+    }
+  },
+  /** 把一个推荐条目写进目标来源（claude_user / codex_user）；同名已存在时以
+   *  `conflict` 拒绝、不覆盖。返回写入后的整份清单。 */
+  catalogInstall: async (id: string, source: string): Promise<McpCatalogEntry[]> => {
+    try {
+      return await invoke<McpCatalogEntry[]>("mcp_catalog_install", {
+        request: { id, source },
       });
     } catch (error) {
       throw normalize(error);

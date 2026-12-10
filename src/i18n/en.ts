@@ -2599,6 +2599,69 @@ export const en: Messages = {
     desktopOnly: "Desktop only; remote web access cannot manage local files.",
   },
   mcp: {
+    catalog: {
+      open: "Recommended MCP",
+      hint: "Pinned open-source MCP servers, added to Claude Code / Codex user config in one click",
+      title: "Recommended MCP",
+      intro:
+        "Pinned versions of open-source MCP servers, added to {{engine}} user config in one click. Before adding you see the file and the exact content to be written; an existing server with the same name is never overwritten. The servers are maintained by their upstream projects and take effect in new sessions.",
+      unsupportedEngine:
+        "One-click add currently supports Claude Code and Codex user config only: the config write format of {{engine}} has not been verified, so add servers by following its own docs. The list below is for reference.",
+      loading: "Loading…",
+      add: "Add to {{engine}}",
+      confirmWrite: "Will write to {{path}}:",
+      confirmNote: "Adding runs nothing. On first use the CLI downloads this pinned package with npx / uvx, which can take a moment.",
+      confirmAdd: "Add",
+      upstream: "Upstream project",
+      license: "License {{license}}",
+      status: {
+        installed: "Added",
+        conflict: "A server with this name exists; not overwritten",
+        missing_config: "Run {{engine}} once so it creates its config file first",
+        unreadable: "Config file could not be read; not added",
+      },
+      need: {
+        network: "Network",
+        files: "Reads/writes local files",
+        browser: "Launches a browser",
+      },
+      runtime: {
+        node: "Needs Node.js (npx)",
+        uv: "Needs uv (uvx)",
+      },
+      error: {
+        load: "Could not load the recommended list: {{message}}",
+        conflict: "A server with this name already exists and was not overwritten; the list was reloaded",
+        not_found: "The {{engine}} config file does not exist yet; run {{engine}} once, then add",
+        internal: "Could not add: {{message}}",
+      },
+      items: {
+        playwright: {
+          name: "Browser automation (Playwright)",
+          desc: "Drives a real browser: open pages, click, fill forms, take screenshots and read the page structure — for testing sites and reading pages that need login or scripts.",
+        },
+        fetch: {
+          name: "Web fetch",
+          desc: "Fetches a web page and converts it to Markdown for the model, reading long pages in chunks.",
+        },
+        git: {
+          name: "Git repository",
+          desc: "Shows status, diffs, history and branches, and can stage and commit, on the repository path the model passes.",
+        },
+        markitdown: {
+          name: "Documents to Markdown",
+          desc: "Converts PDF, Word, Excel, PowerPoint, HTML, EPUB and more into Markdown the model can read.",
+        },
+        excel: {
+          name: "Excel workbooks",
+          desc: "Reads and writes .xlsx: cells, formulas, formatting, charts, pivot tables and sheets — no Office needed.",
+        },
+        powerpoint: {
+          name: "PowerPoint presentations",
+          desc: "Creates and edits .pptx: slides, text, tables, charts, images and templates — no Office needed.",
+        },
+      },
+    },
     searchPlaceholder: "Search server names",
     toggle: "Enable {{name}}",
     enableHint: {

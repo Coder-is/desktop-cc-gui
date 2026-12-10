@@ -2446,6 +2446,69 @@ export const ko: Messages = {
     desktopOnly: "데스크톱 전용입니다. 원격 웹 접속으로는 로컬 파일을 관리할 수 없습니다."
   },
   mcp: {
+    catalog: {
+      open: "추천 MCP",
+      hint: "버전이 고정된 오픈소스 MCP 서버를 Claude Code / Codex 사용자 설정에 한 번에 추가합니다",
+      title: "추천 MCP",
+      intro:
+        "버전이 고정된 오픈소스 MCP 서버를 {{engine}} 사용자 설정에 한 번에 추가합니다. 추가하기 전에 기록할 파일과 내용을 보여 주며, 같은 이름의 서버가 있으면 덮어쓰지 않습니다. 각 서버는 상위 프로젝트가 관리하며 새 세션부터 적용됩니다.",
+      unsupportedEngine:
+        "한 번에 추가하기는 현재 Claude Code와 Codex 사용자 설정만 지원합니다. {{engine}}의 설정 기록 형식은 아직 검증되지 않았으니 해당 문서를 따라 직접 추가하세요. 아래 목록은 참고용입니다.",
+      loading: "불러오는 중…",
+      add: "{{engine}}에 추가",
+      confirmWrite: "{{path}}에 기록합니다:",
+      confirmNote: "추가할 때는 아무것도 실행하지 않습니다. 처음 사용할 때 CLI가 npx / uvx로 이 고정 버전 패키지를 내려받으므로 잠시 걸릴 수 있습니다.",
+      confirmAdd: "추가",
+      upstream: "상위 프로젝트",
+      license: "라이선스 {{license}}",
+      status: {
+        installed: "추가됨",
+        conflict: "같은 이름의 서버가 있어 덮어쓰지 않음",
+        missing_config: "먼저 {{engine}}을(를) 한 번 실행해 설정 파일을 만드세요",
+        unreadable: "설정 파일을 읽지 못해 추가하지 않음",
+      },
+      need: {
+        network: "네트워크",
+        files: "로컬 파일 읽기/쓰기",
+        browser: "브라우저 실행",
+      },
+      runtime: {
+        node: "Node.js(npx) 필요",
+        uv: "uv(uvx) 필요",
+      },
+      error: {
+        load: "추천 목록을 불러오지 못했습니다: {{message}}",
+        conflict: "같은 이름의 서버가 이미 있어 덮어쓰지 않았습니다. 목록을 다시 불러왔습니다",
+        not_found: "{{engine}} 설정 파일이 아직 없습니다. {{engine}}을(를) 한 번 실행한 뒤 추가하세요",
+        internal: "추가하지 못했습니다: {{message}}",
+      },
+      items: {
+        playwright: {
+          name: "브라우저 자동화(Playwright)",
+          desc: "실제 브라우저로 페이지를 열고 클릭·입력·스크린샷·페이지 구조 읽기를 합니다. 웹 테스트나 로그인·스크립트가 필요한 페이지를 읽을 때 씁니다.",
+        },
+        fetch: {
+          name: "웹 페이지 가져오기",
+          desc: "웹 페이지를 가져와 모델이 읽을 수 있는 Markdown으로 바꾸며, 긴 페이지는 나눠 읽습니다.",
+        },
+        git: {
+          name: "Git 저장소",
+          desc: "모델이 지정한 저장소 경로에서 상태·차이·이력·브랜치를 보고 스테이징과 커밋도 합니다.",
+        },
+        markitdown: {
+          name: "문서를 Markdown으로",
+          desc: "PDF, Word, Excel, PowerPoint, HTML, EPUB 등을 모델이 읽기 쉬운 Markdown으로 변환합니다.",
+        },
+        excel: {
+          name: "Excel 통합 문서",
+          desc: ".xlsx의 셀·수식·서식·차트·피벗 테이블·시트를 읽고 씁니다. Office가 필요 없습니다.",
+        },
+        powerpoint: {
+          name: "PowerPoint 프레젠테이션",
+          desc: ".pptx의 슬라이드·텍스트·표·차트·이미지·템플릿을 만들고 편집합니다. Office가 필요 없습니다.",
+        },
+      },
+    },
     searchPlaceholder: "서버 이름 검색",
     toggle: "{{name}} 활성화",
     enableHint: {

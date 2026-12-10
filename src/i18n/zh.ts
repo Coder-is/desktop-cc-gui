@@ -2528,6 +2528,69 @@ export const zh = {
     desktopOnly: "桌面端可用；远程网页不支持本地文件管理。",
   },
   mcp: {
+    catalog: {
+      open: "推荐 MCP",
+      hint: "固定版本的开源 MCP 服务，一键写进 Claude Code / Codex 的用户级配置",
+      title: "推荐 MCP",
+      intro:
+        "固定版本的开源 MCP 服务，一键写进 {{engine}} 的用户级配置。添加前会显示要写入的文件和内容；同名服务已存在时不会覆盖。这些服务由各自的上游项目维护，添加后在新会话里生效。",
+      unsupportedEngine:
+        "一键添加目前只支持 Claude Code 和 Codex 的用户级配置：{{engine}} 的配置写入格式还没有验证过，请按它自己的文档手动添加。下面的清单仅供参考。",
+      loading: "正在读取…",
+      add: "添加到 {{engine}}",
+      confirmWrite: "将写入 {{path}}：",
+      confirmNote: "添加时不会运行任何命令。首次使用时 CLI 会用 npx / uvx 下载这个固定版本的包，可能要等一会儿。",
+      confirmAdd: "确认添加",
+      upstream: "上游项目",
+      license: "许可证 {{license}}",
+      status: {
+        installed: "已添加",
+        conflict: "已有同名服务，未覆盖",
+        missing_config: "先运行一次 {{engine}}，它创建配置文件后才能添加",
+        unreadable: "配置文件读取失败，未添加",
+      },
+      need: {
+        network: "联网",
+        files: "读写本机文件",
+        browser: "启动浏览器",
+      },
+      runtime: {
+        node: "需要本机装 Node.js（npx）",
+        uv: "需要本机装 uv（uvx）",
+      },
+      error: {
+        load: "读取推荐清单失败：{{message}}",
+        conflict: "已有同名服务，没有覆盖；清单已重新读取",
+        not_found: "{{engine}} 的配置文件还不存在，先运行一次 {{engine}} 再添加",
+        internal: "添加失败：{{message}}",
+      },
+      items: {
+        playwright: {
+          name: "浏览器自动化（Playwright）",
+          desc: "用真实浏览器打开网页、点击、填表、截图、读取页面结构，适合测网页和读取需要登录或脚本渲染的页面。",
+        },
+        fetch: {
+          name: "网页抓取",
+          desc: "抓取网页并转成 Markdown 给模型阅读，支持分段读取长页面。",
+        },
+        git: {
+          name: "Git 仓库",
+          desc: "查看状态、差异、历史和分支，也能暂存和提交，由模型在指定的仓库路径上操作。",
+        },
+        markitdown: {
+          name: "文档转 Markdown",
+          desc: "把 PDF、Word、Excel、PPT、HTML、EPUB 等文件转成 Markdown，方便模型阅读。",
+        },
+        excel: {
+          name: "Excel 表格",
+          desc: "读写 .xlsx：单元格、公式、格式、图表、数据透视表和工作表，不需要装 Office。",
+        },
+        powerpoint: {
+          name: "PowerPoint 演示文稿",
+          desc: "创建和编辑 .pptx：幻灯片、文本、表格、图表、图片和模板，不需要装 Office。",
+        },
+      },
+    },
     searchPlaceholder: "搜索服务名",
     toggle: "启用 {{name}}",
     enableHint: {

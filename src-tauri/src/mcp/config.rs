@@ -2,7 +2,8 @@
 //!
 //! 来源与作用域对齐两个 CLI 的原生文件：
 //! - Claude `~/.claude.json` 顶层 `mcpServers`（user）与
-//!   `projects.<workspace>.mcpServers`（local）——都只读；
+//!   `projects.<workspace>.mcpServers`（local）——条目本身只读（启停走项目的
+//!   `disabledMcpServers`）；「推荐 MCP」只在 user 顶层新增条目，见 `catalog.rs`；
 //! - Claude 工作区 `.mcp.json`（project）——经 `.claude/settings.local.json`
 //!   的 `enabledMcpjsonServers` / `disabledMcpjsonServers` 启停；
 //! - Codex `$CODEX_HOME/config.toml` 与工作区 `.codex/config.toml` 的

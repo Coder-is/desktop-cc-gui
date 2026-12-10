@@ -554,6 +554,8 @@ pub fn run() {
             mcp::mcp_set_launch_mode,
             mcp::probe::mcp_probe,
             mcp::probe::mcp_probe_plan,
+            mcp::catalog::mcp_catalog,
+            mcp::catalog::mcp_catalog_install,
             // skills hub (设置 → 能力扩展 → Skills)
             skills_hub::skills_hub_query,
             skills_hub::skills_hub_mutate,

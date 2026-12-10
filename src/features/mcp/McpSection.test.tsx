@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   setEnabled: vi.fn(),
   setLaunchMode: vi.fn(),
   probe: vi.fn(),
+  catalog: vi.fn(),
+  catalogInstall: vi.fn(),
 }));
 
 vi.mock("./api", () => ({
@@ -33,7 +35,7 @@ vi.mock("@/lib/transport", () => ({
   listen: async () => () => {},
 }));
 
-import "@/lib/i18n";
+import i18n from "@/lib/i18n";
 import { useChatStore } from "@/features/chat/store";
 import { engineLabel } from "./labels";
 import { useMcpProbeStore } from "./probe-store";
@@ -201,6 +203,9 @@ beforeEach(() => {
   api.setEnabled.mockReset();
   api.setLaunchMode.mockReset();
   api.probe.mockReset();
+  api.catalog.mockReset();
+  api.catalogInstall.mockReset();
+  api.catalog.mockResolvedValue([]);
   api.inventory.mockResolvedValue(payload());
   api.setEnabled.mockResolvedValue(claudeProject());
   api.setLaunchMode.mockResolvedValue(undefined);
@@ -795,5 +800,43 @@ describe("McpSection", () => {
     });
     expect(document.body.textContent).toContain("from-b");
     expect(document.body.textContent).not.toContain("from-a");
+  });
+
+  it("opens the recommended MCP list for the selected engine and re-reads after an add", async () => {
+    const fetchEntry = {
+      id: "fetch",
+      package: "mcp-server-fetch",
+      version: "1",
+      runtime: "uv",
+      homepage: "https://example.com",
+      license: "MIT",
+      needs: [],
+      command: "uvx",
+      args: [],
+      targets: [
+        { engine: "claude", source: "claude_user", path: "/home/u/.claude.json", status: "available", snippet: "{}" },
+        { engine: "codex", source: "codex_user", path: "/home/u/.codex/config.toml", status: "available", snippet: "[mcp_servers.fetch]" },
+      ],
+    };
+    api.catalog.mockResolvedValue([fetchEntry]);
+    api.catalogInstall.mockResolvedValue([fetchEntry]);
+    await renderSection();
+    expect(api.catalog).not.toHaveBeenCalled();
+    await act(async () => {
+      engineTab(engineLabel("codex")).click();
+    });
+    await act(async () => {
+      buttonExact(i18n.t("mcp.catalog.open")).click();
+    });
+    expect(api.catalog).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      buttonExact(i18n.t("mcp.catalog.add", { engine: engineLabel("codex") })).click();
+    });
+    const inventoryCalls = api.inventory.mock.calls.length;
+    await act(async () => {
+      buttonExact(i18n.t("mcp.catalog.confirmAdd")).click();
+    });
+    expect(api.catalogInstall).toHaveBeenCalledWith("fetch", "codex_user");
+    expect(api.inventory.mock.calls.length).toBe(inventoryCalls + 1);
   });
 });

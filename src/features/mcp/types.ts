@@ -194,3 +194,42 @@ export interface McpProbeState {
   /** 配置内容的哈希；外部改了配置就把旧结果当过期丢掉。 */
   version: string;
 }
+
+/** 推荐 MCP 的目标状态（`mcp/catalog.rs`）：available 可添加 / installed 已有同一个包 /
+ *  conflict 同名服务已存在（不覆盖）/ missing_config Claude 配置文件还不存在 /
+ *  unreadable 配置文件读不了（`message` 给原因）。 */
+export type McpCatalogStatus =
+  | "available"
+  | "installed"
+  | "conflict"
+  | "missing_config"
+  | "unreadable";
+
+/** 一个推荐条目对一个可写目标（目前只有 Claude / Codex 用户级配置）。 */
+export interface McpCatalogTarget {
+  engine: McpEngineId;
+  source: McpConfigSource;
+  /** 会写入的文件。 */
+  path: string;
+  status: McpCatalogStatus;
+  /** 将写入的内容，与实际写入同一份生成逻辑。 */
+  snippet: string;
+  message?: string;
+}
+
+/** 推荐 MCP 条目：后端固定版本的清单，界面只展示、按 id 请求添加。 */
+export interface McpCatalogEntry {
+  /** 也是写进配置的服务名。 */
+  id: string;
+  package: string;
+  version: string;
+  /** 本机需要的运行器：node（npx）/ uv（uvx）。 */
+  runtime: "node" | "uv";
+  homepage: string;
+  license: string;
+  /** network | files | browser */
+  needs: string[];
+  command: string;
+  args: string[];
+  targets: McpCatalogTarget[];
+}

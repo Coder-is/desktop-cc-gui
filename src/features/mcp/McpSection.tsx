@@ -9,10 +9,13 @@
  * plugins say so; engines without MCP say so instead of showing an empty
  * list as if nothing were configured. A vendor's runtime that this app cannot
  * query states that rather than pretending there are no servers.
+ * 「推荐 MCP」（McpCatalogDialog）把固定版本的开源服务一键写进 Claude Code /
+ * Codex 的用户级配置；写完后重读清单。
  */
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Activity from "lucide-react/dist/esm/icons/activity";
+import Plus from "lucide-react/dist/esm/icons/plus";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
 import Search from "lucide-react/dist/esm/icons/search";
 import { Button } from "@/components/base/buttons/button";
@@ -25,6 +28,7 @@ import { LocalOnlyNotice } from "@/components/application/settings/local-only-no
 import { useChatStore } from "@/features/chat/store";
 import { isWeb } from "@/lib/transport";
 import { cx } from "@/utils/cx";
+import { McpCatalogDialog } from "./McpCatalogDialog";
 import { McpDetailDialog } from "./McpDetailDialog";
 import { EnableToggle, LaunchModeToggle } from "./launch-ui";
 import { ProbeActionButton, ProbeStatusChip } from "./probe-ui";
@@ -348,7 +352,8 @@ function EngineTabs({
   );
 }
 
-/** Search, 「检测全部」 and refresh; the parent owns the refresh feedback cycle. */
+/** Search, 「推荐 MCP」, 「检测全部」 and refresh; the parent owns the refresh
+ *  feedback cycle. */
 function McpToolbar({
   query,
   onQueryChange,
@@ -356,6 +361,7 @@ function McpToolbar({
   probingAll,
   probeableCount,
   onProbeAll,
+  onOpenCatalog,
   refreshFeedback,
   onRefresh,
 }: {
@@ -365,6 +371,7 @@ function McpToolbar({
   probingAll: boolean;
   probeableCount: number;
   onProbeAll: () => void;
+  onOpenCatalog: () => void;
   refreshFeedback: ActionFeedback;
   onRefresh: () => void;
 }) {
@@ -380,6 +387,15 @@ function McpToolbar({
         size="small"
         className="flex-1"
       />
+      <Button
+        variant="secondary"
+        size="small"
+        title={t("mcp.catalog.hint")}
+        leadingIcon={Plus}
+        onClick={onOpenCatalog}
+      >
+        {t("mcp.catalog.open")}
+      </Button>
       <Button
         variant="secondary"
         size="small"
@@ -595,6 +611,7 @@ export function McpSection() {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<KindFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const refreshAction = useActionFeedback({ spin: true });
   const [toggleError, setToggleError] = useState<string | null>(null);
   const probeAll = useMcpProbeStore((state) => state.probeAll);
@@ -680,6 +697,7 @@ export function McpSection() {
         onProbeAll={() =>
           void probeAll(engine?.config.entries ?? [], activeWorkspace, { force: true })
         }
+        onOpenCatalog={() => setCatalogOpen(true)}
         refreshFeedback={refreshAction.feedback}
         onRefresh={handleRefresh}
       />
@@ -723,6 +741,13 @@ export function McpSection() {
           onToggle={(enabled) => handleToggle(selected, enabled)}
           onLaunchMode={(mode) => handleLaunchMode(selected, mode)}
           onClose={() => setSelectedId(null)}
+        />
+      ) : null}
+      {catalogOpen ? (
+        <McpCatalogDialog
+          engineId={engine?.id ?? engineId}
+          onClose={() => setCatalogOpen(false)}
+          onInstalled={() => void store.reload()}
         />
       ) : null}
     </div>
