@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { LazyMotion, domAnimation } from "motion/react";
 import { HashRouter, Route, Routes } from "react-router-dom";
 import ChatPage from "@/features/chat/ChatPage";
+import { ChatImagePreviewHost } from "@/features/chat/components/ChatImagePreviewHost";
 import { CommandPalette } from "@/features/commands/CommandPalette";
 import PluginPageHost from "@/features/plugins/manager/PluginPageHost";
 import { PluginOverlayHost } from "@/features/plugins/runtime/overlay-host";
@@ -153,6 +154,8 @@ function MainApp() {
       <McpProbeConfirmHost />
       <RoutineBrowserConfirmHost />
       <CloseConfirmDialogHost />
+      {/* Pictures the transcript names open here, over the conversation. */}
+      <ChatImagePreviewHost />
       <ShortcutsGuideModal />
       <PetRuntime />
     </LazyMotion>

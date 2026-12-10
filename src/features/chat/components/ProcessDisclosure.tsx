@@ -80,10 +80,10 @@ function fileChipFor(
         dangerouslySetInnerHTML={{ __html: getFileTreeIconSvg(name, isDir) }}
       />
     ),
-    // Folders have no file to open, and `~/` / `../` targets never resolve;
-    // every other target opens in the center editor, which is also where
-    // image targets land (ImageFileView + lightbox), so clicking a
-    // screenshot's chip previews it.
+    // Folders have no file to open, and `~/` / `../` targets never resolve.
+    // A picture previews in place over the conversation (click outside or
+    // Escape closes); every other target opens in the center editor — see
+    // openChatFilePath.
     ...(opener && !isDir && opener.canOpen(target)
       ? {
           title: target,
