@@ -1418,6 +1418,32 @@ export const en: Messages = {
     revokeAccess: "Revoke access",
     revokeAccessConfirm:
       "Revoke access to {{dir}}? Files inside become inaccessible again immediately.",
+    allowRules: {
+      title: "Always-allowed rules",
+      desc: "Rules saved when you chose “Always allow” for a Claude tool call; revoke one and similar calls ask again",
+      empty:
+        "No saved rules yet. Choose “Always allow” when approving a Claude tool call in chat, or “Don't ask again” in Claude Code, and the rule is written to that workspace's .claude/settings.local.json — you can revoke it here.",
+      loadFailed: "Could not read the rules: {{message}}",
+      revoke: "Revoke rule {{rule}}",
+      revokeAll: "Revoke all",
+      revokeConfirm: "Revoke “{{rule}}”? Similar calls in {{workspace}} will ask for approval again.",
+      revokeAllConfirm: "Revoke all {{count}} rules of {{workspace}}? These calls will ask for approval again.",
+      revokeConfirmButton: "Revoke",
+      readError: {
+        too_large: "The rules file is larger than 1 MB and was not read",
+        not_file: "The rules file path is not a file and was not read",
+        read: "The rules file could not be read",
+        encoding: "The rules file is not UTF-8 and was not read",
+        format: "The rules file is not valid JSON, or permissions.allow is not an array; it was not read",
+      },
+      revokeError: {
+        conflict: "The rules file just changed; it was read again, please try once more",
+        not_found: "That rule is no longer in the file; the list was read again",
+        format: "The rules file has an unexpected format; nothing was changed",
+        invalid: "This workspace is not registered; nothing was changed",
+        internal: "Could not revoke: {{message}}",
+      },
+    },
   },
   browser: {
     newTab: "New Tab",

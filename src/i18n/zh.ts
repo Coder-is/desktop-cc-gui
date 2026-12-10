@@ -1351,6 +1351,32 @@ export const zh = {
     revokeAccess: "撤销授权",
     revokeAccessConfirm:
       "撤销对 {{dir}} 的访问授权？该目录下的文件将立即恢复不可访问。",
+    allowRules: {
+      title: "始终允许的规则",
+      desc: "审批 Claude 工具调用时选「始终允许」后记下的规则，撤销后同类调用会重新询问",
+      empty:
+        "还没有记下的规则。在对话里审批 Claude 工具调用时选「始终允许」，或在 Claude Code 里选「不再询问」，规则会写进该工作区的 .claude/settings.local.json，之后可以在这里撤销。",
+      loadFailed: "读取规则失败：{{message}}",
+      revoke: "撤销规则 {{rule}}",
+      revokeAll: "全部撤销",
+      revokeConfirm: "撤销「{{rule}}」？之后在 {{workspace}} 里同类调用会重新弹出审批。",
+      revokeAllConfirm: "撤销 {{workspace}} 的全部 {{count}} 条规则？之后这些调用都会重新弹出审批。",
+      revokeConfirmButton: "撤销",
+      readError: {
+        too_large: "规则文件超过 1 MB，未读取",
+        not_file: "规则文件的位置不是一个文件，未读取",
+        read: "规则文件读取失败",
+        encoding: "规则文件不是 UTF-8 编码，未读取",
+        format: "规则文件不是有效的 JSON，或 permissions.allow 不是数组，未读取",
+      },
+      revokeError: {
+        conflict: "规则文件刚被修改过，已重新读取，请再操作一次",
+        not_found: "这条规则已经不在文件里了，已重新读取",
+        format: "规则文件格式不对，没有修改",
+        invalid: "这个工作区没有登记，没有修改",
+        internal: "撤销失败：{{message}}",
+      },
+    },
   },
   browser: {
     newTab: "新标签页",

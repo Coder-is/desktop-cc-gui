@@ -9,6 +9,7 @@ pub mod browser_agent;
 pub mod cc_switch;
 pub mod ccpl_account;
 pub mod cli_lifecycle;
+pub mod claude_allow_rules;
 pub mod clipboard;
 pub mod computer_use;
 pub mod config;
@@ -637,6 +638,10 @@ pub fn run() {
             files::grant_root,
             files::list_granted_roots,
             files::revoke_granted_root,
+            // Claude「始终允许」规则（设置 → 工作区）；desktop-only — the web
+            // bridge does not dispatch these.
+            claude_allow_rules::claude_allow_rules_list,
+            claude_allow_rules::claude_allow_rules_revoke,
             // git
             git::git_status,
             git::git_repo_root,

@@ -1298,6 +1298,32 @@ export const ko: Messages = {
     grantedRootsDesc: "직접 접근을 허용한 작업공간 외부 디렉터리",
     revokeAccess: "접근 권한 철회",
     revokeAccessConfirm: "{{dir}}의 접근 권한을 철회할까요? 내부 파일에 즉시 다시 접근할 수 없게 됩니다.",
+    allowRules: {
+      title: "항상 허용한 규칙",
+      desc: "Claude 도구 호출을 승인할 때 「항상 허용」을 선택해 저장된 규칙입니다. 철회하면 같은 종류의 호출을 다시 묻습니다",
+      empty:
+        "저장된 규칙이 아직 없습니다. 대화에서 Claude 도구 호출을 승인할 때 「항상 허용」을 고르거나 Claude Code에서 「다시 묻지 않기」를 고르면 해당 작업공간의 .claude/settings.local.json에 규칙이 기록되며, 여기서 철회할 수 있습니다.",
+      loadFailed: "규칙을 읽지 못했습니다: {{message}}",
+      revoke: "규칙 {{rule}} 철회",
+      revokeAll: "모두 철회",
+      revokeConfirm: "「{{rule}}」을(를) 철회할까요? 이후 {{workspace}}에서 같은 종류의 호출은 다시 승인을 요청합니다.",
+      revokeAllConfirm: "{{workspace}}의 규칙 {{count}}개를 모두 철회할까요? 이후 이 호출들은 다시 승인을 요청합니다.",
+      revokeConfirmButton: "철회",
+      readError: {
+        too_large: "규칙 파일이 1 MB를 넘어 읽지 않았습니다",
+        not_file: "규칙 파일 경로가 파일이 아니어서 읽지 않았습니다",
+        read: "규칙 파일을 읽지 못했습니다",
+        encoding: "규칙 파일이 UTF-8이 아니어서 읽지 않았습니다",
+        format: "규칙 파일이 올바른 JSON이 아니거나 permissions.allow가 배열이 아니어서 읽지 않았습니다",
+      },
+      revokeError: {
+        conflict: "규칙 파일이 방금 변경되어 다시 읽었습니다. 한 번 더 시도해 주세요",
+        not_found: "이 규칙은 이미 파일에 없습니다. 목록을 다시 읽었습니다",
+        format: "규칙 파일 형식이 올바르지 않아 변경하지 않았습니다",
+        invalid: "등록되지 않은 작업공간이라 변경하지 않았습니다",
+        internal: "철회하지 못했습니다: {{message}}",
+      },
+    },
     langKo: "한국어"
   },
   browser: {

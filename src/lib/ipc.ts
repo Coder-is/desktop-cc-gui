@@ -509,6 +509,28 @@ export interface WorkspaceGroup {
   copiesFolder?: string | null;
 }
 
+/** One registered workspace's Claude Code "always allow" rules: the strings
+ *  in `.claude/settings.local.json` → `permissions.allow`
+ *  (`claude_allow_rules.rs`). `version` is the file's content hash, sent back
+ *  on revoke so a file changed in the meantime is never overwritten. */
+export interface ClaudeAllowRules {
+  /** The workspace path exactly as registered; pass it back unchanged. */
+  workspace: string;
+  path: string;
+  exists: boolean;
+  rules: string[];
+  version: string;
+  /** Read failure code: too_large | not_file | read | encoding | format. */
+  error?: string;
+}
+
+/** Rejection payload of `claude_allow_rules_revoke`:
+ *  conflict | not_found | format | invalid | internal. */
+export interface ClaudeAllowRulesError {
+  code: string;
+  message: string;
+}
+
 export interface CliConfig {
   claude: ProviderSection;
   kimi: ProviderSection;
@@ -2162,6 +2184,15 @@ export const ipc = {
   listPlanReviews: (engine: string, sessionId: string) =>
     invoke<PlanReview[]>("list_plan_reviews", { engine, sessionId }),
   revokeGrantedRoot: (path: string) => invoke<void>("revoke_granted_root", { path }),
+  // Claude "always allow" rules per registered workspace (desktop-only; the
+  // web bridge does not dispatch these, the settings card hides on web)
+  listClaudeAllowRules: () => invoke<ClaudeAllowRules[]>("claude_allow_rules_list"),
+  /** Removes `rules` from one workspace's `permissions.allow`; rejects with
+   *  `ClaudeAllowRulesError` (`conflict` when `version` is stale). */
+  revokeClaudeAllowRules: (workspace: string, rules: string[], version: string) =>
+    invoke<ClaudeAllowRules>("claude_allow_rules_revoke", {
+      request: { workspace, rules, version },
+    }),
   // git
   gitStatus: (path: string) => invoke<GitStatus>("git_status", { path }),
   /** Working-tree root of the repository `path` is in (status paths are relative to it). */

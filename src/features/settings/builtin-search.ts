@@ -396,8 +396,8 @@ const skillsEntries: SettingsSearchEntry[] = (
   activatorAnchor: tab,
 }));
 
-/** 工作区与数据 → 工作区 (`WorkspacesSection.tsx`): its three sections (分组 /
- *  项目 / 已授权目录); their rows are the user's own workspaces. 项目 and
+/** 工作区与数据 → 工作区 (`WorkspacesSection.tsx`): its sections (分组 /
+ *  项目 / 已授权目录 / 始终允许的规则); their rows are the user's own workspaces. 项目 and
  *  已授权目录 only render once there is something to show — a hit then still
  *  opens the page, it just has nothing to flash. 已授权目录 is native-only:
  *  the web bridge never routes `grant_root` (`GrantedRootsCard` skips the
@@ -416,6 +416,13 @@ const workspaceEntries: SettingsSearchEntry[] = [
           page: "workspaces",
           anchor: "grantedRoots",
           labelKey: "settings.grantedRoots",
+        } satisfies SettingsSearchEntry,
+        // Claude「始终允许」规则：desktop-only like 已授权目录 (the web bridge
+        // does not route claude_allow_rules_*); the heading always renders.
+        {
+          page: "workspaces",
+          anchor: "claudeAllowRules",
+          labelKey: "settings.allowRules.title",
         } satisfies SettingsSearchEntry,
       ]),
 ];

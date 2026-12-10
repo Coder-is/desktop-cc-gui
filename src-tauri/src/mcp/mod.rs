@@ -60,8 +60,9 @@ pub(crate) fn probe_target(
 }
 
 /// 写入同一路径的串行化锁：写入前回读 + 原子替换，配合这把锁避免本应用
-/// 内部并发写互相覆盖。Claude/Codex（config）与新引擎（sources）共用一把。
-pub(super) static WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+/// 内部并发写互相覆盖。Claude/Codex（config）、新引擎（sources）
+/// 与「始终允许」规则撤销（claude_allow_rules，同写 .claude/settings.local.json）共用一把。
+pub(crate) static WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 // `runtime` is called from the engine event pipeline (register/record/end),
 // so its (pub(crate)) items must stay re-exported at crate scope.
 pub(crate) use runtime::*;
