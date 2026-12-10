@@ -143,11 +143,16 @@ export interface CliUpdateProgress {
   /** Scopes events to one confirmed run; other runs are ignored. */
   runId: string;
   engine: string;
-  phase: "started" | "stdout" | "stderr" | "finished";
+  phase: "started" | "stdout" | "stderr" | "progress" | "finished";
   /** Output line for stdout/stderr phases (clipped to 1000 chars). */
   line: string | null;
   /** Exit status on the finished phase. */
   exitOk: boolean | null;
+  /** Bytes downloaded so far, on the "progress" phase of the app's own
+   *  download install. */
+  done?: number | null;
+  /** Download size when the server reported one ("progress" phase). */
+  total?: number | null;
 }
 
 /** One-click CLI install/update progress: batched arrays, 32ms / 64KB. */

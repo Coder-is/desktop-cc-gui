@@ -56,6 +56,11 @@ parking_lot = "0.12"
 fs2 = "0.4.3"
 base64 = "0.22"
 zstd = "0.13"
+# Unpacking the npm platform builds of the app-installed CLIs (cli_download.rs);
+# both are already in the tree through tauri-plugin-updater (flate2 also via
+# png / tiff), so this adds no new crate to the lockfile.
+flate2 = "1"
+tar = "0.4"
 # Local wall-clock time for Codex fork rollout names (engine/fork/landing.rs);
 # already in the tree via schemars, so this adds no new crate.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

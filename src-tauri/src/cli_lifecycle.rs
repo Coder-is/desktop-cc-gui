@@ -65,8 +65,8 @@ pub struct CliVersionStatus {
     pub local_version: Option<String>,
     pub latest_version: Option<String>,
     pub update_available: bool,
-    /// How the install/update button acts: "npm" | "native"; null when the
-    /// engine has no lifecycle action (grok).
+    /// How the install/update button acts: "npm" | "native" | "download";
+    /// null when the engine has no lifecycle action (grok).
     pub update_kind: Option<&'static str>,
 }
 
@@ -84,7 +84,7 @@ pub struct CliUpdatePlan {
     pub engine: String,
     /// "install" | "update"
     pub action: &'static str,
-    /// "npm" | "native" | "none"
+    /// "npm" | "native" | "download" | "none"
     pub kind: &'static str,
     pub command: Vec<String>,
     pub manual_command: String,
@@ -92,9 +92,25 @@ pub struct CliUpdatePlan {
     /// scripts): the exact line the app types there, completion marker
     /// included. npm runs stay in the app (`cli_update`) and leave this null.
     pub terminal_command: Option<String>,
+    /// Set for the app's own download install (kind "download"): where it
+    /// downloads from and where the copy goes. Nothing to copy or paste.
+    pub download: Option<DownloadPlan>,
     pub can_run: bool,
     pub blockers: Vec<String>,
     pub platform: &'static str,
+}
+
+/// The app's own install of Claude Code / Codex (cli_download.rs), as the
+/// confirm dialog describes it. Network-free on purpose: the plan is also
+/// read by callers that only want `platform`, so the release lookup waits
+/// until the user confirms.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPlan {
+    /// Registry hosts in the order they are tried.
+    pub sources: Vec<String>,
+    /// Directory that holds the app's copies of this CLI.
+    pub install_dir: String,
 }
 
 fn platform_name() -> &'static str {
@@ -143,24 +159,41 @@ fn beside_npm_package(engine: &str, bin: &str) -> bool {
 
 fn update_kind(engine: &str, bin: &str) -> Option<&'static str> {
     if engine == "claude" || engine == "codex" {
+        // Nothing installed (the resolver hands back the bare name) or the
+        // app's own copy: where the app can install it, it does — no
+        // installer command for the user to paste anywhere. An install the
+        // user made keeps its own channel, so no second binary shadows it.
+        if crate::cli_download::supported(engine)
+            && (is_bare_name(bin) || crate::cli_download::is_managed(engine, bin))
+        {
+            return Some("download");
+        }
         return Some(native_or_npm_kind(engine, bin));
     }
     npm_package(engine).map(|_| "npm")
 }
 
+/// The resolver found nothing and returned the command name as given.
+fn is_bare_name(bin: &str) -> bool {
+    !bin.is_empty() && !bin.contains(['/', '\\'])
+}
+
 /// Where a planned install runs: npm installs stream inside the app's
 /// dialog; the official installer scripts are typed into the built-in
-/// terminal, where the user sees the command and its output and can Ctrl+C.
+/// terminal, where the user sees the command and its output and can Ctrl+C;
+/// the app's own download streams its progress inside the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunLocation {
     App,
     Terminal,
+    Download,
 }
 
 fn run_location(kind: &str) -> Option<RunLocation> {
     match kind {
         "npm" => Some(RunLocation::App),
         "native" => Some(RunLocation::Terminal),
+        "download" => Some(RunLocation::Download),
         _ => None,
     }
 }
@@ -226,9 +259,15 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
     let settings = crate::settings::read_settings().unwrap_or_default();
     let bin = crate::engine::engine_bin(&settings, &engine);
     let package = npm_package(&engine);
+    let kind = update_kind(&engine, &bin);
     // Local probe and registry probe are independent — run them concurrently
-    // so the header waits on the slower of the two, not the sum.
-    let (local, latest) = tokio::join!(probe_local_version(&bin), async move {
+    // so the header waits on the slower of the two, not the sum. The app's
+    // own download channel asks its registries directly: whoever uses it
+    // usually has no npm to run `npm view` with.
+    let (local, latest) = tokio::join!(probe_local_version(&bin), async {
+        if kind == Some("download") {
+            return crate::cli_download::latest_version(&engine).await;
+        }
         match package {
             Some(package) => probe_latest_version(package).await,
             None => None,
@@ -242,7 +281,7 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
         _ => false,
     };
     Ok(CliVersionStatus {
-        update_kind: update_kind(&engine, &bin),
+        update_kind: kind,
         engine,
         installed: local.installed,
         local_version: local.version,
@@ -260,6 +299,7 @@ pub async fn cli_update_plan(engine: String) -> Result<CliUpdatePlan, String> {
     let bin = crate::engine::engine_bin(&settings, &engine);
     let installed = probe_local_version(&bin).await.installed;
     let kind = update_kind(&engine, &bin);
+    let mut download = None;
     let (command, manual_command, terminal_command, blockers) = match kind {
         Some("npm") => {
             let package = npm_package(&engine).expect("npm kind implies package");
@@ -278,6 +318,18 @@ pub async fn cli_update_plan(engine: String) -> Result<CliUpdatePlan, String> {
                 Vec::new(),
             )
         }
+        Some("download") => {
+            download = Some(DownloadPlan {
+                sources: crate::cli_download::REGISTRIES
+                    .iter()
+                    .map(|registry| registry.trim_start_matches("https://").to_string())
+                    .collect(),
+                install_dir: crate::cli_download::managed_root(&engine)
+                    .to_string_lossy()
+                    .into_owned(),
+            });
+            (Vec::new(), String::new(), None, Vec::new())
+        }
         _ => (
             Vec::new(),
             String::new(),
@@ -292,6 +344,7 @@ pub async fn cli_update_plan(engine: String) -> Result<CliUpdatePlan, String> {
         manual_command,
         command,
         terminal_command,
+        download,
         blockers,
         engine,
         platform: platform_name(),
@@ -314,6 +367,7 @@ pub async fn cli_update(
             let package = npm_package(&engine).expect("npm kind implies package");
             run_npm_install(package, &reporter).await?;
         }
+        Some(RunLocation::Download) => run_download(&engine, &reporter).await?,
         // Never run the official installer as a hidden child of the app:
         // the dialog types its terminal_command into the built-in terminal.
         Some(RunLocation::Terminal) => {
@@ -323,12 +377,74 @@ pub async fn cli_update(
         }
         None => return Err(format!("{engine} 不支持一键安装/更新。")),
     }
-    // Fresh local version after the install.
+    // Fresh local version after the install: re-resolve, since a first
+    // install puts the CLI somewhere the pre-install lookup could not see.
+    crate::engine::resolve::clear_search_paths_cache();
+    let bin = crate::engine::engine_bin(&settings, &engine);
     let probe = probe_local_version(&bin).await;
     Ok(UpdateResult {
         ok: true,
         version: probe.version,
     })
+}
+
+/// First launch of a freshly unpacked program can be slow on Windows (the
+/// antivirus scans ~400 MB before it runs); a launch check that times out is
+/// reported, not treated as a broken download.
+const LAUNCH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The app's own install (cli_download.rs): download and unpack on a
+/// blocking thread, check the program starts, then make it the active copy.
+async fn run_download(engine: &str, reporter: &ProgressReporter) -> Result<(), String> {
+    reporter.emit("started", None, None);
+    let result = download_and_activate(engine, reporter).await;
+    reporter.emit("finished", None, Some(result.is_ok()));
+    reporter.flush();
+    result
+}
+
+async fn download_and_activate(engine: &str, reporter: &ProgressReporter) -> Result<(), String> {
+    let staging_engine = engine.to_string();
+    let events = reporter.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::cli_download::stage(&staging_engine, &mut |event| events.emit_download(event))
+    })
+    .await
+    .map_err(|e| format!("安装任务异常结束：{e}"))??;
+    let staged = match outcome {
+        crate::cli_download::StageOutcome::UpToDate(_) => return Ok(()),
+        crate::cli_download::StageOutcome::Ready(staged) => staged,
+    };
+    reporter.emit("stdout", Some("正在检查程序能否启动…".to_string()), None);
+    let mut command = command_for_binary(&staged.program.to_string_lossy());
+    command.arg("--version");
+    // An uncommitted `staged` removes its files when dropped on any `?` below.
+    let output = run_capture(&mut command, LAUNCH_CHECK_TIMEOUT)
+        .await
+        .map_err(|e| format!("下载的程序无法在这台电脑上启动（{e}），已放弃安装。"))?;
+    if output.timed_out {
+        reporter.emit(
+            "stdout",
+            Some("首次启动较慢（可能是杀毒软件在扫描），跳过启动检查。".to_string()),
+            None,
+        );
+    } else if !output.status.is_some_and(|status| status.success()) {
+        let combined = format!("{}\n{}", output.stdout, output.stderr);
+        return Err(format!(
+            "下载的程序启动失败，已放弃安装。输出末尾：{}",
+            tail(combined.trim(), ERROR_TAIL_CAP)
+        ));
+    }
+    let version = staged.version.clone();
+    let program = tokio::task::spawn_blocking(move || staged.commit())
+        .await
+        .map_err(|e| format!("安装任务异常结束：{e}"))??;
+    reporter.emit(
+        "stdout",
+        Some(format!("安装完成：{version}（{}）", program.display())),
+        None,
+    );
+    Ok(())
 }
 
 /// npm global install argv, shared by the plan preview and the run so the
@@ -512,6 +628,25 @@ impl ProgressReporter {
             "line": line,
             "exitOk": exit_ok,
         }));
+    }
+
+    /// The app's own download: steps become log lines, byte counts the
+    /// dialog's progress bar (phase "progress", throttled at the source).
+    fn emit_download(&self, event: crate::cli_download::Event) {
+        match event {
+            crate::cli_download::Event::Line(line) => self.emit("stdout", Some(line), None),
+            crate::cli_download::Event::Bytes { done, total } => {
+                self.sink.push(serde_json::json!({
+                    "runId": self.run_id,
+                    "engine": self.engine,
+                    "phase": "progress",
+                    "line": null,
+                    "exitOk": null,
+                    "done": done,
+                    "total": total,
+                }))
+            }
+        }
     }
 
     fn flush(&self) {
@@ -934,6 +1069,36 @@ mod tests {
         assert_eq!(run_location("npm"), Some(RunLocation::App));
         assert_eq!(run_location("native"), Some(RunLocation::Terminal));
         assert_eq!(run_location("none"), None);
+    }
+
+    /// Where the app installs Claude Code / Codex itself (Windows), a CLI
+    /// that is missing — the resolver returns the bare name — or that the
+    /// app installed goes through the download channel; one the user
+    /// installed keeps its own channel (see update_kind_matches_distribution_channel).
+    #[test]
+    fn missing_or_app_installed_clis_use_the_download_channel() {
+        assert_eq!(run_location("download"), Some(RunLocation::Download));
+        assert!(is_bare_name("claude"));
+        assert!(!is_bare_name("C:\\Users\\me\\.local\\bin\\claude.exe"));
+        assert!(!is_bare_name("/usr/local/bin/claude"));
+        assert!(!is_bare_name(""));
+        let managed = crate::cli_download::managed_root("codex")
+            .join("versions")
+            .join("0.175.0-win32-x64")
+            .join("bin")
+            .join("codex.exe");
+        let managed = managed.to_string_lossy();
+        if crate::cli_download::supported("claude") {
+            assert_eq!(update_kind("claude", "claude"), Some("download"));
+            assert_eq!(update_kind("codex", "codex"), Some("download"));
+            assert_eq!(update_kind("codex", &managed), Some("download"));
+        } else {
+            assert_eq!(update_kind("claude", "claude"), Some("native"));
+            assert_eq!(update_kind("codex", "codex"), Some("native"));
+        }
+        // Other engines never download through the app.
+        assert_eq!(update_kind("dsh", "dsh"), Some("npm"));
+        assert_eq!(update_kind("grok", "grok"), None);
     }
 
     #[test]

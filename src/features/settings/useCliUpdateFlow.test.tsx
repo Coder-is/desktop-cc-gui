@@ -167,6 +167,55 @@ describe("useCliUpdateFlow", () => {
     expect(mocks.cliVersionStatus.mock.calls.length).toBeGreaterThan(1);
   });
 
+  it("an in-app download tracks its byte progress beside the log", async () => {
+    mocks.cliUpdatePlan.mockResolvedValue({
+      ...plan("minimax"),
+      kind: "download",
+      command: [],
+      manualCommand: "",
+      download: { sources: ["registry.npmmirror.com"], installDir: "/home/me/.ccgui-next/cli/x" },
+    });
+    const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
+    mocks.cliUpdate.mockReturnValue(run.promise);
+    await render("minimax");
+    await act(async () => {
+      await latest.begin();
+    });
+    // The download runs in the app, not in a terminal tab.
+    await act(async () => {
+      void latest.confirm();
+    });
+    expect(terminalMocks.launchCliInstallInTerminal).not.toHaveBeenCalled();
+    expect(latest.state.status).toBe("running");
+    expect(latest.state.progress).toBeNull();
+    const runId = mocks.cliUpdate.mock.calls[0][1] as string;
+
+    await act(async () => {
+      progressListener?.([
+        { runId, engine: "minimax", phase: "stdout", line: "开始下载", exitOk: null },
+        { runId, engine: "minimax", phase: "progress", line: null, exitOk: null, done: 10, total: 100 },
+        { runId: "someone-else", engine: "minimax", phase: "progress", line: null, exitOk: null, done: 99, total: 100 },
+        { runId, engine: "minimax", phase: "progress", line: null, exitOk: null, done: 40, total: 100 },
+      ]);
+    });
+    expect(latest.state.progress).toEqual({ done: 40, total: 100 });
+    expect(latest.state.logs).toEqual([{ stream: "stdout", text: "开始下载" }]);
+
+    // A size the server did not send stays unknown.
+    await act(async () => {
+      progressListener?.([
+        { runId, engine: "minimax", phase: "progress", line: null, exitOk: null, done: 50, total: null },
+      ]);
+    });
+    expect(latest.state.progress).toEqual({ done: 50, total: null });
+
+    await act(async () => {
+      run.resolve({ ok: true, version: "2.1.337" });
+      await run.promise;
+    });
+    expect(latest.state.status).toBe("done");
+  });
+
   it("a failed run surfaces the error and offers retry", async () => {
     mocks.cliUpdatePlan.mockResolvedValue(plan("omp"));
     mocks.cliUpdate.mockRejectedValue(new Error("npm boom"));

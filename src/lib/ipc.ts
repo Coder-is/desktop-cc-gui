@@ -1326,14 +1326,22 @@ export interface CliVersionStatus {
   localVersion: string | null;
   latestVersion: string | null;
   updateAvailable: boolean;
-  /** How install/update acts: "npm" | "native"; null = no action (grok). */
-  updateKind: "npm" | "native" | null;
+  /** How install/update acts: "npm" | "native" | "download" (the app
+   *  downloads the CLI itself, Windows); null = no action (grok). */
+  updateKind: "npm" | "native" | "download" | null;
+}
+/** The app's own download install of Claude Code / Codex (kind "download"). */
+export interface CliDownloadPlan {
+  /** Registry hosts in the order they are tried (domestic mirror first). */
+  sources: string[];
+  /** Directory that holds the app's copies of this CLI. */
+  installDir: string;
 }
 /** Confirm-dialog execution plan for a one-click install/update. */
 export interface CliUpdatePlan {
   engine: string;
   action: "install" | "update";
-  /** "npm" | "native" | "none". */
+  /** "npm" | "native" | "download" | "none". */
   kind: string;
   /** Exact argv that will execute. */
   command: string[];
@@ -1342,6 +1350,8 @@ export interface CliUpdatePlan {
   /** Official installer scripts run in the built-in terminal: the exact line
    *  to type there (completion marker included). Null for in-app npm runs. */
   terminalCommand: string | null;
+  /** Set for the app's own download install: nothing to type or paste. */
+  download?: CliDownloadPlan | null;
   canRun: boolean;
   blockers: string[];
   platform: string;

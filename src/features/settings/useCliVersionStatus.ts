@@ -3,7 +3,7 @@ import i18n from "@/lib/i18n";
 import { ipc, type CliVersionStatus } from "@/lib/ipc";
 import { hasTerminalSession, terminalBacklog } from "@/features/terminal/sessions";
 import { terminalInstallOutcome } from "./cliInstallMarker";
-import type { EngineId } from "./providers";
+import { notifyCliConfigChanged, type EngineId } from "./providers";
 
 /**
  * Session-local store for managed-CLI version status, one entry per engine.
@@ -77,6 +77,9 @@ async function update(engine: EngineId, runId: string): Promise<void> {
     throw e;
   }
   patch(engine, { updating: false });
+  // A first install makes the engine available: let the chat re-list
+  // engines and models instead of waiting for a restart.
+  notifyCliConfigChanged();
   await refresh(engine);
 }
 

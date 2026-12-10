@@ -53,6 +53,15 @@ export interface CliUpdateFlowState {
   notice: CliUpdateNotice | null;
   runId: string | null;
   logs: CliUpdateLogLine[];
+  /** Bytes downloaded by the app's own install (kind "download"); null until
+   *  the download starts and for every other kind. */
+  progress: CliDownloadProgress | null;
+}
+
+export interface CliDownloadProgress {
+  done: number;
+  /** Null when the server sent no length. */
+  total: number | null;
 }
 
 const IDLE: CliUpdateFlowState = {
@@ -62,6 +71,7 @@ const IDLE: CliUpdateFlowState = {
   notice: null,
   runId: null,
   logs: [],
+  progress: null,
 };
 
 export interface CliUpdateFlow {
@@ -104,15 +114,18 @@ export function useCliUpdateFlow(
         setState((cur) => {
           if (cur.runId === null) return cur;
           let logs = cur.logs;
+          let progress = cur.progress;
           for (const event of events) {
             if (event.runId !== cur.runId) continue;
             if (event.phase === "stdout" || event.phase === "stderr") {
               logs = [...logs, { stream: event.phase, text: event.line ?? "" }];
+            } else if (event.phase === "progress" && typeof event.done === "number") {
+              progress = { done: event.done, total: typeof event.total === "number" ? event.total : null };
             }
           }
-          if (logs === cur.logs) return cur;
+          if (logs === cur.logs && progress === cur.progress) return cur;
           if (logs.length > MAX_LOG_LINES) logs = logs.slice(-MAX_LOG_LINES);
-          return { ...cur, logs };
+          return { ...cur, logs, progress };
         });
       }),
     );
@@ -155,7 +168,7 @@ export function useCliUpdateFlow(
       return;
     }
     const runId = `${engine}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setState((cur) => ({ ...cur, status: "running", runId, logs: [], error: null, notice: null }));
+    setState((cur) => ({ ...cur, status: "running", runId, logs: [], progress: null, error: null, notice: null }));
     try {
       await update(runId);
     } catch (e) {

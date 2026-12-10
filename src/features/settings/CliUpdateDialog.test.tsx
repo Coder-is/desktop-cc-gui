@@ -36,6 +36,7 @@ function flow(state: Partial<CliUpdateFlowState>): CliUpdateFlow {
       notice: null,
       runId: null,
       logs: [],
+      progress: null,
       ...state,
     },
     begin: vi.fn(),
@@ -88,5 +89,68 @@ describe("CliUpdateDialog terminal installs", () => {
   it("renders the no-workspace notice from i18n", async () => {
     await render(flow({ status: "error", notice: "no-workspace" }));
     expect(text()).toContain(i18n.t("settings.cliUpdateNoWorkspace"));
+  });
+});
+
+const downloadPlan: CliUpdatePlan = {
+  engine: "claude",
+  action: "install",
+  kind: "download",
+  command: [],
+  manualCommand: "",
+  terminalCommand: null,
+  download: {
+    sources: ["registry.npmmirror.com", "registry.npmjs.org"],
+    installDir: "C:\\Users\\me\\.ccgui-next\\cli\\claude",
+  },
+  canRun: true,
+  blockers: [],
+  platform: "windows",
+};
+
+describe("CliUpdateDialog in-app download installs", () => {
+  it("describes the download instead of a command to paste", async () => {
+    await render(flow({ plan: downloadPlan }));
+    expect(text()).toContain(i18n.t("settings.cliUpdateDownloadHint"));
+    expect(text()).toContain("registry.npmmirror.com → registry.npmjs.org");
+    expect(text()).toContain("C:\\Users\\me\\.ccgui-next\\cli\\claude");
+    expect(text()).toContain(i18n.t("settings.cliUpdateKindDownload"));
+    expect(text()).toContain(i18n.t("settings.cliUpdateStartDownload"));
+    // Nothing to copy: no manual command, no terminal line.
+    expect(text()).not.toContain(i18n.t("settings.cliUpdateManualCommand"));
+    expect(text()).not.toContain(i18n.t("settings.cliUpdateTerminalCommand"));
+  });
+
+  it("shows the download as a progress bar above the live log", async () => {
+    const mib = 1024 * 1024;
+    await render(
+      flow({
+        plan: downloadPlan,
+        status: "running",
+        runId: "claude-1",
+        logs: [{ stream: "stdout", text: "开始下载 Claude Code 2.1.337（来源 registry.npmmirror.com）" }],
+        progress: { done: 41 * mib, total: 164 * mib },
+      }),
+    );
+    const bar = document.body.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute("aria-valuenow")).toBe("25");
+    expect(text()).toContain(
+      i18n.t("settings.cliUpdateDownloadProgress", { done: "41.0", total: "164.0", percent: 25 }),
+    );
+    expect(text()).toContain("开始下载 Claude Code 2.1.337");
+  });
+
+  it("shows only the amount when the server sent no size", async () => {
+    await render(
+      flow({
+        plan: downloadPlan,
+        status: "running",
+        runId: "claude-1",
+        progress: { done: 3 * 1024 * 1024, total: null },
+      }),
+    );
+    const bar = document.body.querySelector('[role="progressbar"]');
+    expect(bar?.hasAttribute("aria-valuenow")).toBe(false);
+    expect(text()).toContain(i18n.t("settings.cliUpdateDownloadProgressUnknown", { done: "3.0" }));
   });
 });

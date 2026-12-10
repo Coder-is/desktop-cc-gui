@@ -8,6 +8,7 @@ pub mod browser;
 pub mod browser_agent;
 pub mod cc_switch;
 pub mod ccpl_account;
+pub mod cli_download;
 pub mod cli_lifecycle;
 pub mod claude_allow_rules;
 pub mod clipboard;

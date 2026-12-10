@@ -6,7 +6,7 @@ import { Button } from "@/components/base/buttons/button";
 import { ModalShell } from "@/components/dialogs";
 import type { CliUpdatePlan } from "@/lib/ipc";
 import type { EngineId } from "./providers";
-import type { CliUpdateFlow, CliUpdateFlowState } from "./useCliUpdateFlow";
+import type { CliDownloadProgress, CliUpdateFlow, CliUpdateFlowState } from "./useCliUpdateFlow";
 
 /**
  * One-click CLI install/update dialog (CLI 一键安装): shows the exact
@@ -87,7 +87,11 @@ function PlanSummary({ engine, plan }: { engine: EngineId; plan: CliUpdatePlan }
               : t("settings.cliUpdateActionInstall")
           }
         />
-        <PlanPill label={t("settings.cliUpdateKind", { kind: plan.kind })} />
+        <PlanPill
+          label={t("settings.cliUpdateKind", {
+            kind: plan.download ? t("settings.cliUpdateKindDownload") : plan.kind,
+          })}
+        />
         <PlanPill label={t("settings.cliUpdatePlatform", { platform: plan.platform })} />
       </div>
 
@@ -101,7 +105,21 @@ function PlanSummary({ engine, plan }: { engine: EngineId; plan: CliUpdatePlan }
         </div>
       )}
 
-      {plan.terminalCommand ? (
+      {plan.download ? (
+        <>
+          <p className="text-body-2-regular text-text-secondary">
+            {t("settings.cliUpdateDownloadHint")}
+          </p>
+          <PlanCommand
+            label={t("settings.cliUpdateDownloadSources")}
+            command={plan.download.sources.join(" → ")}
+          />
+          <PlanCommand
+            label={t("settings.cliUpdateDownloadDir")}
+            command={plan.download.installDir}
+          />
+        </>
+      ) : plan.terminalCommand ? (
         <>
           <p className="text-body-2-regular text-text-secondary">
             {t("settings.cliUpdateTerminalHint")}
@@ -150,6 +168,7 @@ function LiveLog({ state }: { state: CliUpdateFlowState }) {
 
   return (
     <div className="flex flex-col gap-1">
+      {state.progress && <DownloadProgress progress={state.progress} />}
       <p className="text-body-2-medium text-text-secondary">
         {t("settings.cliUpdateLiveLog")}
       </p>
@@ -271,9 +290,11 @@ function FooterPrimaryButton({
       disabled={state.status !== "ready" || !plan?.canRun}
       onClick={() => void flow.confirm()}
     >
-      {plan?.terminalCommand
-        ? t("settings.cliUpdateRunInTerminal")
-        : t("settings.cliUpdateConfirm")}
+      {plan?.download
+        ? t("settings.cliUpdateStartDownload")
+        : plan?.terminalCommand
+          ? t("settings.cliUpdateRunInTerminal")
+          : t("settings.cliUpdateConfirm")}
     </Button>
   );
 }
@@ -295,6 +316,46 @@ function GoToTerminalButton({ onDone }: { onDone: () => void }) {
     >
       {t("settings.cliUpdateGoToTerminal")}
     </Button>
+  );
+}
+
+/** Megabytes with one decimal, for the download progress line. */
+function megabytes(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+/** The app's own download: a bar plus "已下载 x / y MB（z%）". Without a
+ *  reported size the bar stays empty and only the downloaded amount shows. */
+function DownloadProgress({ progress }: { progress: CliDownloadProgress }) {
+  const { t } = useTranslation();
+  const ratio =
+    progress.total && progress.total > 0 ? Math.min(1, progress.done / progress.total) : null;
+  const percent = ratio === null ? null : Math.floor(ratio * 100);
+  return (
+    <div className="mb-2 flex flex-col gap-1.5">
+      <div
+        role="progressbar"
+        aria-label={t("settings.cliUpdateDownloadProgressLabel")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent ?? undefined}
+        className="h-1.5 w-full overflow-hidden rounded-full bg-background-tertiary-default"
+      >
+        <div
+          className="h-full rounded-full bg-button-primary transition-[width] duration-150 ease-out"
+          style={{ width: `${(ratio ?? 0) * 100}%` }}
+        />
+      </div>
+      <p className="text-caption-1-regular text-text-secondary tabular-nums">
+        {percent === null || progress.total === null
+          ? t("settings.cliUpdateDownloadProgressUnknown", { done: megabytes(progress.done) })
+          : t("settings.cliUpdateDownloadProgress", {
+              done: megabytes(progress.done),
+              total: megabytes(progress.total),
+              percent,
+            })}
+      </p>
+    </div>
   );
 }
 

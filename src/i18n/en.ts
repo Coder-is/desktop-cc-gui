@@ -1206,6 +1206,14 @@ export const en: Messages = {
     cliUpdateTerminalHint:
       "The official installer runs in this workspace's built-in terminal, where you can see all of its output and press Ctrl+C to cancel.",
     cliUpdateRunInTerminal: "Run in Terminal",
+    cliUpdateKindDownload: "in-app download",
+    cliUpdateDownloadHint: "The app downloads the official build itself (about 170 MB), from the domestic mirror first and the fallback source if that fails. No Node.js, terminal, admin rights or commands to copy.",
+    cliUpdateDownloadSources: "Download sources (tried in order)",
+    cliUpdateDownloadDir: "Install location",
+    cliUpdateStartDownload: "Download and install",
+    cliUpdateDownloadProgressLabel: "Download progress",
+    cliUpdateDownloadProgress: "Downloaded {{done}} / {{total}} MB ({{percent}}%)",
+    cliUpdateDownloadProgressUnknown: "Downloaded {{done}} MB",
     cliUpdateInTerminal:
       "Started in the built-in terminal. The version refreshes automatically when it finishes.",
     cliUpdateGoToTerminal: "Go to Terminal",

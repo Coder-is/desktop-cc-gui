@@ -475,6 +475,12 @@ fn get_extra_search_paths() -> Vec<PathBuf> {
         push_unique_path(&mut paths, npm_global_bin);
     }
 
+    // CLIs the app installed itself (cli_download.rs), after every other
+    // location: an npm or official install the user made keeps winning.
+    for managed in crate::cli_download::managed_bin_dirs() {
+        push_unique_path(&mut paths, managed);
+    }
+
     paths
 }
 
