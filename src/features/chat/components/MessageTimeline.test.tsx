@@ -1350,8 +1350,8 @@ describe("tail indicator live output readout", () => {
           role: "grant",
           text: "",
           ts: null,
-          path: "S:\ws\package.json",
-          grant: { status: "pending", dir: "S:\ws" },
+          path: "S:\\ws\\package.json",
+          grant: { status: "pending", dir: "S:\\ws" },
         },
       ],
     });
