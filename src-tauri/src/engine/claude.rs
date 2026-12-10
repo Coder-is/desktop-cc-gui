@@ -1,5 +1,5 @@
 use super::{
-    command_for_binary, images, push_session_id, tool_call_message_with_id,
+    command_for_binary, images, output_progress, push_session_id, tool_call_message_with_id,
     tool_call_patch_with_id, BuiltCommand, Engine, EngineEvent, SendRequest,
 };
 use serde_json::Value;
@@ -1111,6 +1111,10 @@ fn parse_content_block_delta(
             if partial.is_empty() {
                 return;
             }
+            // The arguments reach their row only at block stop; a long Write
+            // or Edit streams for minutes before that, and this chunk's size
+            // is the only sign the model is still writing.
+            out.push(output_progress(partial));
             let Some(index) = event.get("index").and_then(Value::as_u64) else {
                 return;
             };
@@ -1760,7 +1764,12 @@ mod tests {
         let mut out = Vec::new();
         engine.parse_line(&start, &mut out);
         engine.parse_line(&delta, &mut out);
-        assert_eq!(out.len(), 1);
+        // The start row, then only the chunk's size: args wait for the stop.
+        assert_eq!(out.len(), 2);
+        assert!(
+            matches!(out[1], EngineEvent::OutputProgress { chars: 24, non_ascii: 0 }),
+            "{out:?}"
+        );
         out.clear();
         engine.parse_line(&stop, &mut out);
         assert_eq!(out.len(), 1);
@@ -1781,6 +1790,38 @@ mod tests {
             }
             _ => panic!("expected patched tool message"),
         }
+    }
+
+    /// A Write streaming a CJK document: every chunk reports its size, with
+    /// the non-ASCII share apart (it tokenizes far denser), whether or not the
+    /// block start was seen.
+    #[test]
+    fn tool_argument_chunks_report_their_size() {
+        let delta = |partial: &str| {
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 3,
+                    "delta": { "type": "input_json_delta", "partial_json": partial }
+                }
+            })
+            .to_string()
+        };
+        let engine = ClaudeEngine::new();
+        let mut out = Vec::new();
+        engine.parse_line(&delta("{\"content\":\"写入中文"), &mut out);
+        engine.parse_line(&delta(""), &mut out);
+        engine.parse_line(&delta("🐎\"}"), &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            matches!(out[0], EngineEvent::OutputProgress { chars: 16, non_ascii: 4 }),
+            "{out:?}"
+        );
+        assert!(
+            matches!(out[1], EngineEvent::OutputProgress { chars: 3, non_ascii: 1 }),
+            "{out:?}"
+        );
     }
 
     #[test]

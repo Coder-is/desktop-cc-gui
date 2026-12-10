@@ -34,6 +34,8 @@ import { formatDuration } from "./format-duration";
 import { modelDisplayName } from "@/features/chat/model-display-name";
 import { ProcessDisclosure, type ProcessSearchTarget } from "./ProcessDisclosure";
 import { ResponseCheckBadge } from "./response-check-badge";
+import { LiveOutputMeter } from "./live-output-meter";
+import { turnAwaitsUser } from "../store/turn-notice";
 import { CollapsibleMessage } from "./CollapsibleMessage";
 import { useScrollFollow, useTailPin } from "./use-scroll-follow";
 import { ScrollControl } from "./ScrollControl";
@@ -1223,6 +1225,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => formatUsage(session.turnUsage ?? session.usage),
     [session.turnUsage, session.usage],
   );
+  // The live output meter finds the run streaming into this session by key.
+  const liveKey = scoped
+    ? sessionKey(scoped.engine, scoped.sessionId, scoped.workspacePath)
+    : "";
+  // A card waiting on the user (question, tool approval, plan review, grant)
+  // is not the engine going quiet: the meter steps aside instead of counting
+  // that wait as "awaiting output".
+  const awaitingUser = useMemo(
+    () => streaming && turnAwaitsUser(items),
+    [streaming, items],
+  );
 
   return (
     <TimelineVisibleContext.Provider value={visible}>
@@ -1319,6 +1332,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                       model={activeModelFormatted}
                       effort={activeEffortFormatted}
                       usage={liveUsage}
+                      metaLive={
+                        // A retry chip already says why nothing arrives.
+                        session.retry || awaitingUser ? null : (
+                          <LiveOutputMeter
+                            sessionKey={liveKey}
+                            turnStartedAt={session.turnStartedAt}
+                            paused={!visible}
+                          />
+                        )
+                      }
                       metaExtra={<ResponseCheckBadge check={session.responseCheck} />}
                       retry={
                         session.retry

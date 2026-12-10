@@ -41,6 +41,12 @@ pub enum EngineEvent {
     /// `reader.rs` folds the spans into the next usage report's `genMs` wire
     /// field, which plugins use to compute generation speed.
     Generation { active: bool },
+    /// The model is streaming output the timeline does not render as text:
+    /// tool-call arguments, which only land on their row once complete. Only
+    /// the chunk's size travels (wire kind `progress`); the chat's live speed
+    /// and idle readout count it, nothing renders it. `non_ascii` is the part
+    /// of `chars` outside ASCII, which tokenizes far denser than ASCII runs.
+    OutputProgress { chars: u64, non_ascii: u64 },
     /// Engine-reported error.
     Error(String),
     /// Non-terminal engine notice (e.g. an upstream 429 the CLI is
@@ -486,6 +492,20 @@ pub(crate) fn tool_result_patch_with_id(
         patch: true,
         tool_call_id: tool_call_identity(tool_call_id),
     }
+}
+/// Size of a streamed chunk the UI counts but does not render (see
+/// [`EngineEvent::OutputProgress`]). Counted in chars (code points), the
+/// same unit the frontend counts rendered deltas in.
+pub(crate) fn output_progress(chunk: &str) -> EngineEvent {
+    let mut chars = 0u64;
+    let mut non_ascii = 0u64;
+    for ch in chunk.chars() {
+        chars += 1;
+        if !ch.is_ascii() {
+            non_ascii += 1;
+        }
+    }
+    EngineEvent::OutputProgress { chars, non_ascii }
 }
 /// Assistant snapshot with no tool metadata.
 pub(crate) fn assistant_message(text: String) -> EngineEvent {

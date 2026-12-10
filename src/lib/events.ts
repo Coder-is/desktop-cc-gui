@@ -27,7 +27,12 @@ export interface EngineEventPayload {
     | "served"
     /** The CLI opened a follow-up turn on its own after `done` (a background
      *  task finished): reopen the settled run. Carries no data. */
-    | "turn_resumed";
+    | "turn_resumed"
+    /** Model output streaming that is not rendered as it arrives (tool-call
+     *  arguments before their row's args land). Size only — data is
+     *  `{ chars, nonAscii }`, counted in code points — and only the live
+     *  speed / idle readout of the running turn consumes it. */
+    | "progress";
   data: unknown;
   /** Emit-side timestamp (Unix ms), stamped in TurnState::push. Absent from
    *  payloads produced before SDK 0.3.8. */

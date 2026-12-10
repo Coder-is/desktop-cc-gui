@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentThinking } from "./agent-thinking";
+import { AgentThinking, MetaItem } from "./agent-thinking";
 import "../../../index.css";
 
 const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -114,6 +114,37 @@ describe("AgentThinking", () => {
     expect(text.indexOf("推理档位 xhigh")).toBeLessThan(
       text.indexOf("badge"),
     );
+  });
+
+  it("renders the live slot between the usage and the model", () => {
+    act(() => {
+      root.render(
+        <AgentThinking
+          label="响应中"
+          startedAt={Date.now() - 5000}
+          durationFormatter={(d) => `耗时 ${d}`}
+          usage="↑251.7k ↓521"
+          metaLive={<MetaItem><span>≈103 tok/s</span></MetaItem>}
+          model="模型 claude-opus-5-5"
+        />,
+      );
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("↑251.7k ↓521·≈103 tok/s·模型 claude-opus-5-5");
+  });
+
+  it("keeps the meta row for a live slot alone", () => {
+    act(() => {
+      root.render(
+        <AgentThinking
+          label="响应中"
+          showTimer={false}
+          metaLive={<MetaItem><span>等待输出 12s</span></MetaItem>}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("等待输出 12s");
   });
 
   it("omits the usage segment when the engine has not reported yet", () => {

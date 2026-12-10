@@ -1297,3 +1297,74 @@ describe("conversation view modes", () => {
     expect(expanded()).toBe("true");
   });
 });
+
+describe("tail indicator live output readout", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    await i18n.changeLanguage("zh");
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  async function renderTail(extra: Partial<SessionState>) {
+    await act(async () => {
+      root.render(
+        <MessageTimeline
+          session={{
+            ...EMPTY_SESSION,
+            streaming: true,
+            // Nothing has arrived for this turn yet: the readout counts from its start.
+            turnStartedAt: Date.now() - 12_400,
+            ...extra,
+          }}
+          streaming
+          onLoadEarlier={() => {}}
+          workspacePath="/ws"
+        />,
+      );
+    });
+  }
+
+  const ask: Message = { seq: 1, role: "user", text: "改一下配置", ts: null };
+
+  it("tells how long the running turn has gone without output", async () => {
+    await renderTail({ messages: [ask] });
+    expect(container.textContent).toContain(i18n.t("chat.thinking"));
+    expect(container.textContent).toContain("等待输出 12s");
+  });
+
+  it("steps aside while a card waits on the user", async () => {
+    await renderTail({
+      messages: [
+        ask,
+        {
+          seq: 2,
+          role: "grant",
+          text: "",
+          ts: null,
+          path: "S:\ws\package.json",
+          grant: { status: "pending", dir: "S:\ws" },
+        },
+      ],
+    });
+    expect(container.textContent).toContain(i18n.t("chat.thinking"));
+    expect(container.textContent).not.toContain("等待输出");
+  });
+
+  it("leaves the retry chip to explain the silence", async () => {
+    await renderTail({
+      messages: [ask],
+      retry: { attempt: 2, max: 10, message: "HTTP 529" },
+    });
+    expect(container.textContent).toContain(i18n.t("chat.retrying", { attempt: 2, max: 10 }));
+    expect(container.textContent).not.toContain("等待输出");
+  });
+});

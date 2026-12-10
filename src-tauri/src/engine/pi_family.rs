@@ -1,5 +1,6 @@
 use super::{
-    command_for_binary, images, push_session_id, BuiltCommand, Engine, EngineEvent, SendRequest,
+    command_for_binary, images, output_progress, push_session_id, BuiltCommand, Engine,
+    EngineEvent, SendRequest,
 };
 use serde_json::Value;
 /// OMP ACP 计划会话驱动（P3 主方案）。声明在这里而不是 mod.rs：适配器
@@ -976,6 +977,9 @@ fn parse_pi_family_line_with_sidecar(
                 match delta.kind.as_str() {
                     "text_delta" => out.push(EngineEvent::Delta(text)),
                     "thinking_delta" => out.push(EngineEvent::Thinking(text)),
+                    // Tool arguments reach the timeline only once the call
+                    // runs; while they stream, their size is the sign of life.
+                    "toolcall_delta" => out.push(output_progress(&text)),
                     _ => {}
                 }
             }
@@ -1896,12 +1900,22 @@ mod tests {
         for line in [
             r#"{"type":"message_update"}"#,
             r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":""}}"#,
-            r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"ignored"}}"#,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":""}}"#,
             "{incomplete",
         ] {
             parse_pi_family_line(line, &mut out);
         }
         assert_eq!(out.len(), 2);
+        // Tool arguments are not rendered while they stream: only their size.
+        parse_pi_family_line(
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\"path\":\"文档"}}"#,
+            &mut out,
+        );
+        assert_eq!(out.len(), 3);
+        assert!(
+            matches!(out[2], EngineEvent::OutputProgress { chars: 11, non_ascii: 2 }),
+            "{out:?}"
+        );
     }
 
     #[test]

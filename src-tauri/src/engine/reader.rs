@@ -464,7 +464,10 @@ impl TurnCore {
         if state.awaiting_followup
             && matches!(
                 event,
-                EngineEvent::Delta(_) | EngineEvent::Thinking(_) | EngineEvent::Message { .. }
+                EngineEvent::Delta(_)
+                    | EngineEvent::Thinking(_)
+                    | EngineEvent::OutputProgress { .. }
+                    | EngineEvent::Message { .. }
             )
         {
             state.awaiting_followup = false;
@@ -505,6 +508,17 @@ impl TurnCore {
                 } else {
                     state.gen_end();
                 }
+            }
+            EngineEvent::OutputProgress { chars, non_ascii } => {
+                // Decoding output, like a delta: it opens an implicit window.
+                state.gen_begin(false);
+                state.push(
+                    &self.sink,
+                    &self.run_id,
+                    &self.engine_id,
+                    "progress",
+                    serde_json::json!({ "chars": chars, "nonAscii": non_ascii }),
+                )
             }
             EngineEvent::Message {
                 role,
@@ -1959,6 +1973,34 @@ mod terminal_event_tests {
         assert_eq!(usages.len(), 2, "both usage reports carry genMs");
         assert!(usages[0] >= 200, "explicit window ignored the tool row: {usages:?}");
         assert!(usages[1] < 200, "implicit window closed at the tool row: {usages:?}");
+    }
+
+    /// Unrendered output (tool arguments mid-stream) leaves as its size only:
+    /// the chat's live speed / idle readout counts it, nothing renders it.
+    #[tokio::test]
+    async fn output_progress_goes_out_as_its_size_only() {
+        let collector = Arc::new(Collector::default());
+        let core = TurnCore {
+            sink: event_sink::EventSink::new(collector.clone()),
+            registry: Arc::new(ProcessRegistry::default()),
+            engine_id: "claude".into(),
+            run_id: "progress-test".into(),
+            db: None,
+            followup: None,
+        };
+        let mut state = TurnState::new(Some("session".into()));
+        core.dispatch_event(
+            &mut state,
+            EngineEvent::OutputProgress { chars: 14, non_ascii: 2 },
+        );
+        core.sink.flush();
+        let events = collector.0.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["kind"], "progress");
+        assert_eq!(
+            events[0]["data"],
+            serde_json::json!({ "chars": 14, "nonAscii": 2 })
+        );
     }
 
     #[tokio::test]

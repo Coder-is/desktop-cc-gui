@@ -47,6 +47,11 @@ export interface AgentThinkingProps {
   /** Engine-reported token usage for the running turn ("↑12.3k ↓412"),
    *  refreshed as the CLI reports it. */
   usage?: string | null;
+  /** Live readout rendered right after the usage figures (the chat's output
+   *  speed / quiet-time meter). A slot because it updates on its own clock;
+   *  the content renders its own `MetaItem` separator, so it can render
+   *  nothing without leaving a dangling "·". */
+  metaLive?: ReactNode;
   /** Live provider-retry progress, pre-localized (e.g. "重试中 2/5"). Shown
    *  at the end of the meta row: the CLI is backing off and will re-issue the
    *  request, so this is progress rather than a failure. */
@@ -320,8 +325,9 @@ function VariantIndicator({ variant, animated }: { variant: AgentThinkingVariant
   return <InfinityIndicator />;
 }
 
-/** One meta-row entry, preceded by the "·" separator. */
-function MetaItem({ children }: { children: ReactNode }) {
+/** One meta-row entry, preceded by the "·" separator. Exported for slot
+ *  content (`metaLive`) that must look like the built-in entries. */
+export function MetaItem({ children }: { children: ReactNode }) {
   return (
     <>
       <span aria-hidden className="text-text-tertiary">·</span>
@@ -336,6 +342,7 @@ type MetaRowProps = Pick<
   | "startedAt"
   | "durationFormatter"
   | "usage"
+  | "metaLive"
   | "model"
   | "effort"
   | "retry"
@@ -349,6 +356,7 @@ function MetaRow({
   startedAt,
   durationFormatter,
   usage,
+  metaLive,
   model,
   effort,
   retry,
@@ -356,7 +364,7 @@ function MetaRow({
   paused,
   metaExtra,
 }: MetaRowProps) {
-  if (!(showTimer || model || effort || usage || retry || metaExtra)) {
+  if (!(showTimer || model || effort || usage || metaLive || retry || metaExtra)) {
     return null;
   }
   return (
@@ -369,6 +377,7 @@ function MetaRow({
         />
       )}
       {usage && <MetaItem><span>{usage}</span></MetaItem>}
+      {metaLive}
       {model && <MetaItem><span>{model}</span></MetaItem>}
       {effort && <MetaItem><span>{effort}</span></MetaItem>}
       {metaExtra}
@@ -398,6 +407,7 @@ export function AgentThinking({
   model,
   effort,
   usage,
+  metaLive,
   retry,
   retryDetail,
   paused = false,
@@ -430,6 +440,7 @@ export function AgentThinking({
         model={model}
         effort={effort}
         usage={usage}
+        metaLive={metaLive}
         retry={retry}
         retryDetail={retryDetail}
         paused={paused}

@@ -58,6 +58,13 @@ import {
   type AskLoop,
 } from "./ask-loop";
 import { mergeUsage, parseUsage, reportedContextWindow, type ParsedUsage } from "../usage";
+import {
+  dropRunOutput,
+  estimateTextTokens,
+  estimateTokens,
+  noteRunActivity,
+  noteRunOutput,
+} from "./live-output";
 import type {
   RegisteredInternalMessageCapture,
 } from "@/features/plugins/runtime/hooks";
@@ -799,6 +806,10 @@ function onDelta(
   // Before the frame filter: a delta that is nothing but an internal frame
   // still proves the retried request is streaming again.
   if (retryingKeys.has(key)) clearRetry(key, deps);
+  // Counted raw, for the same reason: a frame is model output too.
+  if (typeof event.data === "string") {
+    noteRunOutput(event.runId, estimateTextTokens(event.data));
+  }
   const text = filterInternalFrameDelta(event.runId, event.data as string);
   if (!text) return;
   const display = streamDisplayContext(event.runId, key, event.engine, deps);
@@ -819,6 +830,9 @@ function onThinking(
 ) {
   // Content resumed: a re-issued request succeeded, so the retry chip goes.
   if (retryingKeys.has(key)) clearRetry(key, deps);
+  if (typeof event.data === "string") {
+    noteRunOutput(event.runId, estimateTextTokens(event.data));
+  }
   const display = streamDisplayContext(event.runId, key, event.engine, deps);
   bufferStreamPart(
     key,
@@ -828,6 +842,22 @@ function onThinking(
     display.effort,
   );
   scheduleDeltaFlush(deps.set);
+}
+
+/** Model output streaming unrendered (tool-call arguments before their row's
+ *  args land): only its size arrives, and only the tail indicator's live
+ *  speed / quiet-time readout uses it. */
+function onProgress(
+  event: ChatEngineEvent,
+  key: string,
+  deps: EngineEventDeps,
+) {
+  // Output resumed: a re-issued request succeeded, so the retry chip goes.
+  if (retryingKeys.has(key)) clearRetry(key, deps);
+  const data = event.data as { chars?: unknown; nonAscii?: unknown } | null;
+  const chars = typeof data?.chars === "number" ? data.chars : 0;
+  const nonAscii = typeof data?.nonAscii === "number" ? data.nonAscii : 0;
+  noteRunOutput(event.runId, estimateTokens(chars, nonAscii));
 }
 
 function onMessage(
@@ -1200,6 +1230,7 @@ const turnUsageTotals = new Map<string, ParsedUsage>();
 export function dropRunUsage(runId: string) {
   turnUsageTotals.delete(runId);
   dropStreamDisplayContext(runId);
+  dropRunOutput(runId);
 }
 
 /** Settle the stale runs routeRun reported, but only those the host no
@@ -1964,6 +1995,7 @@ function onDone(event: ChatEngineEvent, key: string, deps: EngineEventDeps) {
   // summed, which for a multi-request reply is more than its last request.
   turnUsageTotals.delete(event.runId);
   dropStreamDisplayContext(event.runId);
+  dropRunOutput(event.runId);
   const finalUsage = turnTotals
     ? mergeUsage(usageSnapshot(turnTotals), settledUsage)
     : settledUsage;
@@ -2278,6 +2310,11 @@ export function handleEngineEvents(
     if (!settled && event.kind !== "done" && event.kind !== "error" && event.kind !== "permission_denied") {
       adoptObservedRun(event, key, deps);
     }
+    // Any report proves the live run is still going: the tail indicator's
+    // quiet-time readout counts from the latest one.
+    if (!settled && event.kind !== "done" && event.kind !== "error") {
+      noteRunActivity(event.runId);
+    }
 
     switch (event.kind) {
       case "delta":
@@ -2285,6 +2322,9 @@ export function handleEngineEvents(
         break;
       case "thinking":
         onThinking(event, key, deps);
+        break;
+      case "progress":
+        onProgress(event, key, deps);
         break;
       case "message":
         if (isTool && data) {
