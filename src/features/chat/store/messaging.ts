@@ -74,6 +74,7 @@ import { engineSupportsMemory } from "@/features/bots/memory";
 import { botById } from "@/features/bots/bot-store";
 import { assembleBotPrompt, builtInBotShell } from "@/features/bots/bot-prompt";
 import { appendCommittedRows } from "./session-utils";
+import { rememberStallStop } from "./stall-watch";
 import {
   prepareSessionContributions,
   sessionContributionScope,
@@ -158,6 +159,7 @@ export function createMessagingActions(
   | "clearQueue"
   | "sendQueuedNow"
   | "interrupt"
+  | "stopStalledTurn"
   | "compactContext"
   | "refreshSessionUsage"
 > & {
@@ -1142,6 +1144,26 @@ export function createMessagingActions(
       const key = keyOfTarget(target === undefined ? get().active : target, null);
       if (!key) return;
       await interruptByKey(key);
+    },
+
+    stopStalledTurn: async (key, notice) => {
+      if (!get().bySession[key]?.streaming) return false;
+      // The stopped process may still report a shutdown diagnostic (its
+      // stderr) once the stop settled: remember the runs this stop covers so
+      // that detail goes under the notice instead of replacing it.
+      const runIds: string[] = [];
+      for (const [runId, routed] of runRouting) {
+        if (routed === key) runIds.push(runId);
+      }
+      rememberStallStop(runIds, notice);
+      await interruptByKey(key);
+      // After the stop settled: the stopped runs are marked settled by then,
+      // so their late done event cannot clear the notice. A diagnostic that
+      // landed meanwhile already carries the notice on top. A send clears it.
+      if (!get().bySession[key]?.error?.startsWith(notice)) {
+        patchSession(set, key, { error: notice });
+      }
+      return true;
     },
 
     compactContext: async (key?: string, options?: { trigger?: "manual" | "threshold" }) => {

@@ -148,6 +148,13 @@ const generalEntries: SettingsSearchEntry[] = [
   },
   {
     page: "general",
+    anchor: "stallAutoStop",
+    labelKey: "settings.stallAutoStop",
+    sectionKey: "settings.behavior",
+    keywords: ["无响应", "卡住", "没有数据", "网络", "超时", "自动停止", "stall", "timeout", "network", "unresponsive"],
+  },
+  {
+    page: "general",
     anchor: "promptHistory",
     labelKey: "settings.promptHistory",
     sectionKey: "settings.behavior",

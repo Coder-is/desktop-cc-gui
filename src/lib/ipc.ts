@@ -501,6 +501,35 @@ export interface ProviderModelList {
   endpoint: string;
 }
 
+/** What one 网络检查 found (network_check.rs `Outcome`). */
+export type NetworkCheckOutcome =
+  | "ok"
+  | "unknown_target"
+  | "proxy_unreachable"
+  | "dns"
+  | "connect"
+  | "tls"
+  | "timeout"
+  | "error";
+
+/** One 网络检查 (network_check.rs `NetworkCheck`). */
+export interface NetworkCheckResult {
+  outcome: NetworkCheckOutcome;
+  /** `host[:port]` of the request address checked; null when it could not be determined. */
+  target: string | null;
+  /** Where the address came from; null with `target`. */
+  targetSource: "channel" | "env" | "cli_config" | "default" | null;
+  /** Proxy on the route, `scheme://host:port` without credentials; null = direct. */
+  proxy: string | null;
+  /** Whether the proxy's port accepted a connection; null without a proxy. */
+  proxyReachable: boolean | null;
+  /** HTTP status the target answered with (null through a SOCKS proxy). */
+  status: number | null;
+  elapsedMs: number | null;
+  /** Why it failed, shortened; never carries credentials. */
+  detail: string | null;
+}
+
 export interface WorkspaceGroup {
   id: string;
   name: string;
@@ -637,6 +666,12 @@ export interface AppSettings {
   notifyOnError?: boolean | null;
   /** Only notify when app window/session is unfocused/background: true/absent = true (default). */
   notifyWhenUnfocusedOnly?: boolean | null;
+  /** 无响应自动停止 (设置 → 通用 → 行为): minutes without any data from a
+   *  turn that waits on the model before the desktop host stops it; 0 = never,
+   *  absent = the default (stall-watch.ts). Frontend-only: the Rust struct has
+   *  no field for it and keeps it in its flattened extras, which round-trip
+   *  unknown non-string values untouched. */
+  stallAutoStopMinutes?: number | null;
   /** 宽幕布 (设置 → 通用 → 外观): true = the chat content column fills its
    *  pane instead of the centered column (750px / 48rem by default). */
   chatWideLayout?: boolean | null;
@@ -1623,6 +1658,11 @@ export const ipc = {
   /** 拉取模型: probe the channel's /v1/models endpoint for its model list. */
   fetchProviderModels: (baseUrl: string, apiKey: string) =>
     invoke<ProviderModelList>("fetch_provider_models", { baseUrl, apiKey }),
+  /** 网络检查 for a stalled turn: the host's proxy, then the session's
+   *  channel origin through it (src-tauri/src/network_check.rs). No
+   *  credentials are sent; the result never carries any. */
+  networkCheck: (engine: string, providerId: string | null) =>
+    invoke<NetworkCheckResult>("network_check", { engine, providerId }),
   // ccpl account (desktop only; not routed over web access)
   ccplAccountStatus: () => invoke<CcplAccountStatus>("ccpl_account_status"),
   ccplTokenLogin: (form: CcplTokenForm) => invoke<CcplSession>("ccpl_token_login", { form }),

@@ -42,7 +42,7 @@ describe("estimateTokens", () => {
 describe("live output of a session's run", () => {
   it("reports nothing for a session with no routed run", () => {
     noteRunOutput("run-1", 10, T0);
-    expect(readLiveOutput(KEY, T0)).toEqual({ tokensPerSecond: null, lastActivityAt: null });
+    expect(readLiveOutput(KEY, T0)).toEqual({ tokensPerSecond: null, lastActivityAt: null, lastKind: null });
   });
 
   it("turns chunks inside the window into a rate", () => {
@@ -97,7 +97,7 @@ describe("live output of a session's run", () => {
   it("restarts the quiet clock on any report, output or not", () => {
     runRouting.set("run-1", KEY);
     noteRunActivity("run-1", T0);
-    expect(readLiveOutput(KEY, T0 + 5000)).toEqual({ tokensPerSecond: null, lastActivityAt: T0 });
+    expect(readLiveOutput(KEY, T0 + 5000)).toEqual({ tokensPerSecond: null, lastActivityAt: T0, lastKind: null });
     noteRunOutput("run-1", 0, T0 + 6000);
     expect(readLiveOutput(KEY, T0 + 7000).lastActivityAt).toBe(T0 + 6000);
   });

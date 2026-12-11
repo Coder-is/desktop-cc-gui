@@ -65,6 +65,7 @@ import {
   noteRunActivity,
   noteRunOutput,
 } from "./live-output";
+import { stallStopBanner } from "./stall-watch";
 import type {
   RegisteredInternalMessageCapture,
 } from "@/features/plugins/runtime/hooks";
@@ -2292,8 +2293,11 @@ export function handleEngineEvents(
         !state.bySession[key]?.streaming
       ) {
         // Shutdown diagnostics remain visible, but cannot restart a turn or
-        // overwrite a newer turn's state.
-        onWarn(event, key, deps);
+        // overwrite a newer turn's state. A run the stall watchdog stopped
+        // keeps its explanation on top, the diagnostic under it.
+        const stallBanner = stallStopBanner(event.runId, event.data);
+        if (stallBanner !== undefined) patchSession(deps.set, key, { error: stallBanner });
+        else onWarn(event, key, deps);
       }
       continue;
     }
@@ -2311,9 +2315,11 @@ export function handleEngineEvents(
       adoptObservedRun(event, key, deps);
     }
     // Any report proves the live run is still going: the tail indicator's
-    // quiet-time readout counts from the latest one.
+    // quiet-time readout counts from the latest one. Its kind rides along:
+    // a run that falls silent right after a `progress` chunk stopped while
+    // the model was still writing a tool call (stall check, stall-watch.ts).
     if (!settled && event.kind !== "done" && event.kind !== "error") {
-      noteRunActivity(event.runId);
+      noteRunActivity(event.runId, Date.now(), event.kind);
     }
 
     switch (event.kind) {

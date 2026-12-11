@@ -17,6 +17,7 @@ import { startPluginSystem } from "@/features/plugins";
 import { CloseConfirmDialogHost } from "@/components/dialogs";
 import { installCloseConfirm } from "@/lib/close-confirm";
 import { startShortcutRuntime } from "@/features/shortcuts/runtime";
+import { startStallWatchdog } from "@/features/chat/stall-watchdog";
 import { ShortcutsGuideModal } from "@/features/shortcuts/ShortcutsGuideModal";
 import PetOverlayApp from "@/features/pet/PetOverlayApp";
 import { PetRuntime } from "@/features/pet/PetRuntime";
@@ -68,6 +69,10 @@ function MainApp() {
   // Global keyboard-shortcut runtime: one dispatcher handler binding the
   // configured keys to registered action handlers / palette commands.
   useEffect(() => startShortcutRuntime(), []);
+  // A turn waiting on the model with no data for the configured time is
+  // stopped (设置 → 通用 → 行为 → 无响应自动停止). App-level so a turn in a
+  // background tab or behind a hidden window is watched too.
+  useEffect(() => startStallWatchdog(), []);
   // 升级后首启：版本真的前进了就把这次更新的说明开成中心页签（「新版本」标记
   // 直到用户关掉页签；每个版本只宣布一次，见 upgrade-announcement.ts）。
   useEffect(() => {

@@ -46,6 +46,11 @@ import { useChatStore } from "@/features/chat/store";
 import { setChatViewMode, useChatViewMode, type ChatViewMode } from "@/features/chat/view-mode";
 import { applyChatColumnWidth, useChatColumnWidth } from "@/features/chat/chat-column";
 import {
+  normalizeStallAutoStopMinutes,
+  setStallAutoStopMinutes,
+  STALL_AUTO_STOP_CHOICES,
+} from "@/features/chat/store/stall-watch";
+import {
   ensureNotificationPermission,
   updateCachedNotificationPreferences,
 } from "@/lib/notifications";
@@ -215,6 +220,15 @@ function useGeneralSettingsState() {
     useChatStore.getState().setThinkingAutoCollapse(autoCollapse);
     void save({ thinkingAutoCollapse: autoCollapse });
   };
+  // 无响应自动停止: the watchdog reads a cached value, so apply it there at
+  // once (stall-watch.ts); 0 = never.
+  const onStallAutoStopChange = (minutes: number) => {
+    if (!settings) return;
+    const stallAutoStopMinutes = normalizeStallAutoStopMinutes(minutes);
+    setSettings({ ...settings, stallAutoStopMinutes });
+    setStallAutoStopMinutes(stallAutoStopMinutes);
+    void save({ stallAutoStopMinutes });
+  };
   const onWideLayoutChange = (wide: boolean) => {
     if (!settings) return;
     setSettings({ ...settings, chatWideLayout: wide });
@@ -326,6 +340,7 @@ function useGeneralSettingsState() {
     onThreadLimitKeyDown,
     onSendShortcutChange,
     onThinkingAutoCollapseChange,
+    onStallAutoStopChange,
     typographyBusy,
     onTypographyChange,
     onWideLayoutChange,
@@ -809,17 +824,20 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-/** Behavior card: composer send shortcut, thinking auto-collapse, prompt
- *  history, hiding Git-ignored files in the file tree. */
+/** Behavior card: composer send shortcut, thinking auto-collapse, stalled
+ *  turn auto-stop, notifications, prompt history, hiding Git-ignored files in
+ *  the file tree. */
 function BehaviorCard({
   settings,
   onSendShortcutChange,
   onThinkingAutoCollapseChange,
+  onStallAutoStopChange,
   onNotificationPrefChange,
 }: {
   settings: AppSettings;
   onSendShortcutChange: (key: Key | null) => void;
   onThinkingAutoCollapseChange: (autoCollapse: boolean) => void;
+  onStallAutoStopChange: (minutes: number) => void;
   onNotificationPrefChange: (patch: Partial<AppSettings>) => void;
 }) {
   const { t } = useTranslation();
@@ -857,6 +875,25 @@ function BehaviorCard({
             isSelected={settings.thinkingAutoCollapse ?? true}
             onChange={onThinkingAutoCollapseChange}
           />
+        </SettingsRow>
+        <SettingsRow
+          anchor="stallAutoStop"
+          label={t("settings.stallAutoStop")}
+          description={t("settings.stallAutoStopDesc")}
+        >
+          <Select
+            aria-label={t("settings.stallAutoStop")}
+            selectedKey={String(normalizeStallAutoStopMinutes(settings.stallAutoStopMinutes))}
+            onSelectionChange={(key) => key != null && onStallAutoStopChange(Number(key))}
+            triggerClassName={SELECT_TRIGGER}
+          >
+            {STALL_AUTO_STOP_CHOICES.map((minutes) => (
+              <SelectItem key={minutes} id={String(minutes)}>
+                {t("settings.stallAutoStopAfter", { count: minutes })}
+              </SelectItem>
+            ))}
+            <SelectItem id="0">{t("settings.stallAutoStopOff")}</SelectItem>
+          </Select>
         </SettingsRow>
         <SettingsRow
           anchor="notifications"
@@ -1012,6 +1049,7 @@ export function GeneralSection() {
     onThreadLimitKeyDown,
     onSendShortcutChange,
     onThinkingAutoCollapseChange,
+    onStallAutoStopChange,
     onWideLayoutChange,
     fontBusy,
     typographyBusy,
@@ -1055,6 +1093,7 @@ export function GeneralSection() {
           settings={settings}
           onSendShortcutChange={onSendShortcutChange}
           onThinkingAutoCollapseChange={onThinkingAutoCollapseChange}
+          onStallAutoStopChange={onStallAutoStopChange}
           onNotificationPrefChange={onNotificationPrefChange}
         />
       )}

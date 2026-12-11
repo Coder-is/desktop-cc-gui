@@ -115,13 +115,15 @@ describe("live output of a turn writing a file", () => {
   it("forgets the run when it settles, and late reports do not revive it", () => {
     deliverAt(T0 + 100, [ev("progress", { chars: 40, nonAscii: 0 })]);
     expect(readLiveOutput(KEY, T0 + 100).lastActivityAt).toBe(T0 + 100);
+    // The report's kind rides along for the stall check (stall-watch.ts).
+    expect(readLiveOutput(KEY, T0 + 100).lastKind).toBe("progress");
     deliverAt(T0 + 200, [ev("done", { usage: null })]);
-    expect(readLiveOutput(KEY, T0 + 200)).toEqual({ tokensPerSecond: null, lastActivityAt: null });
+    expect(readLiveOutput(KEY, T0 + 200)).toEqual({ tokensPerSecond: null, lastActivityAt: null, lastKind: null });
 
     // Even if something routed the run to the session again, a straggler
     // after done must not have recorded anything.
     deliverAt(T0 + 300, [ev("usage", { output_tokens: 3 }), ev("progress", { chars: 40, nonAscii: 0 })]);
     runRouting.set("run-w", KEY);
-    expect(readLiveOutput(KEY, T0 + 300)).toEqual({ tokensPerSecond: null, lastActivityAt: null });
+    expect(readLiveOutput(KEY, T0 + 300)).toEqual({ tokensPerSecond: null, lastActivityAt: null, lastKind: null });
   });
 });

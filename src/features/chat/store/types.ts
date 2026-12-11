@@ -309,6 +309,10 @@ export interface ChatStore {
   clearQueue: (key?: string) => void;
   /** Stop the running turn (default: the active session). */
   interrupt: (target?: ActiveSession | null, runId?: string) => Promise<void>;
+  /** Stop a turn the stall watchdog gave up on (stall-watchdog.ts): the same
+   *  stop as `interrupt`, then `notice` takes the session's error banner.
+   *  Resolves false when the session was no longer streaming. */
+  stopStalledTurn: (key: string, notice: string) => Promise<boolean>;
   archiveSession: (session: SessionMeta) => Promise<void>;
   deleteSession: (engine: string, sessionId: string) => Promise<void>;
   pinSession: (

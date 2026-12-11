@@ -773,6 +773,19 @@ pub(super) async fn dispatch(
             let a: FetchProviderModelsArgs = parse_args(&raw)?;
             ser(crate::provider_models::fetch_provider_models(a.base_url, a.api_key).await)
         }
+        // Runs on the desktop host: it checks the host's own network and
+        // proxy, which is where the stalled run lives.
+        "network_check" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct NetworkCheckArgs {
+                engine: String,
+                #[serde(default)]
+                provider_id: Option<String>,
+            }
+            let a: NetworkCheckArgs = parse_args(&raw)?;
+            ser(crate::network_check::network_check(a.engine, a.provider_id).await)
+        }
         // settings
         "get_app_settings" => ser(crate::settings::get_app_settings()),
         "set_workspace_default_engine" => {

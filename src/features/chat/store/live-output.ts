@@ -34,6 +34,11 @@ interface RunOutput {
   tokens: number[];
   /** Last time the run reported anything at all (output, rows, cards). */
   lastActivityAt: number;
+  /** Wire kind of that last report ("delta", "progress", "message", …);
+   *  null when it was recorded without one. The stall check reads it: a run
+   *  that went quiet right after a `progress` chunk stopped mid tool call,
+   *  while the model was still writing the call's arguments. */
+  lastKind: string | null;
 }
 
 const runs = new Map<string, RunOutput>();
@@ -64,7 +69,7 @@ export function estimateTextTokens(text: string): number {
 function runOf(runId: string, now: number): RunOutput {
   let run = runs.get(runId);
   if (!run) {
-    run = { at: [], tokens: [], lastActivityAt: now };
+    run = { at: [], tokens: [], lastActivityAt: now, lastKind: null };
     runs.set(runId, run);
   }
   return run;
@@ -79,9 +84,12 @@ function prune(run: RunOutput, now: number) {
   }
 }
 
-/** The run reported something: restart its quiet clock. */
-export function noteRunActivity(runId: string, now = Date.now()): void {
-  runOf(runId, now).lastActivityAt = now;
+/** The run reported something: restart its quiet clock. `kind` is the
+ *  report's wire kind, kept for the stall check (see `RunOutput.lastKind`). */
+export function noteRunActivity(runId: string, now = Date.now(), kind: string | null = null): void {
+  const run = runOf(runId, now);
+  run.lastActivityAt = now;
+  run.lastKind = kind;
 }
 
 /** The run streamed model output worth about `tokens`. */
@@ -117,6 +125,8 @@ export interface LiveOutput {
   tokensPerSecond: number | null;
   /** Epoch ms of the run's last report; null before its first. */
   lastActivityAt: number | null;
+  /** Wire kind of that report; null before the first or when unknown. */
+  lastKind: string | null;
 }
 
 function rateOf(run: RunOutput, now: number): number | null {
@@ -139,6 +149,10 @@ export function readLiveOutput(key: string, now = Date.now()): LiveOutput {
     const run = runs.get(runId);
     if (run && (!latest || run.lastActivityAt > latest.lastActivityAt)) latest = run;
   }
-  if (!latest) return { tokensPerSecond: null, lastActivityAt: null };
-  return { tokensPerSecond: rateOf(latest, now), lastActivityAt: latest.lastActivityAt };
+  if (!latest) return { tokensPerSecond: null, lastActivityAt: null, lastKind: null };
+  return {
+    tokensPerSecond: rateOf(latest, now),
+    lastActivityAt: latest.lastActivityAt,
+    lastKind: latest.lastKind,
+  };
 }

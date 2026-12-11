@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod memory;
 pub mod metrics;
 pub mod mission;
+pub mod network_check;
 pub mod open_app;
 pub mod paths;
 pub mod pet_overlay;
@@ -449,6 +450,8 @@ pub fn run() {
             cc_switch::import_cc_switch,
             cc_switch::import_cc_switch_from_path,
             provider_models::fetch_provider_models,
+            // 网络检查（对话长时间没数据时）
+            network_check::network_check,
             // ccpl 账号（只给桌面窗口，不进 web/dispatch.rs）
             ccpl_account::ccpl_account_status,
             ccpl_account::ccpl_token_login,
