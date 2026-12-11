@@ -4,6 +4,7 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
+import Ellipsis from "lucide-react/dist/esm/icons/ellipsis";
 import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import FolderSymlink from "lucide-react/dist/esm/icons/folder-symlink";
 import GitBranch from "lucide-react/dist/esm/icons/git-branch";
@@ -11,8 +12,8 @@ import Menu from "lucide-react/dist/esm/icons/menu";
 import Pencil from "lucide-react/dist/esm/icons/pencil";
 import Pin from "lucide-react/dist/esm/icons/pin";
 import Plus from "lucide-react/dist/esm/icons/plus";
+import SquarePen from "lucide-react/dist/esm/icons/square-pen";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2";
-import X from "lucide-react/dist/esm/icons/x";
 import { EngineIcon } from "@/components/foundations/icons/engine-icon";
 import { WorkspaceAvatar } from "@/components/application/ai-chat/workspace-avatar";
 import { paginateThreads } from "@/components/application/ai-chat/repo-pagination";
@@ -138,8 +139,10 @@ function ThreadHoverActions({
   );
 }
 
-/** Chat row under an open repo — indented 36px, relative-time chip on the
- *  right, hover action icons (pin / rename / delete; archive lives in the
+/** Chat row — under an open repo it is indented 36px (`indent="tree"`), in
+ *  the flat 最近 list it starts at the section edge (`indent="flat"`). The
+ *  relative time sits at the right as plain tertiary text and yields to the
+ *  hover action icons (pin / rename / delete; archive lives in the
  *  right-click menu only). */
 function ThreadItem({
   id,
@@ -152,11 +155,14 @@ function ThreadItem({
   retrying = false,
   unseen = false,
   isDraft = false,
+  workspaceLabel,
+  indent = "tree",
   tabIndex,
   onSelect,
   onAction,
   onContextMenu,
 }: AiChatThread & {
+  indent?: ThreadIndent;
   tabIndex?: number;
   onSelect?: (id: string) => void;
   onAction?: (id: string, action: ThreadAction) => void;
@@ -177,7 +183,8 @@ function ThreadItem({
         id && onContextMenu ? (event) => onContextMenu(event, id) : undefined
       }
       className={cx(
-        "group flex w-full cursor-pointer items-center gap-2.5 rounded-2lg py-[5px] pr-2 pl-9 transition-colors duration-150 ease",
+        "group flex w-full cursor-pointer items-center gap-2.5 rounded-2lg py-[5px] pr-2 transition-colors duration-150 ease",
+        indent === "tree" ? "pl-9" : "pl-2",
         isSelected ? "bg-background-secondary-hover" : "hover:bg-background-secondary-hover",
       )}
     >
@@ -200,10 +207,11 @@ function ThreadItem({
         )}
         <ThreadStatusDot streaming={streaming} retrying={retrying} unseen={unseen} />
         {/* Native title tooltip: hover a moment to read the full title when
-            the row truncates it (same pattern as the repo row below). */}
+            the row truncates it (same pattern as the repo row below); flat
+            rows add the workspace they belong to. */}
         <span
           className="min-w-0 flex-1 truncate text-body-2-medium text-text-secondary"
-          title={label}
+          title={workspaceLabel ? `${label} · ${workspaceLabel}` : label}
         >
           {pinned && (
             <Pin
@@ -219,7 +227,7 @@ function ThreadItem({
         <ThreadHoverActions id={id} pinned={pinned} isDraft={isDraft} onAction={onAction} />
       )}
       {time ? (
-        <span className="inline-flex shrink-0 items-center justify-center rounded-sm bg-background-tertiary-default px-1 py-px text-caption-2-medium whitespace-nowrap text-text-secondary group-hover:hidden">
+        <span className="shrink-0 text-caption-2-medium whitespace-nowrap text-text-tertiary group-hover:hidden">
           {time}
         </span>
       ) : null}
@@ -227,48 +235,22 @@ function ThreadItem({
   );
 }
 
-/**
- * Curved tree connector (Figma "Vector 132"): a vertical guide dropping from
- * the repo's folder icon with a rounded elbow into each thread row.
- */
-function TreeConnector({ count }: { count: number }) {
-  // Rows are 28px tall (py-[5px] + 18px line-height) with a 2px gap,
-  // and the container's pt-0.5 pushes the first row down 2px.
-  const rowPitch = 30; // 28px row + 2px gap
-  const firstCenter = 16; // 2px container padding + half of the 28px row
-  const height = firstCenter + rowPitch * (count - 1) + 1;
-  return (
-    <svg
-      aria-hidden
-      width="12"
-      height={height}
-      viewBox={`0 0 12 ${height}`}
-      fill="none"
-      className="pointer-events-none absolute top-0 left-[16.5px] text-foreground-icon-quaternary"
-    >
-      {Array.from({ length: count }, (_, i) => {
-        const y = firstCenter + rowPitch * i;
-        return (
-          <path
-            key={y}
-            d={`M0.5 0 V${y - 5} Q0.5 ${y} 5.5 ${y} H11.5`}
-            stroke="currentColor"
-            strokeWidth="1"
-          />
-        );
-      })}
-    </svg>
-  );
-}
+/** Left inset of a chat row: nested under a repo, or flush in 最近. */
+type ThreadIndent = "tree" | "flat";
 
 /** Immediate drag entry attached to a repo row's grip handle. */
 interface DragHandleProps {
   onPointerDown: (event: ReactPointerEvent) => void;
 }
 
-/** The repo row itself: merged folder/reorder-grip button, label, hover
- *  actions (new session / remove) and the thread count chip. Right-click
- *  bubbles to the workspace context menu via `onContextMenu`. */
+/** Shared look of the small icon buttons revealed on row hover. */
+const rowActionClasses =
+  "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-secondary transition-colors duration-150 hover:bg-background-tertiary-hover/55 hover:text-foreground-icon-primary";
+
+/** The repo row itself: merged folder/reorder-grip button, label and the
+ *  Codex-style hover actions — 「⋯」 (the workspace menu, anchored under the
+ *  button) and 新建会话. Right-click bubbles to the same menu via
+ *  `onContextMenu`. */
 function RepoHeaderRow({
   repo,
   expanded,
@@ -278,7 +260,7 @@ function RepoHeaderRow({
   dragDownPos,
   onToggleOpen,
   onNewSession,
-  onRemove,
+  onOpenMenu,
   onContextMenu,
 }: {
   repo: AiChatRepo;
@@ -292,7 +274,8 @@ function RepoHeaderRow({
   dragDownPos: { current: { x: number; y: number } | null };
   onToggleOpen: () => void;
   onNewSession?: (id: string) => void;
-  onRemove?: (id: string) => void;
+  /** 「⋯」button: open the workspace menu at the given viewport point. */
+  onOpenMenu?: (event: ReactMouseEvent<HTMLElement>, anchor: { x: number; y: number }) => void;
   onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
 }) {
   const { t } = useTranslation();
@@ -390,7 +373,23 @@ function RepoHeaderRow({
         )}
       </button>
       {hasHoverActions && (
-        <span className="ml-auto hidden shrink-0 items-center gap-1.5 group-hover:inline-flex">
+        <span className="ml-auto hidden shrink-0 items-center gap-1 group-hover:inline-flex group-has-[:focus-visible]:inline-flex">
+          {repo.id && onOpenMenu && (
+            <button
+              type="button"
+              aria-label={t("chat.workspaceMoreActions")}
+              title={t("chat.workspaceMoreActions")}
+              aria-haspopup="menu"
+              onClick={(event) => {
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                onOpenMenu(event, { x: rect.left, y: rect.bottom + 4 });
+              }}
+              className={rowActionClasses}
+            >
+              <Ellipsis className="size-4" aria-hidden />
+            </button>
+          )}
           {repo.id && onNewSession && (
             <button
               type="button"
@@ -400,35 +399,13 @@ function RepoHeaderRow({
                 event.stopPropagation();
                 onNewSession(repo.id!);
               }}
-              className="cursor-pointer text-foreground-icon-secondary hover:text-foreground-icon-primary"
+              className={rowActionClasses}
             >
-              <Plus className="size-4" aria-hidden />
-            </button>
-          )}
-          {repo.id && onRemove && (
-            <button
-              type="button"
-              aria-label={t("chat.removeWorkspace")}
-              title={t("chat.removeWorkspace")}
-              onClick={(event) => {
-                event.stopPropagation();
-                onRemove(repo.id!);
-              }}
-              className="cursor-pointer text-foreground-icon-secondary hover:text-foreground-icon-primary"
-            >
-              <X className="size-4" aria-hidden />
+              <SquarePen className="size-3.5" aria-hidden />
             </button>
           )}
         </span>
       )}
-      <span
-        className={cx(
-          "text-caption-2-medium text-text-tertiary",
-          hasHoverActions ? "group-hover:hidden" : "ml-auto",
-        )}
-      >
-        {repo.threads.length}
-      </span>
     </div>
   );
 }
@@ -519,9 +496,9 @@ function WorktreeChildRow({
             event.stopPropagation();
             onNewSession(repo.id!);
           }}
-          className="hidden shrink-0 cursor-pointer items-center text-foreground-icon-secondary group-hover:inline-flex hover:text-foreground-icon-primary"
+          className={cx(rowActionClasses, "hidden group-hover:inline-flex group-has-[:focus-visible]:inline-flex")}
         >
-          <Plus className="size-4" aria-hidden />
+          <SquarePen className="size-3.5" aria-hidden />
         </button>
       )}
     </div>
@@ -769,14 +746,15 @@ function RepoThreadList({
   );
 }
 
-/** Paged thread rows with the tree connector and the show-more/fewer
- *  pagination buttons. The parent keeps this instance mounted throughout
- *  the close animation, then unmounts it; the next expand therefore starts
- *  at page 0 without changing page or connector height mid-collapse. */
-function PagedThreadList({
+/** Paged thread rows with the show-more/fewer pagination buttons. The parent
+ *  keeps this instance mounted throughout the close animation, then unmounts
+ *  it; the next expand therefore starts at page 0 without changing page
+ *  mid-collapse. Shared by repo thread lists and the flat 最近 section. */
+export function PagedThreadList({
   expanded,
   threads,
   threadLimit,
+  indent = "tree",
   activeThreadId,
   onThreadSelect,
   onThreadAction,
@@ -785,6 +763,7 @@ function PagedThreadList({
   expanded: boolean;
   threads: AiChatThread[];
   threadLimit?: number;
+  indent?: ThreadIndent;
   activeThreadId?: string;
   onThreadSelect?: (id: string) => void;
   onThreadAction?: (id: string, action: ThreadAction) => void;
@@ -802,15 +781,17 @@ function PagedThreadList({
     if (expanded) setPage(0);
   }
   const { visibleThreads, hiddenCount } = paginateThreads(threads, threadLimit, page);
-  const pageButtonClasses =
-    "flex w-full cursor-pointer items-center rounded-2lg py-[5px] pr-2 pl-4 text-caption-1-medium text-text-tertiary transition-colors duration-150 ease hover:bg-background-secondary-hover hover:text-text-secondary";
+  const pageButtonClasses = cx(
+    "flex w-full cursor-pointer items-center rounded-2lg py-[5px] pr-2 text-caption-1-medium text-text-tertiary transition-colors duration-150 ease hover:bg-background-secondary-hover hover:text-text-secondary",
+    indent === "tree" ? "pl-9" : "pl-2",
+  );
   return (
-    <div className="relative flex w-full flex-col gap-0.5 pt-0.5">
-      <TreeConnector count={visibleThreads.length} />
+    <div className="flex w-full flex-col gap-0.5 pt-0.5">
       {visibleThreads.map((thread) => (
         <ThreadItem
           key={thread.id ?? thread.label}
           {...thread}
+          indent={indent}
           isSelected={thread.id ? thread.id === activeThreadId : thread.isSelected}
           onSelect={onThreadSelect}
           onAction={onThreadAction}
@@ -840,8 +821,8 @@ function PagedThreadList({
 }
 
 /** Expandable repo folder: clicking the row (or the folder icon) toggles the
- *  thread list; row hover reveals per-row actions — new session, drag
- *  handle (press to reorder, no long-press), remove. */
+ *  thread list; row hover reveals the drag handle (press to reorder, no
+ *  long-press) and the 「⋯」 / 新建会话 actions. */
 export function RepoItem({
   repo,
   open,
@@ -850,8 +831,8 @@ export function RepoItem({
   onThreadSelect,
   onThreadAction,
   onThreadContextMenu,
-  onRemove,
   onNewSession,
+  onOpenMenu,
   onContextMenu,
   onRepoContextMenu,
   onNewWorktree,
@@ -869,9 +850,10 @@ export function RepoItem({
   onThreadAction?: (id: string, action: ThreadAction) => void;
   /** Right-click on a thread row: opens the thread context menu. */
   onThreadContextMenu?: (event: ReactMouseEvent<HTMLElement>, id: string) => void;
-  onRemove?: (id: string) => void;
-  /** Per-row + button: start a new chat in this workspace. */
+  /** Per-row 新建会话 button: start a new chat in this workspace. */
   onNewSession?: (id: string) => void;
+  /** Per-row 「⋯」 button: open the workspace menu under the button. */
+  onOpenMenu?: (event: ReactMouseEvent<HTMLElement>, anchor: { x: number; y: number }) => void;
   /** Right-click on the repo header row: opens the workspace menu. */
   onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
   /** Right-click on a worktree child row: same menu, worktree entries. */
@@ -890,7 +872,7 @@ export function RepoItem({
   const expanded = open;
   const toggleOpen = useCallback(() => onToggleOpen?.(), [onToggleOpen]);
   const hasHoverActions = Boolean(
-    (repo.id && onNewSession) || dragHandleProps || (repo.id && onRemove),
+    (repo.id && onNewSession) || dragHandleProps || (repo.id && onOpenMenu),
   );
 
   return (
@@ -904,7 +886,7 @@ export function RepoItem({
         dragDownPos={dragDownPos}
         onToggleOpen={toggleOpen}
         onNewSession={onNewSession}
-        onRemove={onRemove}
+        onOpenMenu={onOpenMenu}
         onContextMenu={onContextMenu}
       />
       <RepoThreadList

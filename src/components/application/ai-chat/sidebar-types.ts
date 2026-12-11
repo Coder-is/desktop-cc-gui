@@ -16,6 +16,9 @@ export interface AiChatThread {
   unseen?: boolean;
   /** Pending tab: no native file exists yet, so only split/delete apply. */
   isDraft?: boolean;
+  /** Owning workspace's display name — set on 最近 rows, which list chats
+   *  from every workspace (shown in the row tooltip). */
+  workspaceLabel?: string;
 }
 
 export interface AiChatRepo {

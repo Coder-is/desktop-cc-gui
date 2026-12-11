@@ -55,10 +55,11 @@ export function quotaLine(t: (key: string, options?: Record<string, unknown>) =>
 }
 
 /**
- * Sidebar footer account entry (replaces the bare 设置 row): avatar + name,
- * opening a menu with 个人资料 / 设置 / 退出登录 (or 登录 / 注册 when signed
- * out). Reads only the saved account and the last fetched quota — opening
- * the menu never calls the server.
+ * Sidebar footer account entry (replaces the bare 设置 row): just the avatar
+ * — the name lives in the tooltip and the menu header — opening a menu with
+ * 个人资料 / 设置 / 退出登录 (or 登录 / 注册 when signed out). Reads only the
+ * saved account and the last fetched quota — opening the menu never calls
+ * the server.
  */
 export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { t } = useTranslation();
@@ -88,20 +89,26 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
     }
   };
   const line = signedIn ? quotaLine(t, quota) : null;
+  const triggerLabel = signedIn ? t("account.menuLabel", { name }) : t("account.signInOrRegister");
 
   return (
     <Dropdown isOpen={open} onOpenChange={setOpen}>
       <DropdownTrigger
-        aria-label={signedIn ? t("account.menuLabel", { name }) : t("account.signInOrRegister")}
-        className="flex w-full items-center gap-2 rounded-2lg p-2 transition-colors duration-150 ease hover:bg-background-secondary-hover"
+        aria-label={triggerLabel}
+        className="flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ease hover:bg-background-secondary-hover"
       >
-        {signedIn ? (
-          <AccountAvatar name={name} />
-        ) : (
-          <CircleUser className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
-        )}
-        <span className="truncate text-body-2-medium text-text-secondary">
-          {signedIn ? name : t("account.signInOrRegister")}
+        {/* The visible row is only the avatar, so the name (or 登录 / 注册)
+            stays reachable on hover. The react-aria trigger drops `title`,
+            hence the full-size inner span carrying it. */}
+        <span
+          title={signedIn ? name : t("account.signInOrRegister")}
+          className="flex size-full items-center justify-center"
+        >
+          {signedIn ? (
+            <AccountAvatar name={name} />
+          ) : (
+            <CircleUser className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+          )}
         </span>
       </DropdownTrigger>
       <DropdownPopover aria-label={t("account.title")} placement="top start" offset={6}>

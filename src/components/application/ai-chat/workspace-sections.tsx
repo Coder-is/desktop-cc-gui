@@ -1,6 +1,6 @@
 "use client";
 
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
@@ -13,8 +13,8 @@ import {
 import { ARCHIVED_SECTION_ID } from "@/components/application/ai-chat/use-sidebar-state";
 import { isWeb } from "@/lib/platform";
 import { Input } from "@/components/base/input/input";
-import { RepoItem, SidebarDisclosure } from "@/components/application/ai-chat/repo-tree";
-import type { AiChatRepo, AiChatRepoSection, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
+import { PagedThreadList, RepoItem, SidebarDisclosure } from "@/components/application/ai-chat/repo-tree";
+import type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
 import { cx } from "@/utils/cx";
 
 /** Drop-target container chrome: the drag layer marks the hovered section
@@ -23,6 +23,53 @@ const dropTargetClasses = cx(
   "flex w-full flex-col rounded-2lg transition-colors duration-150",
   "data-[drop-hover=true]:bg-background-secondary-hover data-[drop-hover=true]:ring-1 data-[drop-hover=true]:ring-border-button-active",
 );
+
+/** Chats the 最近 section lists before its 加载更多 row. */
+const RECENTS_LIMIT = 10;
+
+/** Codex-style top-level section title (工作区 › / 最近 ›): a small tertiary
+ *  label whose chevron turns down while the section is open; clicking it
+ *  folds the whole section. `action` sits at the row end (工作区's add
+ *  button). `dropTarget` makes the title accept a dragged workspace row
+ *  (the ungrouped block, value ""). */
+export function SidebarSectionHeader({
+  label,
+  collapsed,
+  onToggle,
+  action,
+  dropTarget,
+}: {
+  label: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  action?: ReactNode;
+  dropTarget?: string;
+}) {
+  return (
+    <div
+      data-sidebar-section-header
+      {...(dropTarget !== undefined ? { [WORKSPACE_DROP_TARGET_ATTR]: dropTarget } : {})}
+      className="flex w-full items-center gap-1 rounded-2lg transition-colors duration-150 data-[drop-hover=true]:bg-background-secondary-hover data-[drop-hover=true]:ring-1 data-[drop-hover=true]:ring-border-button-active"
+    >
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-caption-1-medium text-text-tertiary transition-colors duration-150 hover:text-text-secondary"
+      >
+        <span className="truncate">{label}</span>
+        <ChevronRight
+          className={cx(
+            "size-3.5 shrink-0 transition-transform duration-150",
+            !collapsed && "rotate-90",
+          )}
+          aria-hidden
+        />
+      </button>
+      {action}
+    </div>
+  );
+}
 
 /** Workspace group header (› name): click toggles the group's
  *  repo list; collapsed state is owned (and persisted) by the sidebar. */
@@ -173,12 +220,16 @@ export function ArchivedSection({
   );
 }
 
-/** Workspaces section: header with the add button + the sortable repo tree.
- *  With workspace groups configured, repos render under collapsible group
- *  headers (工作区二级分类); otherwise the flat list renders unchanged. */
+/** Workspaces section: the collapsible 工作区 › title with the add button,
+ *  then the sortable repo tree. With workspace groups configured, repos
+ *  render under collapsible group headers (工作区二级分类); otherwise the
+ *  flat list renders unchanged. `children` (已归档, the empty hint) fold
+ *  away with the tree. */
 export function WorkspaceSection({
   repos,
   sections,
+  collapsed = false,
+  onToggleCollapsed,
   collapsedGroups,
   isRepoExpanded,
   onToggleRepo,
@@ -187,21 +238,25 @@ export function WorkspaceSection({
   onThreadAction,
   onThreadContextMenu,
   onAddWorkspace,
-  onRemoveWorkspace,
   onNewSessionInWorkspace,
   onNewWorktree,
   onReorderWorkspaces,
   onToggleGroup,
   onRepoContextMenu,
+  onRepoMenuButton,
   onWorkspaceDragActiveChange,
   onDropWorkspaceToSection,
   creatingGroup = false,
   onCreateGroup,
   onCreateGroupCancel,
+  children,
 }: {
   repos: AiChatRepo[];
   /** Grouped repo tree; absent/empty = legacy flat list. */
   sections?: AiChatRepoSection[];
+  /** The whole section is folded under its title (persisted by the sidebar). */
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   collapsedGroups: Set<string>;
   /** Sidebar-owned so expansion survives restarts. */
   isRepoExpanded: (repo: AiChatRepo) => boolean;
@@ -212,7 +267,6 @@ export function WorkspaceSection({
   /** Right-click on a thread row (thread context menu). */
   onThreadContextMenu?: (event: ReactMouseEvent<HTMLElement>, threadId: string) => void;
   onAddWorkspace?: () => void;
-  onRemoveWorkspace?: (id: string) => void;
   onNewSessionInWorkspace?: (id: string) => void;
   /** WORKTREES group ＋ / context-menu entry: open the create dialog. */
   onNewWorktree?: (workspaceId: string) => void;
@@ -220,6 +274,12 @@ export function WorkspaceSection({
   onToggleGroup?: (groupId: string) => void;
   /** Right-click on a repo header row (workspace context menu). */
   onRepoContextMenu?: (event: ReactMouseEvent<HTMLElement>, workspaceId: string) => void;
+  /** A repo row's「⋯」button: the same menu, anchored under the button. */
+  onRepoMenuButton?: (
+    event: ReactMouseEvent<HTMLElement>,
+    workspaceId: string,
+    anchor: { x: number; y: number },
+  ) => void;
   onWorkspaceDragActiveChange?: (active: boolean) => void;
   /** Drop of a workspace row onto a section container (group id, the
    *  archived sentinel, or null = ungrouped). */
@@ -231,6 +291,7 @@ export function WorkspaceSection({
    *  open, or null when the name was accepted. */
   onCreateGroup?: (name: string) => string | null;
   onCreateGroupCancel?: () => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const hasGroups = Boolean(sections?.some((section) => section.id !== null));
@@ -274,14 +335,18 @@ export function WorkspaceSection({
         renderItem={(repo, drag) => (
           <RepoItem
             repo={repo}
-            open={!groupCollapsed && isRepoExpanded(repo)}
+            open={!groupCollapsed && !collapsed && isRepoExpanded(repo)}
             onToggleOpen={() => onToggleRepo(repo)}
             activeThreadId={activeThreadId}
             onThreadSelect={onThreadSelect}
             onThreadAction={onThreadAction}
             onThreadContextMenu={onThreadContextMenu}
-            onRemove={onRemoveWorkspace}
             onNewSession={onNewSessionInWorkspace}
+            onOpenMenu={
+              onRepoMenuButton && repo.id
+                ? (event, anchor) => onRepoMenuButton(event, repo.id!, anchor)
+                : undefined
+            }
             onNewWorktree={onNewWorktree}
             onRepoContextMenu={onRepoContextMenu}
             isRepoExpanded={isRepoExpanded}
@@ -301,67 +366,121 @@ export function WorkspaceSection({
   };
 
   return (
-    <div className="flex w-full flex-col gap-2.5">
-      <div
-        {...{ [WORKSPACE_DROP_TARGET_ATTR]: "" }}
-        className="flex w-full items-center justify-between rounded-2lg transition-colors duration-150 data-[drop-hover=true]:bg-background-secondary-hover data-[drop-hover=true]:ring-1 data-[drop-hover=true]:ring-border-button-active"
-      >
-        <span className="text-body-2-medium text-text-secondary">
-          {t("chat.workspaces")}
-        </span>
-        {!isWeb && (
-          <button
-            type="button"
-            aria-label={t("chat.addWorkspace")}
-            title={t("chat.addWorkspaceHint")}
-            onClick={onAddWorkspace}
-            className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground-icon-secondary transition-colors duration-150 hover:bg-background-tertiary-hover/55 hover:text-foreground-icon-primary"
-          >
-            <FolderPlus className="size-4" aria-hidden />
-          </button>
-        )}
-      </div>
-      {!hasGroups && renderRepoList(repos, null)}
-      {hasGroups &&
-        sections!.map((section) =>
-          section.id === null ? (
-            <div key="ungrouped" {...{ [WORKSPACE_DROP_TARGET_ATTR]: "" }} className={dropTargetClasses}>
-              {renderRepoList(section.repos, null)}
-            </div>
-          ) : (
-            // Empty groups stay visible: the sidebar is where groups are
-            // created now, so a fresh group must show up before it has
-            // members.
-            <div key={section.id} {...{ [WORKSPACE_DROP_TARGET_ATTR]: section.id }} className={dropTargetClasses}>
-              <GroupHeaderRow
-                name={section.name}
-                collapsed={collapsedGroups.has(section.id)}
-                onToggle={() => onToggleGroup?.(section.id!)}
-              />
-              {/* keepMounted: a collapsed group keeps its rows in the DOM so
-                  re-expanding does not recreate the row avatars (a fresh
-                  `<img>` flashes the folder glyph before its first paint).
-                  Thread lists still fold shut inside the hidden rows. */}
-              <SidebarDisclosure
-                expanded={!collapsedGroups.has(section.id)}
-                keepMounted
-              >
-                {renderRepoList(
-                  section.repos,
-                  section.id,
-                  collapsedGroups.has(section.id),
-                )}
-              </SidebarDisclosure>
-            </div>
-          ),
-        )}
-      {creatingGroup && onCreateGroup && (
-        <GroupComposerRow
-          placeholder={t("settings.newGroupPlaceholder")}
-          onCommit={onCreateGroup}
-          onCancel={onCreateGroupCancel ?? (() => {})}
+    <div className="flex w-full flex-col gap-1">
+      <SidebarSectionHeader
+        label={t("chat.workspaces")}
+        collapsed={collapsed}
+        onToggle={() => onToggleCollapsed?.()}
+        dropTarget=""
+        action={
+          !isWeb && onAddWorkspace ? (
+            <button
+              type="button"
+              aria-label={t("chat.addWorkspace")}
+              title={t("chat.addWorkspaceHint")}
+              onClick={onAddWorkspace}
+              className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-secondary transition-colors duration-150 hover:bg-background-tertiary-hover/55 hover:text-foreground-icon-primary"
+            >
+              <FolderPlus className="size-4" aria-hidden />
+            </button>
+          ) : undefined
+        }
+      />
+      {/* keepMounted for the same reason as the groups below: folding the
+          whole section must not recreate the row avatars on re-expand. */}
+      <SidebarDisclosure expanded={!collapsed} keepMounted>
+        <div className="flex w-full flex-col gap-2.5">
+          {!hasGroups && repos.length > 0 && (
+            <div className="flex w-full flex-col">{renderRepoList(repos, null)}</div>
+          )}
+          {hasGroups &&
+            sections!.map((section) =>
+              section.id === null ? (
+                <div key="ungrouped" {...{ [WORKSPACE_DROP_TARGET_ATTR]: "" }} className={dropTargetClasses}>
+                  {renderRepoList(section.repos, null)}
+                </div>
+              ) : (
+                // Empty groups stay visible: the sidebar is where groups are
+                // created now, so a fresh group must show up before it has
+                // members.
+                <div key={section.id} {...{ [WORKSPACE_DROP_TARGET_ATTR]: section.id }} className={dropTargetClasses}>
+                  <GroupHeaderRow
+                    name={section.name}
+                    collapsed={collapsedGroups.has(section.id)}
+                    onToggle={() => onToggleGroup?.(section.id!)}
+                  />
+                  {/* keepMounted: a collapsed group keeps its rows in the DOM so
+                      re-expanding does not recreate the row avatars (a fresh
+                      `<img>` flashes the folder glyph before its first paint).
+                      Thread lists still fold shut inside the hidden rows. */}
+                  <SidebarDisclosure
+                    expanded={!collapsedGroups.has(section.id)}
+                    keepMounted
+                  >
+                    {renderRepoList(
+                      section.repos,
+                      section.id,
+                      collapsedGroups.has(section.id),
+                    )}
+                  </SidebarDisclosure>
+                </div>
+              ),
+            )}
+          {creatingGroup && onCreateGroup && (
+            <GroupComposerRow
+              placeholder={t("settings.newGroupPlaceholder")}
+              onCommit={onCreateGroup}
+              onCancel={onCreateGroupCancel ?? (() => {})}
+            />
+          )}
+          {children}
+        </div>
+      </SidebarDisclosure>
+    </div>
+  );
+}
+
+/** 最近: every visible workspace's chats in one list, newest first (the
+ *  caller sorts), `RECENTS_LIMIT` rows before 加载更多. Rows behave exactly
+ *  like the tree's (select, hover actions, right-click menu, drag to split)
+ *  and name their workspace in the tooltip. Collapsible like 工作区. */
+export function RecentSection({
+  threads,
+  collapsed,
+  onToggle,
+  activeThreadId,
+  onThreadSelect,
+  onThreadAction,
+  onThreadContextMenu,
+}: {
+  threads: AiChatThread[];
+  collapsed: boolean;
+  onToggle: () => void;
+  activeThreadId?: string;
+  onThreadSelect?: (id: string) => void;
+  onThreadAction?: (id: string, action: ThreadAction) => void;
+  onThreadContextMenu?: (event: ReactMouseEvent<HTMLElement>, threadId: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex w-full flex-col gap-1" data-sidebar-recents>
+      <SidebarSectionHeader
+        label={t("chat.recentSessions")}
+        collapsed={collapsed}
+        onToggle={onToggle}
+      />
+      <SidebarDisclosure expanded={!collapsed}>
+        <PagedThreadList
+          expanded={!collapsed}
+          threads={threads}
+          threadLimit={RECENTS_LIMIT}
+          indent="flat"
+          activeThreadId={activeThreadId}
+          onThreadSelect={onThreadSelect}
+          onThreadAction={onThreadAction}
+          onThreadContextMenu={onThreadContextMenu}
         />
-      )}
+      </SidebarDisclosure>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { WorkspaceEngineDialog } from "./WorkspaceEngineDialog";
+import { AddWorkspaceDialog } from "./AddWorkspaceDialog";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import { ConfirmDialog, ConfirmPopover, PromptDialog } from "@/components/dialogs";
@@ -20,6 +21,8 @@ export type ChatPageDialog =
   | { kind: "delete"; session: SessionMeta; anchor?: { x: number; y: number } }
   | { kind: "removeWorkspace"; workspaceId: string }
   | { kind: "workspaceAlias"; workspaceId: string }
+  /** 侧栏「工作区 ›」的添加按钮：名称 + 来源文件夹（Codex 式）。 */
+  | { kind: "addWorkspace" }
   /** 新建 worktree（目标是该 id 对应的父仓库工作区）。 */
   | { kind: "createWorktree"; workspaceId: string }
   /** 删除 worktree 子工作区的分级确认。 */
@@ -85,6 +88,7 @@ export function ChatPageDialogs({
           onCancel={onClose}
         />
       )}
+      {dialog?.kind === "addWorkspace" && <AddWorkspaceDialog onClose={onClose} />}
       {dialog?.kind === "workspaceAlias" && (
         <PromptDialog
           allowEmpty

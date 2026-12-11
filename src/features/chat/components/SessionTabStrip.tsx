@@ -1,5 +1,5 @@
 import Globe from "lucide-react/dist/esm/icons/globe";
-import MessageSquarePlus from "lucide-react/dist/esm/icons/message-square-plus";
+import SquarePen from "lucide-react/dist/esm/icons/square-pen";
 import Plus from "lucide-react/dist/esm/icons/plus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -72,7 +72,7 @@ function NewTabMenu({
         {
           id: "new-session",
           label: t("chat.newSession"),
-          icon: <MessageSquarePlus className="size-4" aria-hidden />,
+          icon: <SquarePen className="size-4" aria-hidden />,
           onSelect: onNew,
         },
         {

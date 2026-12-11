@@ -28,6 +28,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
     addWorkspace: vi.fn(async () => {}),
     listWorkspaces: vi.fn(async () => []),
     setWorkspacePinned: vi.fn(async () => {}),
+    setWorkspaceGroup: vi.fn(async () => {}),
     revealInFileManager: vi.fn(async () => {}),
 
   
@@ -80,6 +81,7 @@ let container: HTMLDivElement;
 let root: Root;
 let captured: AiChatRepo[];
 let sidebar: ReturnType<typeof useChatSidebar>;
+let dialogs: unknown[] = [];
 
 function Harness() {
   const streaming = useChatStore((s) => s.streamingByKey["codex/s-1"] === true);
@@ -90,7 +92,9 @@ function Harness() {
     threadRetrying: [retrying],
     collapseSidebarOnMobile: () => {},
     composerInputRef: { current: null },
-    setDialog: () => {},
+    setDialog: (dialog) => {
+      dialogs.push(dialog);
+    },
   });
   captured = sidebar.repos;
   return null;
@@ -243,6 +247,67 @@ describe("useChatSidebar repo mapping", () => {
     expect(captured.map((r) => r.id)).toEqual(["wt1"]);
     expect(captured[0]?.worktrees).toBeUndefined();
     expect(captured[0]?.label).toBe("pr-1842-fix-crash");
+  });
+
+  it("最近：跨工作区按更新时间倒序（不看置顶），排除已归档/未登记工作区与待发新对话，带工作区显示名", async () => {
+    const B = { ...WS, id: "w2", path: "/ws/b", name: "b", sortOrder: 1 } as Workspace;
+    const C = { ...WS, id: "w3", path: "/ws/c", name: "c", sortOrder: 2 } as Workspace;
+    const WT = {
+      ...WS,
+      id: "wt1",
+      path: "/ws/a-worktrees/fix",
+      name: "fix",
+      sortOrder: 3,
+      kind: "worktree",
+      parentId: "w1",
+      meta: { worktree: { branch: "fix-crash" } },
+    } as Workspace;
+    await act(async () => {
+      useChatStore.setState({
+        workspaces: [WS, B, C, WT],
+        workspaceAliases: { w2: "支付后端" },
+        archivedWorkspaces: ["w3"],
+        openTabs: [{ engine: "codex", sessionId: null, workspacePath: "/ws/a" }],
+        sessions: [
+          { ...SESSION, sessionId: "old-pinned", updatedAt: 10, pinned: true },
+          { ...SESSION, sessionId: "newest", workspacePath: "/ws/b", updatedAt: 40 },
+          { ...SESSION, sessionId: "archived-ws", workspacePath: "/ws/c", updatedAt: 50 },
+          { ...SESSION, sessionId: "unregistered", workspacePath: "/elsewhere", updatedAt: 60 },
+          { ...SESSION, sessionId: "in-worktree", workspacePath: WT.path, updatedAt: 30 },
+          { ...SESSION, sessionId: "middle", updatedAt: 20, customTitle: "改过的标题" },
+        ],
+      });
+    });
+    expect(sidebar.recents.map((t) => t.id)).toEqual([
+      "codex/newest",
+      "codex/in-worktree",
+      "codex/middle",
+      "codex/old-pinned",
+    ]);
+    expect(sidebar.recents.map((t) => t.workspaceLabel)).toEqual(["支付后端", "fix-crash", "a", "a"]);
+    expect(sidebar.recents[2]).toMatchObject({ label: "改过的标题", engine: "codex" });
+    expect(sidebar.recents[3]).toMatchObject({ pinned: true });
+    expect(sidebar.recents.some((t) => t.isDraft)).toBe(false);
+  });
+
+  it("移到分组 › 新建分组…：建好分组后把该工作区移进去", async () => {
+    let error: string | null = "unset";
+    await act(async () => {
+      error = sidebar.handleCreateGroup("中转站项目", "w1");
+    });
+    expect(error).toBeNull();
+    const { workspaceGroups, workspaces } = useChatStore.getState();
+    expect(workspaceGroups.map((g) => g.name)).toEqual(["中转站项目"]);
+    expect(workspaces.find((w) => w.id === "w1")?.groupId).toBe(workspaceGroups[0]?.id);
+    expect(ipc.setWorkspaceGroup).toHaveBeenCalledWith("w1", workspaceGroups[0]?.id);
+  });
+
+  it("侧栏添加按钮打开「添加工作区」对话框，而不是直接弹目录选择器", async () => {
+    dialogs = [];
+    vi.mocked(platform.pickDirectories).mockClear();
+    await act(async () => sidebar.handleOpenAddWorkspace());
+    expect(dialogs).toEqual([{ kind: "addWorkspace" }]);
+    expect(platform.pickDirectories).not.toHaveBeenCalled();
   });
 
   it("插件桥 hooks 注册后徽标响应式出现(activate/热重载不等无关重渲染)", async () => {

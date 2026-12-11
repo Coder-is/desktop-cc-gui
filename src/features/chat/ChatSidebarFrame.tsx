@@ -5,6 +5,7 @@ import {
   AiChatSidebar,
   type AiChatRepo,
   type AiChatRepoSection,
+  type AiChatThread,
   type ThreadAction,
 } from "@/components/application/ai-chat/ai-chat-sidebar";
 import { cx } from "@/utils/cx";
@@ -45,6 +46,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   onDropWorkspaceToSection,
   onCreateGroup,
   archivedRepos,
+  recents,
 }: {
   active: ActiveSession | null;
   collapsed: boolean;
@@ -82,10 +84,13 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   onReorderWorkspaces: (orderedIds: string[]) => void;
   /** Workspace row dropped onto a group / 已归档 / ungrouped container. */
   onDropWorkspaceToSection: (workspaceId: string, targetSectionId: string | null) => void;
-  /** Blank-area menu「新建分组」commit: localized validation error or null. */
-  onCreateGroup: (name: string) => string | null;
+  /** Group composer commit (blank-area「新建分组」, or 移到分组 › 新建分组…
+   *  which also moves `moveWorkspaceId` in): localized validation error or null. */
+  onCreateGroup: (name: string, moveWorkspaceId?: string) => string | null;
   /** Archived workspaces for the sidebar's bottom 已归档 section. */
   archivedRepos: AiChatRepo[];
+  /** 最近 section: chats across the visible workspaces, newest first. */
+  recents: AiChatThread[];
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -122,6 +127,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
         onNewWorktree={onNewWorktree}
         onDeleteWorktree={onDeleteWorktree}
         archivedRepos={archivedRepos}
+        recents={recents}
         onNewSessionInWorkspace={onNewSessionInWorkspace}
         onNewSession={onNewSession}
         onNewBrowser={onNewBrowser}

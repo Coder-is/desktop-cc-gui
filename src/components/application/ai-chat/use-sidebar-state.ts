@@ -25,6 +25,10 @@ const COLLAPSED_GROUPS_KEY = "ccgui-next.sidebarCollapsedGroups:v1";
 /** Reserved id in the collapsed-group set for the 已归档 section (group ids
  *  are generated, so a sentinel can't collide). */
 export const ARCHIVED_SECTION_ID = "__archived__";
+/** Reserved ids for the two top-level sidebar sections (工作区 / 最近); they
+ *  share the persisted collapse set with groups. */
+export const WORKSPACES_SECTION_ID = "__workspaces__";
+export const RECENTS_SECTION_ID = "__recents__";
 
 function readCollapsedGroups(): Set<string> {
   try {
@@ -147,7 +151,8 @@ export function useExpandedWorkspaces(allRepos: AiChatRepo[], activeThreadId?: s
 }
 
 /** Workspace right-click menu: pointer-anchored, one open at a time. The
- *  archived flag selects the 归档/取消归档 entry label. */
+ *  archived flag selects the 归档/取消归档 entry label. The row's「⋯」button
+ *  opens the same menu anchored under the button instead of the pointer. */
 export function useWorkspaceMenu(
   onWorkspaceAlias?: (id: string) => void,
   onSetWorkspaceArchived?: (id: string, archived: boolean) => void,
@@ -159,12 +164,17 @@ export function useWorkspaceMenu(
   // the callback) so a (de)registration re-binds the opener.
   const extensionDefs = useRegistry(workspaceMenuRegistry);
   const openWorkspaceMenu = useCallback(
-    (event: ReactMouseEvent<HTMLElement>, workspaceId: string, archived = false) => {
+    (
+      event: ReactMouseEvent<HTMLElement>,
+      workspaceId: string,
+      archived = false,
+      anchor?: { x: number; y: number },
+    ) => {
       const target = { workspaceId, archived };
       // Foreign `visible` predicates can throw; a throwing entry counts as
       // hidden, matching what WorkspaceContextMenu ends up rendering.
       const hasEntries =
-        (!archived && useChatStore.getState().workspaces.some((workspace) => workspace.id === workspaceId)) ||
+        useChatStore.getState().workspaces.some((workspace) => workspace.id === workspaceId) ||
         Boolean(onWorkspaceAlias || onSetWorkspaceArchived || (!archived && onSetWorkspacePinned)) ||
         extensionDefs.some((def) => {
           try {
@@ -175,7 +185,11 @@ export function useWorkspaceMenu(
         });
       if (!hasEntries) return;
       event.preventDefault();
-      setWorkspaceMenu({ x: event.clientX, y: event.clientY, ...target });
+      setWorkspaceMenu({
+        x: anchor?.x ?? event.clientX,
+        y: anchor?.y ?? event.clientY,
+        ...target,
+      });
     },
     [extensionDefs, onWorkspaceAlias, onSetWorkspaceArchived, onSetWorkspacePinned],
   );

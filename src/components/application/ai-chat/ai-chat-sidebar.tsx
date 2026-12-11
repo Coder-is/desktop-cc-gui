@@ -1,10 +1,12 @@
 "use client";
 
-import type { ReactNode, Ref } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode, Ref } from "react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ARCHIVED_SECTION_ID,
+  RECENTS_SECTION_ID,
+  WORKSPACES_SECTION_ID,
   useCollapsedGroups,
   useExpandedWorkspaces,
   useSearchPalette,
@@ -12,7 +14,7 @@ import {
   useBlankMenu,
   useThreadMenu,
 } from "@/components/application/ai-chat/use-sidebar-state";
-import { ArchivedSection, WorkspaceSection } from "@/components/application/ai-chat/workspace-sections";
+import { ArchivedSection, RecentSection, WorkspaceSection } from "@/components/application/ai-chat/workspace-sections";
 import {
   SidebarBrandRow,
   SidebarContextMenus,
@@ -21,23 +23,24 @@ import {
   SidebarPrimaryNav,
 } from "@/components/application/ai-chat/sidebar-chrome";
 import { SessionSearchPalette } from "@/components/application/ai-chat/session-search-palette";
-import type { AiChatRepo, AiChatRepoSection, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
+import type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
 import { cx } from "@/utils/cx";
 
 export type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
 
 /**
  * Board UI → "ai_chat" → Sidebar (node 4030:5910, 260×876), adapted to live
- * data: the repositories tree is fed workspaces → sessions, quick actions
- * drive the chat store, and the footer navigates to the app routes. Visual
- * recipe is unchanged from the template. Chrome (drag strip, nav rows,
- * footer, context menus) lives in sidebar-chrome.tsx.
+ * data and laid out after Codex: primary actions, then the collapsible
+ * 工作区 › tree (workspaces → sessions) and the flat 最近 › list, with the
+ * account avatar in the footer. Chrome (drag strip, nav rows, footer,
+ * context menus) lives in sidebar-chrome.tsx.
  */
 
 export const AiChatSidebar = memo(function AiChatSidebar({
   repos = [],
   sections,
   archivedRepos = [],
+  recents,
   className,
   width = 260,
   rootRef,
@@ -71,6 +74,9 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   sections?: AiChatRepoSection[];
   /** Archived workspaces for the bottom 已归档 section (labels only). */
   archivedRepos?: AiChatRepo[];
+  /** 最近 section: chats across all visible workspaces, newest first;
+   *  omitted or empty = no section. */
+  recents?: AiChatThread[];
   className?: string;
   /** Sidebar width in px; the parent owns resizing. */
   width?: number;
@@ -82,6 +88,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   /** Thread context-menu action: copy the session id to the clipboard. */
   onCopyThreadId?: (id: string) => void;
   onAddWorkspace?: () => void;
+  /** Workspace menu「移除工作区」: open the remove confirmation. */
   onRemoveWorkspace?: (id: string) => void;
   /** Workspace context-menu action: open the set-alias dialog for the row. */
   onWorkspaceAlias?: (id: string) => void;
@@ -92,16 +99,18 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   onNewWorktree?: (id: string) => void;
   /** Worktree child-row menu「删除 Worktree…」: open the delete dialog. */
   onDeleteWorktree?: (id: string) => void;
-  /** Per-row + button: start a new chat in that workspace. */
+  /** Per-row 新建会话 button: start a new chat in that workspace. */
   onNewSessionInWorkspace?: (id: string) => void;
   /** Commit of a drag-handle reorder (ordered workspace ids). */
   onReorderWorkspaces?: (orderedIds: string[]) => void;
-  /** Workspace row dropped onto a section container: group id, the archived
-   *  sentinel (drop on 已归档), or null (ungrouped). */
+  /** Workspace row dropped onto a section container — or picked in the
+   *  menu's 移到分组 › list: group id, the archived sentinel (drop on 已归档),
+   *  or null (ungrouped). */
   onDropWorkspaceToSection?: (workspaceId: string, targetSectionId: string | null) => void;
-  /** Blank-area menu「新建分组」commit: returns a localized validation error
-   *  (keeps the composer open), or null when the name was accepted. */
-  onCreateGroup?: (name: string) => string | null;
+  /** Group composer commit (blank-area「新建分组」, or 移到分组 › 新建分组…
+   *  with the row to move in `moveWorkspaceId`): returns a localized
+   *  validation error (keeps the composer open), or null when accepted. */
+  onCreateGroup?: (name: string, moveWorkspaceId?: string) => string | null;
   /** 新建会话 nav entry: start a new chat in the current workspace. */
   onNewSession?: () => void;
   /** 新建浏览器 nav entry (desktop only): open a browser tab. */
@@ -130,16 +139,30 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   const { workspaceMenu, closeWorkspaceMenu, openWorkspaceMenu, openArchivedMenu } =
     useWorkspaceMenu(onWorkspaceAlias, onSetWorkspaceArchived, onSetWorkspacePinned);
   const { blankMenu, openBlankMenu, closeBlankMenu } = useBlankMenu();
-  // Blank-area menu「新建分组」: the inline composer lives at the end of the
-  // workspace section until the name commits or the edit is cancelled.
-  const [creatingGroup, setCreatingGroup] = useState(false);
+  const workspacesCollapsed = collapsedGroups.has(WORKSPACES_SECTION_ID);
+  // Group composer: the blank-area menu「新建分组」opens it plain; the row
+  // menu's 移到分组 › 新建分组… carries the row to move into the new group.
+  // It lives at the end of the workspace section until the name commits or
+  // the edit is cancelled.
+  const [creatingGroup, setCreatingGroup] = useState<{ moveWorkspaceId?: string } | null>(null);
+  const startCreatingGroup = useCallback(
+    (moveWorkspaceId?: string) => {
+      // The composer renders inside the 工作区 section: unfold it first.
+      if (workspacesCollapsed) toggleGroup(WORKSPACES_SECTION_ID);
+      setCreatingGroup({ moveWorkspaceId });
+    },
+    [workspacesCollapsed, toggleGroup],
+  );
   const handleCreateGroupCommit = useCallback(
     (name: string): string | null => {
-      const error = onCreateGroup?.(name) ?? null;
-      if (!error) setCreatingGroup(false);
+      const moveWorkspaceId = creatingGroup?.moveWorkspaceId;
+      // The plain blank-area path keeps its one-argument call.
+      const error =
+        (moveWorkspaceId ? onCreateGroup?.(name, moveWorkspaceId) : onCreateGroup?.(name)) ?? null;
+      if (!error) setCreatingGroup(null);
       return error;
     },
-    [onCreateGroup],
+    [onCreateGroup, creatingGroup],
   );
   const { threadMenu, openThreadMenu, closeThreadMenu } = useThreadMenu(
     onThreadAction,
@@ -157,6 +180,11 @@ export const AiChatSidebar = memo(function AiChatSidebar({
       onDropWorkspaceToSection?.(workspaceId, target);
     },
     [collapsedGroups, toggleGroup, onDropWorkspaceToSection],
+  );
+  const openWorkspaceMenuAt = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, workspaceId: string, anchor: { x: number; y: number }) =>
+      openWorkspaceMenu(event, workspaceId, false, anchor),
+    [openWorkspaceMenu],
   );
 
   return (
@@ -176,7 +204,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
         {flat && <SidebarBrandRow onOpenSearch={openSearch} />}
 
         <div
-          className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain scrollbar-none"
+          className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain scrollbar-none"
           onContextMenu={onCreateGroup ? openBlankMenu : undefined}
         >
           <SidebarPrimaryNav
@@ -190,6 +218,8 @@ export const AiChatSidebar = memo(function AiChatSidebar({
           <WorkspaceSection
             repos={repos}
             sections={sections}
+            collapsed={workspacesCollapsed}
+            onToggleCollapsed={() => toggleGroup(WORKSPACES_SECTION_ID)}
             collapsedGroups={collapsedGroups}
             isRepoExpanded={isRepoExpanded}
             onToggleRepo={toggleRepoExpanded}
@@ -198,28 +228,41 @@ export const AiChatSidebar = memo(function AiChatSidebar({
             onThreadAction={onThreadAction}
             onThreadContextMenu={openThreadMenu}
             onAddWorkspace={onAddWorkspace}
-            onRemoveWorkspace={onRemoveWorkspace}
             onNewSessionInWorkspace={onNewSessionInWorkspace}
             onNewWorktree={onNewWorktree}
             onReorderWorkspaces={onReorderWorkspaces}
             onToggleGroup={toggleGroup}
             onRepoContextMenu={openWorkspaceMenu}
+            onRepoMenuButton={openWorkspaceMenuAt}
             onWorkspaceDragActiveChange={setWorkspaceDragging}
             onDropWorkspaceToSection={handleDropWorkspaceToSection}
-            creatingGroup={creatingGroup}
+            creatingGroup={creatingGroup !== null}
             onCreateGroup={onCreateGroup && handleCreateGroupCommit}
-            onCreateGroupCancel={() => setCreatingGroup(false)}
-          />
-          {(archivedRepos.length > 0 || workspaceDragging) && (
-            <ArchivedSection
-              repos={archivedRepos}
-              collapsed={collapsedGroups.has(ARCHIVED_SECTION_ID)}
-              onToggle={() => toggleGroup(ARCHIVED_SECTION_ID)}
-              onRepoContextMenu={openArchivedMenu}
+            onCreateGroupCancel={() => setCreatingGroup(null)}
+          >
+            {(archivedRepos.length > 0 || workspaceDragging) && (
+              <ArchivedSection
+                repos={archivedRepos}
+                collapsed={collapsedGroups.has(ARCHIVED_SECTION_ID)}
+                onToggle={() => toggleGroup(ARCHIVED_SECTION_ID)}
+                onRepoContextMenu={openArchivedMenu}
+              />
+            )}
+            {allRepos.length === 0 && (
+              <p className="px-2 text-body-regular text-text-tertiary">{t("chat.noSessions")}</p>
+            )}
+          </WorkspaceSection>
+
+          {recents && recents.length > 0 && (
+            <RecentSection
+              threads={recents}
+              collapsed={collapsedGroups.has(RECENTS_SECTION_ID)}
+              onToggle={() => toggleGroup(RECENTS_SECTION_ID)}
+              activeThreadId={activeThreadId}
+              onThreadSelect={onThreadSelect}
+              onThreadAction={onThreadAction}
+              onThreadContextMenu={openThreadMenu}
             />
-          )}
-          {allRepos.length === 0 && (
-            <p className="px-2 text-body-regular text-text-tertiary">{t("chat.noSessions")}</p>
           )}
         </div>
       </div>
@@ -240,10 +283,13 @@ export const AiChatSidebar = memo(function AiChatSidebar({
         onCloseWorkspaceMenu={closeWorkspaceMenu}
         onCloseThreadMenu={closeThreadMenu}
         onCloseBlankMenu={closeBlankMenu}
-        onCreateGroup={onCreateGroup ? () => setCreatingGroup(true) : undefined}
+        onCreateGroup={onCreateGroup ? () => startCreatingGroup() : undefined}
+        onCreateGroupFor={onCreateGroup ? startCreatingGroup : undefined}
         onWorkspaceAlias={onWorkspaceAlias}
         onSetWorkspaceArchived={onSetWorkspaceArchived}
         onSetWorkspacePinned={onSetWorkspacePinned}
+        onRemoveWorkspace={onRemoveWorkspace}
+        onMoveWorkspaceToGroup={onDropWorkspaceToSection ? handleDropWorkspaceToSection : undefined}
         onNewWorktree={onNewWorktree}
         onDeleteWorktree={onDeleteWorktree}
         onThreadAction={onThreadAction}

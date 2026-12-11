@@ -45,10 +45,18 @@ afterEach(async () => {
   node.remove();
 });
 
+/** Expand/collapse toggles of tree rows (repos, groups, worktrees). The
+ *  top-level 工作区 › / 最近 › section titles are toggles too, but they are
+ *  not rows — their i18n keys would otherwise match short labels like "a". */
+function treeToggles(): HTMLElement[] {
+  return [...node.querySelectorAll<HTMLElement>("button[aria-expanded]")].filter(
+    (el) => !el.closest("[data-sidebar-section-header]"),
+  );
+}
+
 /** The row body is the toggle button carrying aria-expanded + the label. */
 function rowFor(label: string): HTMLElement {
-  const rows = [...node.querySelectorAll<HTMLElement>("button[aria-expanded]")];
-  const match = rows.find((el) => el.textContent?.includes(label));
+  const match = treeToggles().find((el) => el.textContent?.includes(label));
   if (!match) throw new Error(`no header row for ${label}`);
   return match;
 }
@@ -176,7 +184,9 @@ it("收起会话列表时裁切高度而不做透明度淡出", async () => {
 
   await act(async () => rowFor("a").click());
 
-  const panel = [...node.querySelectorAll<HTMLElement>("[aria-hidden]")].find((el) =>
+  // The collapsed one: the 工作区 › section around the tree is a disclosure
+  // too, but it stays open (aria-hidden="false").
+  const panel = [...node.querySelectorAll<HTMLElement>("[aria-hidden='true']")].find((el) =>
     (el.getAttribute("class") ?? "").includes("grid-rows-"),
   );
   if (!panel) throw new Error("no collapse panel");
@@ -206,7 +216,8 @@ function openMenu(): HTMLElement {
 }
 
 function menuItem(menu: HTMLElement, label: string): HTMLElement {
-  const item = [...menu.querySelectorAll<HTMLElement>("[role='menuitem']")].find((el) =>
+  // menuitemradio: the 移到分组 › submenu's group choices.
+  const item = [...menu.querySelectorAll<HTMLElement>("[role^='menuitem']")].find((el) =>
     el.textContent?.includes(label),
   );
   if (!item) throw new Error(`no menu item ${label}`);
@@ -555,11 +566,7 @@ it("a group collapsed from a previous session mounts its rows on first expand", 
   // keepMounted never force-mounts a group the user has not expanded in this
   // session: a persisted-collapsed group costs no row/avatar work at startup.
   expect(rowFor("开源项目").getAttribute("aria-expanded")).toBe("false");
-  expect(
-    [...node.querySelectorAll<HTMLElement>("button[aria-expanded]")].some((el) =>
-      el.textContent?.includes("a"),
-    ),
-  ).toBe(false);
+  expect(treeToggles().some((el) => el.textContent?.includes("a"))).toBe(false);
 
   await act(async () => rowFor("开源项目").click());
   expect(rowFor("a")).toBeTruthy();
@@ -860,3 +867,164 @@ function worktreeDisclosure(): HTMLElement {
   if (!region) throw new Error("no worktree group disclosure");
   return region;
 }
+
+/** Top-level section title toggle (工作区 › / 最近 ›) by its i18n key. */
+function sectionToggle(key: string): HTMLButtonElement {
+  const match = [...node.querySelectorAll<HTMLButtonElement>("[data-sidebar-section-header] button[aria-expanded]")]
+    .find((el) => el.textContent?.includes(key));
+  if (!match) throw new Error(`no section header ${key}`);
+  return match;
+}
+
+/** The workspace header row element (the hover-action container). */
+function repoRow(label: string): HTMLElement {
+  const row = rowFor(label).parentElement;
+  if (!row) throw new Error(`no repo row for ${label}`);
+  return row;
+}
+
+it("workspace rows show Codex-style hover actions: ⋯ opens the row menu, 新建会话 starts a chat; no count, no ×", async () => {
+  useChatStore.setState({ workspaces: [{ id: "a", path: "/ws/a", name: "a", lastOpenedAt: null, sortOrder: 0, groupId: null, pinned: false }] });
+  const onNewSessionInWorkspace = vi.fn();
+  const onRemoveWorkspace = vi.fn();
+  await act(async () => root.render(
+    <AiChatSidebar
+      repos={[{ id: "a", label: "a", threads: [{ id: "t1", label: "会话一", time: "1m" }, { id: "t2", label: "会话二", time: "2m" }] }]}
+      onNewSessionInWorkspace={onNewSessionInWorkspace}
+      onRemoveWorkspace={onRemoveWorkspace}
+      onWorkspaceAlias={() => {}}
+    />,
+  ));
+  const row = repoRow("a");
+  const labels = [...row.querySelectorAll("button[aria-label]")].map((el) => el.getAttribute("aria-label"));
+  expect(labels).toContain("chat.workspaceMoreActions");
+  expect(labels).toContain("chat.newSession");
+  // Removal moved into the menu; the thread count chip is gone.
+  expect(labels).not.toContain("chat.removeWorkspace");
+  expect(row.textContent).not.toContain("2");
+
+  const newChat = row.querySelector<HTMLButtonElement>("button[aria-label='chat.newSession']")!;
+  await act(async () => newChat.click());
+  expect(onNewSessionInWorkspace).toHaveBeenCalledWith("a");
+  // The click must not also toggle the row.
+  expect(rowFor("a").getAttribute("aria-expanded")).toBe("false");
+
+  const more = row.querySelector<HTMLButtonElement>("button[aria-label='chat.workspaceMoreActions']")!;
+  await act(async () => more.click());
+  const menu = openMenu();
+  await act(async () => menuItem(menu, "chat.removeWorkspace").click());
+  expect(onRemoveWorkspace).toHaveBeenCalledWith("a");
+  expect(rowFor("a").getAttribute("aria-expanded")).toBe("false");
+});
+
+it("the 工作区 › title folds the whole tree, keeps rows mounted, and remembers it", async () => {
+  await render([repo("a", true)]);
+  const toggle = sectionToggle("chat.workspaces");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  await act(async () => toggle.click());
+  expect(sectionToggle("chat.workspaces").getAttribute("aria-expanded")).toBe("false");
+  expect(JSON.parse(localStorage.getItem("ccgui-next.sidebarCollapsedGroups:v1") ?? "[]")).toContain("__workspaces__");
+  // Rows stay in the DOM behind the folded region (avatar identity), but
+  // out of reach.
+  expect(rowFor("a").closest("[aria-hidden='true']")).not.toBeNull();
+
+  await act(async () => root.unmount());
+  root = createRoot(node);
+  await render([repo("a", true)]);
+  expect(sectionToggle("chat.workspaces").getAttribute("aria-expanded")).toBe("false");
+});
+
+it("最近 › lists chats across workspaces, flat, with the workspace in the tooltip", async () => {
+  const onThreadSelect = vi.fn();
+  await act(async () => root.render(
+    <AiChatSidebar
+      repos={[repo("a")]}
+      recents={[
+        { id: "claude/new", label: "最新的会话", time: "1m", workspaceLabel: "支付后端" },
+        { id: "codex/old", label: "更早的会话", time: "3d", workspaceLabel: "a" },
+      ]}
+      onThreadSelect={onThreadSelect}
+    />,
+  ));
+  const recents = node.querySelector<HTMLElement>("[data-sidebar-recents]")!;
+  const titles = [...recents.querySelectorAll<HTMLElement>("span[title]")].map((el) => el.getAttribute("title"));
+  expect(titles).toEqual(["最新的会话 · 支付后端", "更早的会话 · a"]);
+
+  await act(async () => threadRow("最新的会话").querySelector("button")!.click());
+  expect(onThreadSelect).toHaveBeenCalledWith("claude/new");
+
+  await act(async () => sectionToggle("chat.recentSessions").click());
+  expect(sectionToggle("chat.recentSessions").getAttribute("aria-expanded")).toBe("false");
+  expect(JSON.parse(localStorage.getItem("ccgui-next.sidebarCollapsedGroups:v1") ?? "[]")).toContain("__recents__");
+});
+
+it("hides 最近 when there is nothing recent", async () => {
+  await act(async () => root.render(<AiChatSidebar repos={[repo("a")]} recents={[]} />));
+  expect(node.querySelector("[data-sidebar-recents]")).toBeNull();
+});
+
+it("最近 shows 10 chats before 加载更多", async () => {
+  const recents = Array.from({ length: 14 }, (_, index) => ({
+    id: `codex/r-${index}`,
+    label: `对话${index}`,
+    time: "1m",
+  }));
+  await act(async () => root.render(<AiChatSidebar repos={[]} recents={recents} />));
+  expect(namedThreadCount()).toBe(10);
+  const more = [...node.querySelectorAll("button")].find((el) => el.textContent?.includes("chat.showMoreSessions"));
+  await act(async () => more!.click());
+  expect(namedThreadCount()).toBe(14);
+});
+
+it("移到分组 › 新建分组… opens the composer and moves the row into the new group", async () => {
+  useChatStore.setState({ workspaces: [{ id: "a", path: "/ws/a", name: "a", lastOpenedAt: null, sortOrder: 0, groupId: null, pinned: false }], workspaceGroups: [] });
+  const onCreateGroup = vi.fn((_name: string, _moveWorkspaceId?: string) => null);
+  await act(async () => root.render(
+    <AiChatSidebar
+      repos={[repo("a")]}
+      onCreateGroup={onCreateGroup}
+      onDropWorkspaceToSection={vi.fn()}
+    />,
+  ));
+  await rightClick(rowFor("a"));
+  await act(async () => menuItem(openMenu(), "chat.moveToGroup").click());
+  await act(async () => menuItem(document.querySelectorAll<HTMLElement>("[role='menu']")[1]!, "chat.newGroupAndMove").click());
+
+  await typeInto(composerInput(), "中转站项目");
+  await act(async () => {
+    composerInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(onCreateGroup).toHaveBeenCalledWith("中转站项目", "a");
+  expect(node.querySelector("input[placeholder='settings.newGroupPlaceholder']")).toBeNull();
+});
+
+it("blank-area 新建分组 unfolds a folded 工作区 › so the composer is visible", async () => {
+  localStorage.setItem("ccgui-next.sidebarCollapsedGroups:v1", JSON.stringify(["__workspaces__"]));
+  await act(async () => root.render(<AiChatSidebar repos={[repo("a")]} onCreateGroup={() => null} />));
+  expect(sectionToggle("chat.workspaces").getAttribute("aria-expanded")).toBe("false");
+
+  await rightClick(workspaceScrollArea());
+  await act(async () => menuItem(openMenu(), "chat.newGroup").click());
+  expect(sectionToggle("chat.workspaces").getAttribute("aria-expanded")).toBe("true");
+  expect(composerInput().closest("[aria-hidden='true']")).toBeNull();
+});
+
+it("移到分组 › 未分组 goes through the same move path as a drag-and-drop", async () => {
+  useChatStore.setState({
+    workspaces: [{ id: "a", path: "/ws/a", name: "a", lastOpenedAt: null, sortOrder: 0, groupId: "g1", pinned: false }],
+    workspaceGroups: [{ id: "g1", name: "开源项目", sortOrder: 0 }],
+  });
+  const onDropWorkspaceToSection = vi.fn();
+  await act(async () => root.render(
+    <AiChatSidebar
+      repos={[]}
+      sections={[{ id: "g1", name: "开源项目", repos: [repo("a")] }]}
+      onDropWorkspaceToSection={onDropWorkspaceToSection}
+    />,
+  ));
+  await rightClick(rowFor("a"));
+  await act(async () => menuItem(openMenu(), "chat.moveToGroup").click());
+  await act(async () => menuItem(document.querySelectorAll<HTMLElement>("[role='menu']")[1]!, "settings.ungrouped").click());
+  expect(onDropWorkspaceToSection).toHaveBeenCalledWith("a", null);
+});

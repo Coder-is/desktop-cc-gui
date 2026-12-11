@@ -68,13 +68,30 @@ describe("AccountMenu", () => {
     const onNavigate = await openMenu();
     expect(buttonByText(i18n.t("account.profile"))).toBeUndefined();
     expect(buttonByText(i18n.t("account.logout"))).toBeUndefined();
+    // The sidebar trigger is only the person glyph: 登录 / 注册 is its
+    // accessible name and hover text, not visible text.
+    const trigger = container.querySelector("button")!;
+    expect(trigger.textContent?.trim()).toBe("");
+    expect(trigger.getAttribute("aria-label")).toBe(i18n.t("account.signInOrRegister"));
+    expect(trigger.querySelector("[title]")?.getAttribute("title")).toBe(i18n.t("account.signInOrRegister"));
     const signIn = [...document.querySelectorAll("button")].filter(
       (b) => b.textContent?.trim() === i18n.t("account.signInOrRegister"),
     );
-    // The trigger row and the menu item both read 登录 / 注册.
-    expect(signIn).toHaveLength(2);
-    await act(async () => signIn[1].click());
+    expect(signIn).toHaveLength(1);
+    await act(async () => signIn[0].click());
     expect(onNavigate).toHaveBeenCalledWith(ACCOUNT_SETTINGS_PATH);
+  });
+
+  it("signed in: the sidebar shows only the avatar, the name stays in hover text and the menu", async () => {
+    ccplAccountStatus.mockResolvedValue(SIGNED_IN);
+    await act(async () => root.render(<AccountMenu onNavigate={vi.fn()} />));
+    const trigger = container.querySelector("button")!;
+    // Initials badge only — the name is not rendered next to it any more.
+    expect(trigger.textContent).toBe("CO");
+    expect(trigger.getAttribute("aria-label")).toBe(i18n.t("account.menuLabel", { name: "Coder" }));
+    expect(trigger.querySelector("[title]")?.getAttribute("title")).toBe("Coder");
+    await act(async () => trigger.click());
+    expect(document.body.textContent).toContain("Coder");
   });
 
   it("signed in: shows the name and cached quota without calling the server", async () => {

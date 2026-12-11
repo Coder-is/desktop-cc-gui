@@ -7,7 +7,7 @@ import { useFilesStore } from "@/features/files/store";
 import { useMissionStore } from "@/features/mission/store";
 import { useBotTeamStore } from "@/features/bot-team/store";
 import { usePluginHubStore } from "@/features/plugins/hub/store";
-import type { AiChatRepo, AiChatRepoSection, ThreadAction } from "@/components/application/ai-chat/ai-chat-sidebar";
+import type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/ai-chat-sidebar";
 import { ARCHIVED_SECTION_ID } from "@/components/application/ai-chat/use-sidebar-state";
 import { copyText } from "@/lib/clipboard";
 import { errorText } from "@/lib/errors";
@@ -251,6 +251,41 @@ export function useChatSidebar({
     return result;
   }, [workspaces, archivedIds, workspaceAliases]);
 
+  // 最近 section: every chat whose workspace is in the visible tree (worktree
+  // children included, archived workspaces excluded — same set the tree
+  // lists), newest first regardless of pin. Pending 新对话 tabs stay in the
+  // tree only: they have no history yet. Each row carries its workspace's
+  // sidebar name for the tooltip, resolved like the tree row's label.
+  const recents: AiChatThread[] = useMemo(() => {
+    const labelByPath = new Map<string, string>();
+    for (const w of visibleWorkspaces) {
+      const alias = workspaceAliases[w.id]?.trim();
+      labelByPath.set(w.path, alias || (worktreeMetaOf(w)?.branch ?? w.name));
+    }
+    const rows: { thread: AiChatThread; updatedAt: number }[] = [];
+    sessions.forEach((s, i) => {
+      const workspaceLabel = labelByPath.get(s.workspacePath);
+      if (workspaceLabel === undefined) return;
+      const id = `${s.engine}/${s.sessionId}`;
+      rows.push({
+        updatedAt: s.updatedAt ?? 0,
+        thread: {
+          id,
+          label: s.customTitle || s.title || s.sessionId.slice(0, 8),
+          engine: s.engine,
+          time: relativeTime(s.updatedAt),
+          pinned: s.pinned,
+          streaming: threadStreaming[i] ?? false,
+          retrying: threadRetrying[i] ?? false,
+          unseen: unseen[id] ?? false,
+          workspaceLabel,
+        },
+      });
+    });
+    rows.sort((a, b) => b.updatedAt - a.updatedAt);
+    return rows.map((row) => row.thread);
+  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, i18n.language]);
+
   /** 「添加工作区」：选目录并登记（对话框支持一次多选多个文件夹，逐个登记，
    *  单个失败不影响其余）。返回首个登记成功的路径（取消 / web 模式 / 全部失败
    *  返回 null），调用方据此接下一步——「新建会话」在没有工作区时要接着把会话
@@ -268,6 +303,14 @@ export function useChatSidebar({
       return null;
     }
   }, [t, addWorkspaces]);
+
+  /** Sidebar 工作区 › add button: the Codex-style dialog (name + source
+   *  folders). The zero-workspace 新建会话 path keeps going straight to the
+   *  folder picker above — the user asked for a chat, not a project setup. */
+  const handleOpenAddWorkspace = useCallback(() => {
+    if (isWeb) return;
+    setDialog({ kind: "addWorkspace" });
+  }, [setDialog]);
 
   const handleThreadSelect = useCallback(
     (id: string) => {
@@ -487,22 +530,28 @@ export function useChatSidebar({
     [setWorkspaceArchived, assignWorkspaceGroup],
   );
 
-  // Sidebar blank-area menu「新建分组」: validate like the settings page
-  // (the store re-checks as the source of truth), then create. The composer
-  // stays open on a validation error via the returned message.
+  // Sidebar group composer commit — blank-area menu「新建分组」, or the row
+  // menu's 移到分组 › 新建分组… which also moves `moveWorkspaceId` into the
+  // new group once it exists. Validate like the settings page (the store
+  // re-checks as the source of truth), then create. The composer stays open
+  // on a validation error via the returned message.
   const handleCreateGroup = useCallback(
-    (name: string): string | null => {
+    (name: string, moveWorkspaceId?: string): string | null => {
       const trimmed = name.trim();
       if (!trimmed) return t("settings.groupNameRequired");
       if (workspaceGroups.some((g) => g.name === trimmed)) {
         return t("settings.groupNameDuplicate");
       }
-      void createWorkspaceGroup(trimmed).catch((error: unknown) =>
-        console.error("[chat] createWorkspaceGroup failed", error),
-      );
+      void createWorkspaceGroup(trimmed)
+        .then((group) => {
+          if (group && moveWorkspaceId) return assignWorkspaceGroup(moveWorkspaceId, group.id);
+        })
+        .catch((error: unknown) =>
+          console.error("[chat] createWorkspaceGroup failed", error),
+        );
       return null;
     },
-    [workspaceGroups, createWorkspaceGroup, t],
+    [workspaceGroups, createWorkspaceGroup, assignWorkspaceGroup, t],
   );
 
   return {
@@ -512,7 +561,9 @@ export function useChatSidebar({
     repos,
     sections,
     archivedRepos,
+    recents,
     handleAddWorkspace,
+    handleOpenAddWorkspace,
     handleThreadSelect,
     handleThreadAction,
     handleCopyThreadId,

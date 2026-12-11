@@ -172,7 +172,8 @@ export default function ChatPage() {
     repos,
     sections,
     archivedRepos,
-    handleAddWorkspace,
+    recents,
+    handleOpenAddWorkspace,
     handleThreadSelect,
     handleThreadAction,
     handleCopyThreadId,
@@ -267,12 +268,13 @@ export default function ChatPage() {
         onThreadSelect={handleThreadSelect}
         onThreadAction={handleThreadAction}
         onCopyThreadId={handleCopyThreadId}
-        onAddWorkspace={handleAddWorkspace}
+        onAddWorkspace={handleOpenAddWorkspace}
         onRemoveWorkspace={handleRemoveWorkspace}
         onWorkspaceAlias={handleWorkspaceAlias}
         onSetWorkspaceArchived={handleSetWorkspaceArchived}
         onSetWorkspacePinned={handleSetWorkspacePinned}
         archivedRepos={archivedRepos}
+        recents={recents}
         onNewSessionInWorkspace={handleNewSessionInWorkspace}
         onNewSession={handleNewSession}
         onNewBrowser={!isWeb && betaNewBrowser ? handleNewBrowser : undefined}

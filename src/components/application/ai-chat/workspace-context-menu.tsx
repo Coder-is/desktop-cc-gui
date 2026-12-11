@@ -1,9 +1,10 @@
 import { WorkspaceEngineDialog } from "@/features/chat/WorkspaceEngineDialog";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import Archive from "lucide-react/dist/esm/icons/archive";
 import ArchiveRestore from "lucide-react/dist/esm/icons/archive-restore";
+import FolderInput from "lucide-react/dist/esm/icons/folder-input";
 import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import FolderPlus from "lucide-react/dist/esm/icons/folder-plus";
 import GitBranchPlus from "lucide-react/dist/esm/icons/git-branch-plus";
@@ -15,11 +16,14 @@ import Pin from "lucide-react/dist/esm/icons/pin";
 import PinOff from "lucide-react/dist/esm/icons/pin-off";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2";
 import Puzzle from "lucide-react/dist/esm/icons/puzzle";
+import X from "lucide-react/dist/esm/icons/x";
 import { ContextMenu, type ContextMenuEntry } from "@/components/context-menu";
-import { useChatStore } from "@/features/chat/store";
+import { sortedWorkspaceGroups, useChatStore } from "@/features/chat/store";
 import { useWorktreeStore } from "@/features/worktree/store";
-import { ipc, worktreeMetaOf, type Workspace } from "@/lib/ipc";
+import { ipc, worktreeMetaOf, type Workspace, type WorkspaceGroup } from "@/lib/ipc";
 import { copyText } from "@/lib/clipboard";
+import { errorText } from "@/lib/errors";
+import { isWeb } from "@/lib/platform";
 import {
   compareByOrder,
   pluginIdFromRegistryKey,
@@ -58,39 +62,143 @@ interface WorkspaceMenuEntriesOptions {
   isWorktree: boolean;
   /** git-level lock reason; `undefined` = deletable, `""` = locked, no reason. */
   lockReason: string | undefined;
+  /** Sidebar groups in display order (the 移到分组 submenu choices). */
+  groups: WorkspaceGroup[];
   t: TFunction;
   onSetAlias?: (workspaceId: string) => void;
   onSetArchived?: (workspaceId: string, archived: boolean) => void;
   onSetPinned?: (workspaceId: string, pinned: boolean) => void;
   onNewWorktree?: (workspaceId: string) => void;
   onDeleteWorktree?: (workspaceId: string) => void;
+  onRemove?: (workspaceId: string) => void;
+  onMoveToGroup?: (workspaceId: string, groupId: string | null) => void;
+  onCreateGroupFor?: (workspaceId: string) => void;
+  onChooseEngine: () => void;
 }
 
-/** Builds the row menu: worktree rows get reveal/delete, plain rows get the
- *  archive toggle; copy-path shows for every known workspace; alias and
- *  new-worktree entries show whenever enabled. */
+/** Built-in entries in three blocks, Codex-style: the quick row actions
+ *  (置顶 P / 设置别名 E / 移到分组 › / 在文件管理器中显示 O / 复制路径),
+ *  then worktree, engine and archive (A) tools, then the destructive entry
+ *  (删除 Worktree… on a worktree row, 移除工作区 on a top-level row), which
+ *  the menu keeps last — below any plugin entries. */
 function buildWorkspaceMenuEntries({
   menu,
   workspace,
   isWorktree,
   lockReason,
+  groups,
   t,
   onSetAlias,
   onSetArchived,
   onSetPinned,
   onNewWorktree,
   onDeleteWorktree,
-}: WorkspaceMenuEntriesOptions): (ContextMenuEntry | "separator")[] {
-  const entries: (ContextMenuEntry | "separator")[] = [];
+  onRemove,
+  onMoveToGroup,
+  onCreateGroupFor,
+  onChooseEngine,
+}: WorkspaceMenuEntriesOptions): {
+  head: ContextMenuEntry[];
+  tools: ContextMenuEntry[];
+  danger: ContextMenuEntry[];
+} {
+  const head: ContextMenuEntry[] = [];
+  const tools: ContextMenuEntry[] = [];
+  const danger: ContextMenuEntry[] = [];
+  const topLevel = workspace != null && !isWorktree;
+
+  if (onSetPinned && workspace && topLevel && !menu.archived) {
+    head.push({
+      id: "toggle-pin",
+      label: t(workspace.pinned ? "chat.unpinWorkspace" : "chat.pinWorkspace"),
+      icon: workspace.pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />,
+      shortcut: "P",
+      onSelect: () => onSetPinned(menu.workspaceId, !workspace.pinned),
+    });
+  }
+  if (onSetAlias) {
+    head.push({
+      id: "set-alias",
+      label: t("chat.setWorkspaceAlias"),
+      icon: <Pencil className="size-4" aria-hidden />,
+      shortcut: "E",
+      onSelect: () => onSetAlias(menu.workspaceId),
+    });
+  }
+  if (onMoveToGroup && workspace && topLevel && !menu.archived) {
+    // A group id that no longer exists reads as ungrouped, same as the tree.
+    const current =
+      workspace.groupId && groups.some((group) => group.id === workspace.groupId)
+        ? workspace.groupId
+        : null;
+    const move = (groupId: string | null) => {
+      if (groupId !== current) onMoveToGroup(menu.workspaceId, groupId);
+    };
+    const choices: (ContextMenuEntry | "separator")[] = [
+      {
+        id: "group:none",
+        label: t("settings.ungrouped"),
+        icon: null,
+        checked: current === null,
+        onSelect: () => move(null),
+      },
+      ...groups.map((group): ContextMenuEntry => ({
+        id: `group:${group.id}`,
+        label: group.name,
+        icon: null,
+        checked: current === group.id,
+        onSelect: () => move(group.id),
+      })),
+    ];
+    if (onCreateGroupFor) {
+      choices.push("separator", {
+        id: "group:new",
+        label: t("chat.newGroupAndMove"),
+        icon: null,
+        onSelect: () => onCreateGroupFor(menu.workspaceId),
+      });
+    }
+    head.push({
+      id: "move-to-group",
+      label: t("chat.moveToGroup"),
+      icon: <FolderInput className="size-4" aria-hidden />,
+      submenu: choices,
+    });
+  }
+  // Web access would open the file manager on the host machine, not for the
+  // remote user — desktop only, like the session row's reveal entry.
+  if (workspace && !isWeb) {
+    head.push({
+      id: "reveal-workspace",
+      label: revealLabel(t),
+      icon: <FolderOpen className="size-4" aria-hidden />,
+      shortcut: "O",
+      onSelect: () =>
+        void ipc.revealInFileManager(workspace.path).catch((error: unknown) => {
+          useChatStore.setState({
+            actionError: t("chat.workspaceRevealFailed", { error: errorText(error) }),
+          });
+        }),
+    });
+  }
+  if (workspace) {
+    head.push({
+      id: "copy-path",
+      label: t("files.copyPath"),
+      icon: <Link2 className="size-4" aria-hidden />,
+      onSelect: () => void copyText(workspace.path),
+    });
+  }
+
   if (onNewWorktree && workspace) {
-    entries.push({
+    tools.push({
       id: "new-worktree",
       label: t("worktree.newWorktree"),
       icon: <GitBranchPlus className="size-4" aria-hidden />,
       onSelect: () => onNewWorktree(menu.workspaceId),
     });
     if (!isWorktree) {
-      entries.push({
+      tools.push({
         id: "cleanup-worktrees",
         label: t("worktree.cleanupMenu"),
         icon: <BrushCleaning className="size-4" aria-hidden />,
@@ -98,55 +206,17 @@ function buildWorkspaceMenuEntries({
       });
     }
   }
-  if (onSetAlias) {
-    entries.push({
-      id: "set-alias",
-      label: t("chat.setWorkspaceAlias"),
-      icon: <Pencil className="size-4" aria-hidden />,
-      onSelect: () => onSetAlias(menu.workspaceId),
+  if (workspace && !menu.archived) {
+    tools.push({
+      id: "workspace-default-engine",
+      label: t("chat.workspaceDefaultEngine"),
+      icon: <Cpu className="size-4" aria-hidden />,
+      onSelect: onChooseEngine,
+      keepOpen: true,
     });
-  }
-  if (onSetPinned && workspace && !isWorktree && !menu.archived) {
-    entries.push({
-      id: "toggle-pin",
-      label: t(workspace.pinned ? "chat.unpinWorkspace" : "chat.pinWorkspace"),
-      icon: workspace.pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />,
-      onSelect: () => onSetPinned(menu.workspaceId, !workspace.pinned),
-    });
-  }
-  if (workspace) {
-    entries.push({
-      id: "copy-path",
-      label: t("files.copyPath"),
-      icon: <Link2 className="size-4" aria-hidden />,
-      onSelect: () => void copyText(workspace.path),
-    });
-  }
-  if (isWorktree && workspace) {
-    entries.push({
-      id: "reveal-worktree",
-      label: revealLabel(t),
-      icon: <FolderOpen className="size-4" aria-hidden />,
-      onSelect: () => void ipc.revealInFileManager(workspace.path).catch(() => undefined),
-    });
-    if (onDeleteWorktree) {
-      entries.push("separator");
-      entries.push({
-        id: "delete-worktree",
-        label: t("worktree.deleteWorktree"),
-        icon: <Trash2 className="size-4" aria-hidden />,
-        danger: true,
-        disabled: lockReason !== undefined,
-        title:
-          lockReason !== undefined
-            ? lockReason || t("worktree.lockedDeleteDisabled")
-            : undefined,
-        onSelect: () => onDeleteWorktree(menu.workspaceId),
-      });
-    }
   }
   if (onSetArchived && !isWorktree) {
-    entries.push({
+    tools.push({
       id: "toggle-archive",
       label: menu.archived ? t("chat.unarchiveWorkspace") : t("chat.archiveWorkspace"),
       icon: menu.archived ? (
@@ -154,8 +224,43 @@ function buildWorkspaceMenuEntries({
       ) : (
         <Archive className="size-4" aria-hidden />
       ),
+      shortcut: "A",
       onSelect: () => onSetArchived(menu.workspaceId, !menu.archived),
     });
+  }
+
+  if (isWorktree && workspace && onDeleteWorktree) {
+    danger.push({
+      id: "delete-worktree",
+      label: t("worktree.deleteWorktree"),
+      icon: <Trash2 className="size-4" aria-hidden />,
+      danger: true,
+      disabled: lockReason !== undefined,
+      title:
+        lockReason !== undefined
+          ? lockReason || t("worktree.lockedDeleteDisabled")
+          : undefined,
+      onSelect: () => onDeleteWorktree(menu.workspaceId),
+    });
+  } else if (topLevel && onRemove) {
+    danger.push({
+      id: "remove-workspace",
+      label: t("chat.removeWorkspace"),
+      icon: <X className="size-4" aria-hidden />,
+      danger: true,
+      onSelect: () => onRemove(menu.workspaceId),
+    });
+  }
+  return { head, tools, danger };
+}
+
+/** Joins non-empty entry blocks with one separator between neighbours. */
+function joinMenuBlocks(blocks: ContextMenuEntry[][]): (ContextMenuEntry | "separator")[] {
+  const entries: (ContextMenuEntry | "separator")[] = [];
+  for (const block of blocks) {
+    if (block.length === 0) continue;
+    if (entries.length > 0) entries.push("separator");
+    entries.push(...block);
   }
   return entries;
 }
@@ -241,6 +346,9 @@ export function WorkspaceContextMenu({
   onSetPinned,
   onNewWorktree,
   onDeleteWorktree,
+  onRemove,
+  onMoveToGroup,
+  onCreateGroupFor,
 }: {
   menu: WorkspaceMenuState;
   onClose: () => void;
@@ -249,11 +357,19 @@ export function WorkspaceContextMenu({
   onSetPinned?: (workspaceId: string, pinned: boolean) => void;
   onNewWorktree?: (workspaceId: string) => void;
   onDeleteWorktree?: (workspaceId: string) => void;
+  /** 「移除工作区」(top-level rows): opens the remove confirmation. */
+  onRemove?: (workspaceId: string) => void;
+  /** 「移到分组 ›」choice: group id, or null for 未分组. */
+  onMoveToGroup?: (workspaceId: string, groupId: string | null) => void;
+  /** 「移到分组 › 新建分组…」: name a new group, then move the row into it. */
+  onCreateGroupFor?: (workspaceId: string) => void;
 }) {
   const { t } = useTranslation();
-  // Worktree 子行与普通行共用此菜单：worktree 行多出「在访达中显示」
-  // 与「删除 Worktree…」，隐藏归档（子行不支持归档/分组/拖拽）。
+  // Worktree 子行与普通行共用此菜单：worktree 行多出「删除 Worktree…」，
+  // 隐藏置顶 / 移到分组 / 归档 / 移除（子行不支持归档/分组/拖拽）。
   const workspace = useChatStore((s) => s.workspaces.find((w) => w.id === menu.workspaceId));
+  const workspaceGroups = useChatStore((s) => s.workspaceGroups);
+  const groups = useMemo(() => sortedWorkspaceGroups(workspaceGroups), [workspaceGroups]);
   const isWorktree = workspace != null && (worktreeMetaOf(workspace) != null || workspace.parentId != null);
   // git 层面 locked 的 worktree 禁删（原因进 title，不谎报可点）。
   const lockReason = useWorktreeStore((s) =>
@@ -263,37 +379,29 @@ export function WorkspaceContextMenu({
   // open menu.
   const extensionDefs = useRegistry(workspaceMenuRegistry);
   const target = { workspaceId: menu.workspaceId, archived: menu.archived };
+  const [choosingEngine, setChoosingEngine] = useState(false);
 
-  const builtins = buildWorkspaceMenuEntries({
+  const { head, tools, danger } = buildWorkspaceMenuEntries({
     menu,
     workspace,
     isWorktree,
     lockReason,
+    groups,
     t,
     onSetAlias,
     onSetArchived,
     onSetPinned,
     onNewWorktree,
     onDeleteWorktree,
+    onRemove,
+    onMoveToGroup,
+    onCreateGroupFor,
+    onChooseEngine: () => setChoosingEngine(true),
   });
-  const [choosingEngine, setChoosingEngine] = useState(false);
-  if (workspace && !menu.archived) {
-    const destructiveIndex = builtins.findIndex((entry) =>
-      entry === "separator" || entry.id === "toggle-archive",
-    );
-    builtins.splice(destructiveIndex < 0 ? builtins.length : destructiveIndex, 0, {
-      id: "workspace-default-engine",
-      label: t("chat.workspaceDefaultEngine"),
-      icon: <Cpu className="size-4" aria-hidden />,
-      onSelect: () => setChoosingEngine(true),
-      keepOpen: true,
-    });
-  }
   const extensions = buildExtensionEntries(extensionDefs, target);
-  const entries: (ContextMenuEntry | "separator")[] =
-    builtins.length > 0 && extensions.length > 0
-      ? [...builtins, "separator", ...extensions]
-      : [...builtins, ...extensions];
+  // Plugin entries follow the host's actions; the destructive entry stays
+  // last so it is never the row a quick downward flick lands on mid-list.
+  const entries = joinMenuBlocks([head, tools, extensions, danger]);
   // An extension-only menu whose last owner unloads while it is open has
   // nothing left to show: close instead of leaving an empty popover.
   useEffect(() => {

@@ -4,10 +4,10 @@ import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 
 import { useTranslation } from "react-i18next";
 import Globe from "lucide-react/dist/esm/icons/globe";
 import LayoutGrid from "lucide-react/dist/esm/icons/layout-grid";
-import MessageSquarePlus from "lucide-react/dist/esm/icons/message-square-plus";
 import PanelLeft from "lucide-react/dist/esm/icons/panel-left";
 import ScanSearch from "lucide-react/dist/esm/icons/scan-search";
 import Settings from "lucide-react/dist/esm/icons/settings";
+import SquarePen from "lucide-react/dist/esm/icons/square-pen";
 import UsersRound from "lucide-react/dist/esm/icons/users-round";
 import Workflow from "lucide-react/dist/esm/icons/workflow";
 import { Focusable } from "react-aria-components";
@@ -240,7 +240,7 @@ export function SidebarPrimaryNav({
   const pluginEntries = [...useRegistry(sidebarNavRegistry)].sort(compareByOrder);
   return (
     <nav className="flex w-full shrink-0 flex-col gap-1">
-      <NavItem icon={MessageSquarePlus} label={t("chat.newSession")} onClick={onNewSession} />
+      <NavItem icon={SquarePen} label={t("chat.newSession")} onClick={onNewSession} />
       <NavItem icon={LayoutGrid} label={t("plugins.hub.title")} onClick={onOpenPlugins} />
       {onNewBrowser && (
         <NavItem icon={Globe} label={t("chat.newBrowser")} onClick={onNewBrowser} />
@@ -267,7 +267,8 @@ export function SidebarPrimaryNav({
 /** Secondary nav (设置) with the floating web-remote badge. The badge is
  *  floating, not laid out: it covers the empty half of the row (设置 keeps
  *  its full width and hover) and lets clicks through. An `accountMenu`
- *  slot replaces the 设置 row (the account menu carries 设置 itself). */
+ *  slot replaces the 设置 row (the account menu carries 设置 itself); it is
+ *  just the avatar button, so the row keeps it at the start edge. */
 export function SidebarFooter({
   onOpenSettings,
   accountMenu,
@@ -280,7 +281,7 @@ export function SidebarFooter({
   return (
     <div className="flex w-full shrink-0 flex-col gap-3 px-3 pb-3">
       <div className="relative flex w-full items-center">
-        <nav className="flex w-full flex-col gap-1">
+        <nav className={cx("flex w-full gap-1", accountMenu ? "flex-row items-center" : "flex-col")}>
           {accountMenu ?? <NavItem icon={Settings} label={t("settings.title")} onClick={onOpenSettings} />}
         </nav>
         {remoteActive && (
@@ -311,9 +312,12 @@ export function SidebarContextMenus({
   onWorkspaceAlias,
   onSetWorkspaceArchived,
   onSetWorkspacePinned,
+  onRemoveWorkspace,
+  onMoveWorkspaceToGroup,
   onNewWorktree,
   onDeleteWorktree,
   onCreateGroup,
+  onCreateGroupFor,
   onThreadAction,
   onCopyThreadId,
 }: {
@@ -326,11 +330,17 @@ export function SidebarContextMenus({
   onWorkspaceAlias?: (id: string) => void;
   onSetWorkspaceArchived?: (id: string, archived: boolean) => void;
   onSetWorkspacePinned?: (id: string, pinned: boolean) => void;
+  /** 工作区菜单「移除工作区」（顶层行）。 */
+  onRemoveWorkspace?: (id: string) => void;
+  /** 工作区菜单「移到分组 ›」：分组 id，null = 未分组。 */
+  onMoveWorkspaceToGroup?: (workspaceId: string, groupId: string | null) => void;
   /** 工作区菜单「新建 Worktree…」：目标行是普通工作区或 worktree 子行均可。 */
   onNewWorktree?: (workspaceId: string) => void;
   /** worktree 子行菜单「删除 Worktree…」。 */
   onDeleteWorktree?: (workspaceId: string) => void;
   onCreateGroup?: () => void;
+  /** 「移到分组 › 新建分组…」：起名后把该行移进新分组。 */
+  onCreateGroupFor?: (workspaceId: string) => void;
   onThreadAction?: (id: string, action: ThreadAction) => void;
   onCopyThreadId?: (id: string) => void;
 }) {
@@ -346,6 +356,9 @@ export function SidebarContextMenus({
           onSetAlias={onWorkspaceAlias}
           onSetArchived={onSetWorkspaceArchived}
           onSetPinned={onSetWorkspacePinned}
+          onRemove={onRemoveWorkspace}
+          onMoveToGroup={onMoveWorkspaceToGroup}
+          onCreateGroupFor={onCreateGroupFor}
           onNewWorktree={onNewWorktree}
           onDeleteWorktree={onDeleteWorktree}
         />
