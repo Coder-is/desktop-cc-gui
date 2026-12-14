@@ -173,7 +173,7 @@ describe("useCliUpdateFlow", () => {
       kind: "download",
       command: [],
       manualCommand: "",
-      download: { sources: ["registry.npmmirror.com"], installDir: "/home/me/.ccgui-next/cli/x" },
+      download: { sources: ["registry.npmjs.org"], installDir: "/home/me/.ccgui-next/cli/x" },
     });
     const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
     mocks.cliUpdate.mockReturnValue(run.promise);

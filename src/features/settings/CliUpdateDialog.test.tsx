@@ -100,7 +100,7 @@ const downloadPlan: CliUpdatePlan = {
   manualCommand: "",
   terminalCommand: null,
   download: {
-    sources: ["registry.npmmirror.com", "registry.npmjs.org"],
+    sources: ["registry.npmjs.org", "registry.npmmirror.com"],
     installDir: "C:\\Users\\me\\.ccgui-next\\cli\\claude",
   },
   canRun: true,
@@ -112,7 +112,7 @@ describe("CliUpdateDialog in-app download installs", () => {
   it("describes the download instead of a command to paste", async () => {
     await render(flow({ plan: downloadPlan }));
     expect(text()).toContain(i18n.t("settings.cliUpdateDownloadHint"));
-    expect(text()).toContain("registry.npmmirror.com → registry.npmjs.org");
+    expect(text()).toContain("registry.npmjs.org → registry.npmmirror.com");
     expect(text()).toContain("C:\\Users\\me\\.ccgui-next\\cli\\claude");
     expect(text()).toContain(i18n.t("settings.cliUpdateKindDownload"));
     expect(text()).toContain(i18n.t("settings.cliUpdateStartDownload"));
@@ -128,7 +128,7 @@ describe("CliUpdateDialog in-app download installs", () => {
         plan: downloadPlan,
         status: "running",
         runId: "claude-1",
-        logs: [{ stream: "stdout", text: "开始下载 Claude Code 2.1.337（来源 registry.npmmirror.com）" }],
+        logs: [{ stream: "stdout", text: "开始下载 Claude Code 2.1.337（来源 registry.npmjs.org）" }],
         progress: { done: 41 * mib, total: 164 * mib },
       }),
     );

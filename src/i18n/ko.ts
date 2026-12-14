@@ -1177,7 +1177,7 @@ export const ko: Messages = {
     cliUpdateTerminalHint: "공식 설치 스크립트는 현재 작업공간의 내장 터미널에서 실행되며, 전체 출력을 확인하고 Ctrl+C로 취소할 수 있습니다.",
     cliUpdateRunInTerminal: "터미널에서 실행",
     cliUpdateKindDownload: "앱 내 다운로드",
-    cliUpdateDownloadHint: "앱이 공식 프로그램을 직접 내려받습니다(약 170MB). 중국 내 미러를 먼저 쓰고, 실패하면 예비 소스로 자동 전환합니다. Node.js, 터미널, 관리자 권한이 필요 없고 명령을 복사할 필요도 없습니다.",
+    cliUpdateDownloadHint: "앱이 공식 프로그램을 직접 내려받습니다(약 170MB). npm 공식 레지스트리에서 최신 버전을 먼저 받고, 연결되지 않으면 중국 내 미러로 자동 전환합니다. Node.js, 터미널, 관리자 권한이 필요 없고 명령을 복사할 필요도 없습니다.",
     cliUpdateDownloadSources: "다운로드 소스(순서대로 시도)",
     cliUpdateDownloadDir: "설치 위치",
     cliUpdateStartDownload: "다운로드 후 설치",

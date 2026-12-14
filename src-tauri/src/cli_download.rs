@@ -6,9 +6,10 @@
 //! Both CLIs publish their native Windows builds as npm platform packages
 //! (`@anthropic-ai/claude-code-win32-x64`, `@openai/codex@<v>-win32-x64`).
 //! The main package's `latest` manifest names this machine's build in its
-//! `optionalDependencies`; that build's tarball is downloaded — from the
-//! npmmirror domestic mirror first (reachable from mainland China without a
-//! proxy), then registry.npmjs.org — checked against the manifest's
+//! `optionalDependencies`; that build's tarball is downloaded — from
+//! registry.npmjs.org first (a release is there the moment it is published),
+//! then the npmmirror domestic mirror for machines that cannot reach it —
+//! checked against the manifest's
 //! `dist.integrity` (SHA-512, the same check `npm install` makes) and only
 //! the program files are unpacked into
 //! `<app_home>/cli/<engine>/versions/<version>/`. A one-line `current` file
@@ -36,11 +37,15 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha512};
 
-/// Registries tried in order. The domestic mirror first: it is reachable from
-/// mainland China without a proxy and follows npm within minutes.
+/// Registries tried in order. The official registry first: a release is
+/// there the moment it is published, while the mirror trails it (sync lag,
+/// large platform tarballs syncing late), so asking the mirror first could
+/// install — and report as newest — a version that is already behind. The
+/// domestic mirror stays as the fallback for machines that cannot reach
+/// registry.npmjs.org (mainland China without a proxy).
 pub(crate) const REGISTRIES: [&str; 2] = [
-    "https://registry.npmmirror.com",
     "https://registry.npmjs.org",
+    "https://registry.npmmirror.com",
 ];
 
 /// Download hosts a manifest's tarball URL may name besides the registry the
@@ -916,6 +921,16 @@ mod tests {
         assert!(check_tarball_url(mirror, "https://evil.example.com/b-1.0.0.tgz").is_err());
         assert!(check_tarball_url(mirror, "http://registry.npmmirror.com/@a/b/-/b-1.0.0.tgz").is_err());
         assert!(check_tarball_url("https://registry.npmjs.org", "https://cdn.npmmirror.com/x.tgz").is_ok());
+    }
+
+    #[test]
+    fn the_official_registry_is_asked_first() {
+        // 镜像同步会落后：先问镜像可能装到（并报成「最新」）已经落后的版本。
+        // 官方源先，连不上时才用国内镜像；版本号探测与安装用同一顺序。
+        assert_eq!(
+            REGISTRIES,
+            ["https://registry.npmjs.org", "https://registry.npmmirror.com"]
+        );
     }
 
     #[test]

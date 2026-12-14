@@ -1213,7 +1213,7 @@ export const zh = {
     cliUpdateTerminalHint: "官方安装脚本会在当前工作区的内置终端里运行，可以看到完整输出，也可以按 Ctrl+C 取消。",
     cliUpdateRunInTerminal: "在终端中运行",
     cliUpdateKindDownload: "应用内下载",
-    cliUpdateDownloadHint: "由应用直接下载官方程序（约 170 MB），先用国内镜像，失败时自动改用备用源；不需要 Node.js、终端或管理员权限，也不用复制任何命令。",
+    cliUpdateDownloadHint: "由应用直接下载官方程序（约 170 MB），先从 npm 官方源取最新版，连不上时自动改用国内镜像；不需要 Node.js、终端或管理员权限，也不用复制任何命令。",
     cliUpdateDownloadSources: "下载来源（按顺序尝试）",
     cliUpdateDownloadDir: "安装位置",
     cliUpdateStartDownload: "开始下载安装",
