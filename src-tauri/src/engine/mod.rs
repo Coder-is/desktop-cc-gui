@@ -746,6 +746,10 @@ fn prepare_launch(
         own
     } else if engine == "kimi" && provider.is_some() {
         kimi::build_channel_command(&req, &bin)?
+    } else if engine == "agy" && channel_env.contains_key(agy::GEMINI_API_KEY_ENV) {
+        // Gemini API Key 渠道（ccpl 号池等）：令牌和地址随下面的渠道环境注入，命令只多一个
+        // 本次生效的 modelProvider=gemini——agy 用渠道的 Key，不再拉起本机 Google 登录。
+        agy::build_gemini_api_command(&req, &bin)?
     } else {
         engine_impl.build_command(&req, &bin)?
     };

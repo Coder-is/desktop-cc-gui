@@ -1,17 +1,18 @@
 /** Channel records written after signing in to a ccpl account: a `ccpl`
- *  channel for the engine the token's group serves (Claude, Codex or Grok),
- *  built from the account-only `ccpl` presets (providerPresets.ts; not offered
- *  in the manual channel picker) with the account's server and token. A fixed
- *  id keeps a re-login (or a rotated token) updating
- *  the same channel instead of piling up copies.
+ *  channel for the engine the token's group serves (Claude, Codex, Grok or
+ *  Antigravity), built from the account-only `ccpl` presets
+ *  (providerPresets.ts; not offered in the manual channel picker) with the
+ *  account's server and token. A fixed id keeps a re-login (or a rotated
+ *  token) updating the same channel instead of piling up copies.
  *
  *  A ccpl token belongs to exactly one group and the group's type decides the
  *  client it accepts, so the same token written into the other engines would
  *  only be rejected there. When the type is unknown (old server, lookup
- *  failed) all three are written as before. 反重力（Gemini）分组写进 Codex 引擎的渠道，见 ccplEnginesFor。 */
+ *  failed) Claude, Codex and Grok are written as before. 反重力（Gemini）分组写进
+ *  「反重力」引擎（agy）的渠道，见 ccplEnginesFor。 */
 
 import { ipc, type CcplProvider } from "@/lib/ipc";
-import { notifyCliConfigChanged } from "./providers";
+import { notifyCliConfigChanged, providerExtraModels } from "./providers";
 import {
   CLAUDE_MODEL_ENV_KEYS,
   PRESETS,
@@ -21,49 +22,47 @@ import {
 } from "./providerPresets";
 
 export const CCPL_CHANNEL_ID = "ccpl-account";
-export const CCPL_ENGINES = ["claude", "codex", "grok"] as const;
+/** Every engine a ccpl channel can be written to (also what stale-channel
+ *  cleanup and the account page's 渠道 card walk). */
+export const CCPL_ENGINES = ["claude", "codex", "grok", "agy"] as const;
 export type CcplEngine = (typeof CCPL_ENGINES)[number];
+/** Written when the token's group type is unknown (old server, lookup
+ *  failed): the engines older app versions wrote. Antigravity stays out — an
+ *  agy channel on a server without a 反重力 group could only fail. */
+const CCPL_UNKNOWN_GROUP_ENGINES: readonly CcplEngine[] = ["claude", "codex", "grok"];
 
 /** Engines a token with these group types works with: a token can have a
- *  Claude group plus a Codex group. No known type writes all, as before. */
+ *  Claude group plus a Codex group. No known type writes the old three. */
 export function ccplEnginesForAll(providers: readonly (CcplProvider | "")[]): readonly CcplEngine[] {
   const known = providers.filter((p): p is CcplProvider => !!p);
-  if (known.length === 0) return CCPL_ENGINES;
+  if (known.length === 0) return CCPL_UNKNOWN_GROUP_ENGINES;
   return CCPL_ENGINES.filter((engine) => known.some((p) => ccplEnginesFor(p).includes(engine)));
 }
 
 /** Engines a token of this group type works with.
- *  反重力（Gemini）分组走 Codex 引擎：ccpl 在 Codex 用的同一个 /v1/responses 接口上服务它
- *  （工具调用也通），并按 gemini-* 模型名把请求分到反重力分组。桌面端自带的「反重力（agy）」引擎
- *  跑的是本机官方 CLI、用本机自己的 Google 登录，没有服务器地址可配，接不了 ccpl 令牌。 */
+ *  反重力（Gemini）分组走「反重力」引擎：ccpl 在 Gemini 原生接口（/v1beta）上服务它，agy 带渠道的
+ *  令牌和地址、加只本次生效的 modelProvider=gemini 启动，不用本机 Google 登录（src-tauri 的
+ *  engine/agy.rs）。不再经 Codex 的 OpenAI 接口用 Gemini：ccpl 的反重力分组只放官方反重力 CLI。 */
 export function ccplEnginesFor(provider: CcplProvider | ""): readonly CcplEngine[] {
   switch (provider) {
     case "anthropic":
       return ["claude"];
     case "codex":
-    case "antigravity":
       return ["codex"];
     case "grok":
       return ["grok"];
+    case "antigravity":
+      return ["agy"];
     default:
-      return CCPL_ENGINES;
+      return CCPL_UNKNOWN_GROUP_ENGINES;
   }
 }
 
 /** ccpl 反重力分组默认提供的 Gemini 模型（和服务端给这类分组的兜底模型列表一致）。
- *  令牌没有 Codex 分组时第一个当 Codex 渠道的默认模型；其余写进渠道的 extraModels，
- *  Codex 引擎的模型列表里就能选到。 */
+ *  第一个是反重力渠道的模型，其余写进渠道的 extraModels，反重力引擎的模型列表里都能选到。 */
 export const CCPL_GEMINI_MODELS = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"] as const;
 
-/** 按令牌能用的分组类型决定 Codex 渠道的模型：有 Codex 分组时沿用 Codex 预设的模型；
- *  只有反重力分组时默认模型改成 Gemini（GPT 模型名在这个令牌上分不到任何分组）。
- *  只要有反重力分组，Gemini 模型都会加进模型列表。 */
-export function ccplCodexModels(providers: readonly (CcplProvider | "")[]): { model?: string; extraModels: string[] } {
-  if (!providers.includes("antigravity")) return { extraModels: [] };
-  if (providers.includes("codex")) return { extraModels: [...CCPL_GEMINI_MODELS] };
-  const [model, ...rest] = CCPL_GEMINI_MODELS;
-  return { model, extraModels: rest };
-}
+const isGeminiModel = (model: string) => model.trim().toLowerCase().startsWith("gemini");
 
 function ccplPreset(engine: CcplEngine): ProviderPreset | undefined {
   return PRESETS[engine]?.find((preset) => preset.name === "ccpl");
@@ -79,15 +78,14 @@ export function buildCcplChannels(
   baseUrl: string,
   token: string,
   username: string,
-  codex: { model?: string; extraModels?: readonly string[] } = {},
 ): Record<CcplEngine, Record<string, unknown>> {
   const root = rootOf(baseUrl);
   const v1 = `${root}/v1`;
   const remark = username ? `ccpl · ${username}` : "ccpl";
   const claudeEnv = ccplPreset("claude")?.env ?? {};
-  const codexModel = codex.model || ccplPreset("codex")?.model || "gpt-5.1-codex";
-  const codexExtra = (codex.extraModels ?? []).filter((m) => m && m !== codexModel);
+  const codexModel = ccplPreset("codex")?.model || "gpt-5.1-codex";
   const grokModel = ccplPreset("grok")?.model || "grok-build";
+  const [geminiModel, ...geminiExtra] = CCPL_GEMINI_MODELS;
   return {
     claude: {
       name: "ccpl",
@@ -104,8 +102,6 @@ export function buildCcplChannels(
       baseUrl: v1,
       apiKey: token,
       model: codexModel,
-      // 渠道除 model 之外还能服务的模型（反重力分组的 Gemini 模型），模型列表会把它们列出来，见 use-engine-models。
-      ...(codexExtra.length > 0 ? { extraModels: codexExtra } : {}),
       settingsConfig: {
         config: buildCodexConfigToml("ccpl", v1, codexModel, "responses"),
         auth: { OPENAI_API_KEY: token },
@@ -118,6 +114,16 @@ export function buildCcplChannels(
       apiKey: token,
       model: grokModel,
     },
+    // 服务器根地址（agy 自己拼 /v1beta）+ 令牌：发送时映射成 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY
+    // （provider_files::env_mapping）。其余 Gemini 模型放 extraModels，模型列表里跟在 model 后面。
+    agy: {
+      name: "ccpl",
+      remark,
+      baseUrl: root,
+      apiKey: token,
+      model: geminiModel,
+      extraModels: geminiExtra,
+    },
   };
 }
 
@@ -126,8 +132,8 @@ export interface CcplApplyResult {
   /** Other engines' ccpl channels removed because they carried this very
    *  token, which their group would reject. */
   removed: CcplEngine[];
-  /** 令牌能用反重力分组、Gemini 模型已经加进 Codex 渠道（登录提示据此告诉用户去 Codex 里选）。 */
-  geminiViaCodex?: boolean;
+  /** 令牌能用反重力分组、反重力引擎的 ccpl 渠道已写入（登录提示据此告诉用户 Gemini 去反重力里选）。 */
+  geminiViaAgy?: boolean;
 }
 
 /** Write the channel(s) for the token's group; with `activate`, also make
@@ -143,7 +149,7 @@ export async function applyCcplChannels(
   provider: CcplProvider | "" | readonly CcplProvider[] = "",
 ): Promise<CcplApplyResult> {
   const providers: readonly (CcplProvider | "")[] = typeof provider === "string" ? [provider] : provider;
-  const channels = buildCcplChannels(baseUrl, token, username, ccplCodexModels(providers));
+  const channels = buildCcplChannels(baseUrl, token, username);
   const targets = ccplEnginesForAll(providers);
   const result: CcplApplyResult = { written: [], removed: [] };
   try {
@@ -152,7 +158,7 @@ export async function applyCcplChannels(
       if (activate) await ipc.setCurrentProvider(engine, CCPL_CHANNEL_ID);
       result.written.push(engine);
     }
-    if (providers.includes("antigravity") && result.written.includes("codex")) result.geminiViaCodex = true;
+    if (result.written.includes("agy")) result.geminiViaAgy = true;
     if (providers.some(Boolean)) {
       const stale = CCPL_ENGINES.filter((engine) => !targets.includes(engine));
       if (stale.length > 0) {
@@ -246,10 +252,6 @@ export function resetCcplMigrationForTests() {
 
 let synced = false;
 
-function sameModels(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((m, i) => m === b[i]);
-}
-
 type CliConfigView = Record<string, { providers?: Record<string, unknown>; current?: unknown } | undefined>;
 
 /** The token stored in any existing ccpl channel (the account status only has a hint). */
@@ -261,14 +263,24 @@ function storedCcplToken(config: CliConfigView): string {
   return "";
 }
 
+/** 旧版把反重力（Gemini）分组写在 Codex 的 ccpl 渠道里（model 或 extraModels 是 gemini-*）。 */
+function codexCarriesGemini(config: CliConfigView): boolean {
+  const codex = config.codex?.providers?.[CCPL_CHANNEL_ID] as { model?: unknown } | undefined;
+  if (!codex) return false;
+  const model = typeof codex.model === "string" ? codex.model : "";
+  return [model, ...providerExtraModels(codex)].some(isGeminiModel);
+}
+
 /** Once per app session, for an account that is already signed in: ask the
  *  server which group types the token has now and bring the channels in line
- *  when they differ — a channel missing for an engine the token can use, or
- *  the Codex channel's Gemini models out of date (the account was signed in on
- *  a version without 反重力 support, or the admin added a 反重力 group later).
- *  Without this, such users had to sign out and in again to see the Gemini
- *  models. An engine with no current channel gets the new one as current; an
- *  engine already pointing elsewhere is left alone. */
+ *  when they differ — a channel missing for an engine the token can use (the
+ *  admin added a group later, or the account was signed in on a version that
+ *  did not write that engine), or a Codex channel still carrying the Gemini
+ *  models earlier versions put there for the 反重力 group. Re-applying moves
+ *  Gemini to the Antigravity channel: the Codex channel loses those models, or
+ *  is removed when the token has no Codex group. Without this, such users had
+ *  to sign out and in again. An engine with no current channel gets the new
+ *  one as current; an engine already pointing elsewhere is left alone. */
 export async function syncCcplChannels(status: { baseUrl: string; username: string; provider: CcplProvider | "" }): Promise<boolean> {
   if (synced) return false;
   synced = true;
@@ -281,11 +293,7 @@ export async function syncCcplChannels(status: { baseUrl: string; username: stri
     if (!token) return false;
     const targets = ccplEnginesForAll(providers);
     const missing = targets.filter((engine) => !config[engine]?.providers?.[CCPL_CHANNEL_ID]);
-    const codex = config.codex?.providers?.[CCPL_CHANNEL_ID] as { extraModels?: unknown } | undefined;
-    const want = ccplCodexModels(providers).extraModels;
-    const have = Array.isArray(codex?.extraModels) ? (codex.extraModels as unknown[]).map(String) : [];
-    const staleModels = targets.includes("codex") && !!codex && !sameModels(have, want);
-    if (missing.length === 0 && !staleModels) return false;
+    if (missing.length === 0 && !codexCarriesGemini(config)) return false;
     await applyCcplChannels(status.baseUrl, token, status.username, false, providers);
     for (const engine of missing) {
       if (!config[engine]?.current) await ipc.setCurrentProvider(engine, CCPL_CHANNEL_ID);

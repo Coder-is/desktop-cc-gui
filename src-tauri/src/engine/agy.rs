@@ -12,6 +12,15 @@ pub(crate) fn agy_home() -> PathBuf {
 
 pub struct AgyEngine;
 
+/// Gemini API Key 渠道（比如 ccpl 号池）的令牌变量。渠道带上它，agy 就该用这把 Key，
+/// 而不是本机的 Google 登录（provider_files::env_mapping 把渠道的 apiKey 映射到这里）。
+pub(crate) const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
+
+/// 只对这一次运行生效、不写进用户 settings.json 的 agy 设置（`--settings` 接受内联 JSON）：
+/// 让 agy 走 Gemini API（`GEMINI_API_KEY` + `GOOGLE_GEMINI_BASE_URL`）。不带它的话，本机没登录
+/// Google 的 agy 在打印模式下会自己打开浏览器走登录，一分钟后才报 auth timed out。
+const GEMINI_API_SETTINGS: &str = r#"{"modelProvider":"gemini"}"#;
+
 /// 提取并规范化上下文窗口字段
 fn attach_context_window(mut usage: Value) -> Value {
     if usage.get("model_context_window").is_some() {
@@ -55,97 +64,7 @@ impl Engine for AgyEngine {
     }
 
     fn build_command(&self, req: &SendRequest, bin: &str) -> Result<BuiltCommand, String> {
-        let mut cmd = command_for_binary(bin);
-        cmd.arg("--output-format");
-        cmd.arg("stream-json");
-        // Print mode defaults to 5m; agent turns with tools routinely exceed that.
-        cmd.arg("--print-timeout");
-        cmd.arg("60m");
-        cmd.arg("--disable-slash-commands");
-
-        match self.resolve_permission(req.permission.as_deref()) {
-            "bypass" => {
-                cmd.arg("--dangerously-skip-permissions");
-            }
-            "plan" => {
-                cmd.arg("--mode");
-                cmd.arg("plan");
-            }
-            _ => {
-                cmd.arg("--mode");
-                cmd.arg("accept-edits");
-            }
-        }
-
-        if let Some(model) = req
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            cmd.arg("--model");
-            cmd.arg(model);
-            if let Some(effort) = effort_flag(req.effort.as_deref(), model) {
-                cmd.arg("--effort");
-                cmd.arg(effort);
-            }
-        } else if let Some(effort) = effort_flag(req.effort.as_deref(), "") {
-            cmd.arg("--effort");
-            cmd.arg(effort);
-        }
-
-        // Print mode does not treat process cwd as the workspace; the working
-        // directory must be registered explicitly via --add-dir.
-        let mut seen_dirs = std::collections::HashSet::new();
-        let workspace = req.workspace.to_string_lossy();
-        if !workspace.is_empty() && seen_dirs.insert(workspace.to_string()) {
-            cmd.arg("--add-dir");
-            cmd.arg(req.workspace.as_os_str());
-        }
-        for dir in &req.additional_dirs {
-            let dir = dir.trim();
-            if dir.is_empty() || !seen_dirs.insert(dir.to_string()) {
-                continue;
-            }
-            cmd.arg("--add-dir");
-            cmd.arg(dir);
-        }
-        for raw in &req.images {
-            if let Some(path) = images::absolutize_image_path(raw, &req.workspace) {
-                if let Some(parent) = path.parent() {
-                    let parent_str = parent.to_string_lossy();
-                    if !parent_str.is_empty() && seen_dirs.insert(parent_str.to_string()) {
-                        cmd.arg("--add-dir");
-                        cmd.arg(parent.as_os_str());
-                    }
-                }
-            }
-        }
-
-        if let Some(session_id) = req
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            cmd.arg("--conversation");
-            cmd.arg(session_id);
-        }
-
-        let prompt_text = images::agy_prompt_with_images(&req.prompt, &req.images, &req.workspace);
-        // `--print` is a string flag: the next token is the prompt. Keep it last
-        // so a following option can never be swallowed as the prompt value.
-        cmd.arg("--print");
-        cmd.arg(safe_prompt_arg(&prompt_text));
-
-        Ok(BuiltCommand {
-            command: cmd,
-            stdin_payload: None,
-            keep_stdin_open: false,
-            cleanup_files: Vec::new(),
-            mcp_restore: None,
-            preassigned_session_id: None,
-        })
+        build(req, bin, false)
     }
 
     fn parse_line(&self, line: &str, out: &mut Vec<EngineEvent>) {
@@ -168,6 +87,117 @@ impl Engine for AgyEngine {
             _ => {}
         }
     }
+}
+
+/// 当前渠道是 Gemini API Key 渠道时的命令（发送链路按渠道环境里有没有
+/// [`GEMINI_API_KEY_ENV`] 选它）：比官方登录的命令只多一个只本次生效的 `--settings`。
+pub(super) fn build_gemini_api_command(
+    req: &SendRequest,
+    bin: &str,
+) -> Result<BuiltCommand, String> {
+    build(req, bin, true)
+}
+
+fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand, String> {
+    let mut cmd = command_for_binary(bin);
+    cmd.arg("--output-format");
+    cmd.arg("stream-json");
+    // Print mode defaults to 5m; agent turns with tools routinely exceed that.
+    cmd.arg("--print-timeout");
+    cmd.arg("60m");
+    cmd.arg("--disable-slash-commands");
+    if gemini_api {
+        cmd.arg("--settings");
+        cmd.arg(GEMINI_API_SETTINGS);
+        // 两个都在时 agy 提示「Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY.」：
+        // 用户环境里留着自己的 GOOGLE_API_KEY 会盖过渠道的令牌。这次运行只用渠道的 Key（渠道自己
+        // 写了 GOOGLE_API_KEY 的话，随后注入的渠道环境照样加回来）。
+        cmd.env_remove("GOOGLE_API_KEY");
+    }
+
+    match AgyEngine.resolve_permission(req.permission.as_deref()) {
+        "bypass" => {
+            cmd.arg("--dangerously-skip-permissions");
+        }
+        "plan" => {
+            cmd.arg("--mode");
+            cmd.arg("plan");
+        }
+        _ => {
+            cmd.arg("--mode");
+            cmd.arg("accept-edits");
+        }
+    }
+
+    if let Some(model) = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        cmd.arg("--model");
+        cmd.arg(model);
+        if let Some(effort) = effort_flag(req.effort.as_deref(), model) {
+            cmd.arg("--effort");
+            cmd.arg(effort);
+        }
+    } else if let Some(effort) = effort_flag(req.effort.as_deref(), "") {
+        cmd.arg("--effort");
+        cmd.arg(effort);
+    }
+
+    // Print mode does not treat process cwd as the workspace; the working
+    // directory must be registered explicitly via --add-dir.
+    let mut seen_dirs = std::collections::HashSet::new();
+    let workspace = req.workspace.to_string_lossy();
+    if !workspace.is_empty() && seen_dirs.insert(workspace.to_string()) {
+        cmd.arg("--add-dir");
+        cmd.arg(req.workspace.as_os_str());
+    }
+    for dir in &req.additional_dirs {
+        let dir = dir.trim();
+        if dir.is_empty() || !seen_dirs.insert(dir.to_string()) {
+            continue;
+        }
+        cmd.arg("--add-dir");
+        cmd.arg(dir);
+    }
+    for raw in &req.images {
+        if let Some(path) = images::absolutize_image_path(raw, &req.workspace) {
+            if let Some(parent) = path.parent() {
+                let parent_str = parent.to_string_lossy();
+                if !parent_str.is_empty() && seen_dirs.insert(parent_str.to_string()) {
+                    cmd.arg("--add-dir");
+                    cmd.arg(parent.as_os_str());
+                }
+            }
+        }
+    }
+
+    if let Some(session_id) = req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.arg("--conversation");
+        cmd.arg(session_id);
+    }
+
+    let prompt_text = images::agy_prompt_with_images(&req.prompt, &req.images, &req.workspace);
+    // `--print` is a string flag: the next token is the prompt. Keep it last
+    // so a following option can never be swallowed as the prompt value.
+    cmd.arg("--print");
+    cmd.arg(safe_prompt_arg(&prompt_text));
+
+    Ok(BuiltCommand {
+        command: cmd,
+        stdin_payload: None,
+        keep_stdin_open: false,
+        cleanup_files: Vec::new(),
+        mcp_restore: None,
+        preassigned_session_id: None,
+    })
 }
 
 /// `--effort` only when the request names one and the model slug does not
@@ -385,6 +415,48 @@ mod tests {
         let bypass = argv(&req(Some("bypass")));
         assert!(bypass.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(!bypass.contains(&"--mode".to_string()));
+    }
+
+    #[test]
+    fn official_login_command_keeps_the_users_own_settings() {
+        // 官方登录（没选渠道）不改 agy 的设置：模型提供方仍由用户自己的 settings.json 决定。
+        let built = AgyEngine.build_command(&req(Some("auto")), "agy").unwrap();
+        assert!(!built
+            .command
+            .as_std()
+            .get_args()
+            .any(|a| a == "--settings"));
+        assert_eq!(built.command.as_std().get_envs().count(), 0);
+    }
+
+    #[test]
+    fn gemini_api_command_switches_provider_for_this_run_only() {
+        // ccpl 这类 Gemini API Key 渠道：只本次生效的 modelProvider=gemini，agy 才会用渠道的令牌，
+        // 不再自己打开浏览器走 Google 登录；`--print` 仍然最后、仍然带着提示词。
+        let mut request = req(Some("auto"));
+        request.model = Some("gemini-4-neon".into());
+        let built = build_gemini_api_command(&request, "agy").unwrap();
+        let args: Vec<String> = built
+            .command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let settings = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("gemini api run carries --settings");
+        assert_eq!(args[settings + 1], r#"{"modelProvider":"gemini"}"#);
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-4-neon"]));
+        assert_eq!(args[args.len() - 2], "--print");
+        assert_eq!(args[args.len() - 1], "hi");
+        assert!(settings < args.len() - 2);
+        // 用户自己的 GOOGLE_API_KEY 不带进这次运行，免得盖过渠道的令牌。
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> =
+            built.command.as_std().get_envs().collect();
+        let expected: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> =
+            vec![(std::ffi::OsStr::new("GOOGLE_API_KEY"), None)];
+        assert_eq!(envs, expected);
     }
 
     #[test]

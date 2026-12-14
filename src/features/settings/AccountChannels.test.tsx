@@ -36,12 +36,15 @@ describe("ccplChannelStates", () => {
         codex: { providers: { [CCPL_CHANNEL_ID]: ccpl, relay: { name: "Relay" } }, current: "relay" },
         grok: { providers: { [CCPL_CHANNEL_ID]: ccpl }, current: PSEUDO_DISABLED },
         kimi: { providers: {}, current: null },
+        agy: { providers: { [CCPL_CHANNEL_ID]: ccpl }, current: CCPL_CHANNEL_ID },
       }),
     );
     expect(states).toEqual([
       { engine: "claude", state: { kind: "active" } },
       { engine: "codex", state: { kind: "other", current: "relay" } },
       { engine: "grok", state: { kind: "disabled" } },
+      // 反重力（Gemini）分组写在 agy 引擎的渠道里，渠道卡片也列它。
+      { engine: "agy", state: { kind: "active" } },
     ]);
   });
 

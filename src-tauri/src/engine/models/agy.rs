@@ -1,4 +1,46 @@
 use super::{run_probe, EngineModel};
+use serde_json::Value;
+
+/// 反重力引擎当前渠道是 Gemini API Key 渠道（比如 ccpl 账号写的）时，渠道写明的模型：
+/// `model` 在前、`extraModels` 随后；不是这类渠道返回 None。这时 agy 用的是渠道的令牌，
+/// `agy models` 列的是本机 Google 账号的目录（没登录时还要再拉起一次 CLI），ccpl 也没有
+/// 列模型的接口——模型以渠道写的为准，不跑探测。
+pub(super) fn gemini_api_channel_models() -> Option<Vec<EngineModel>> {
+    let provider = crate::config::resolve_provider("agy", None).ok().flatten()?;
+    let env = crate::provider_files::channel_env("agy", &provider).ok()?;
+    if !env.contains_key(crate::engine::agy::GEMINI_API_KEY_ENV) {
+        return None;
+    }
+    Some(
+        channel_model_ids(&provider)
+            .into_iter()
+            .map(|id| EngineModel {
+                provider: provider_of(&id).to_string(),
+                id,
+                name: None,
+                description: None,
+                context_window: None,
+            })
+            .collect(),
+    )
+}
+
+fn channel_model_ids(provider: &Value) -> Vec<String> {
+    let model = provider.get("model").and_then(Value::as_str);
+    let extra = provider
+        .get("extraModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut ids: Vec<String> = Vec::new();
+    for id in model.into_iter().chain(extra).map(str::trim) {
+        if !id.is_empty() && !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
 
 /// Offline fallback when the probe cannot run (binary missing, not signed in,
 /// network, timeout): the built-in list agy 1.5.x itself prints when it cannot
@@ -132,5 +174,18 @@ claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)
         let models = parse_agy_models_tsv(stdout);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "id-a");
+    }
+
+    #[test]
+    fn channel_models_lead_with_model_then_extra_models() {
+        let channel = serde_json::json!({
+            "model": "gemini-4-neon",
+            "extraModels": ["gemini-4-carbon", " gemini-4-neon ", "", "gemini-4-argon", 7],
+        });
+        assert_eq!(
+            channel_model_ids(&channel),
+            vec!["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"]
+        );
+        assert!(channel_model_ids(&serde_json::json!({})).is_empty());
     }
 }

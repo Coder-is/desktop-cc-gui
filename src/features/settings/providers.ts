@@ -113,8 +113,8 @@ export function providerModel(engine: EngineId, raw: unknown): string {
 
 /**
  * 渠道除 `model` 之外还能服务的模型（`extraModels` 字符串数组），模型列表里跟在渠道模型后面。
- * 目前是 ccpl 渠道在用：一个令牌同时能用 Codex 和反重力分组时，Codex 渠道的 model 是 GPT，
- * Gemini 模型放这里，用户在 Codex 引擎里也能选到（ccpl 按模型名分到反重力分组）。
+ * 目前是 ccpl 账号写的反重力渠道在用：model 是第一个 Gemini 模型，其余 Gemini 模型放这里
+ * （ccpl 没有列模型的接口，反重力引擎的模型列表以渠道写的为准，见后端 models/agy.rs）。
  */
 export function providerExtraModels(raw: unknown): string[] {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -137,6 +137,7 @@ const ENV_CONVENTION_KEYS: Partial<Record<EngineId, string[]>> = {
   // has no 网络环境 field, so stripping it would permanently delete the key
   // from cc-switch-imported cloudhosted/selfhosted channels on any edit.
   codebuddy: ["CODEBUDDY_BASE_URL", "CODEBUDDY_API_KEY", "CODEBUDDY_MODEL"],
+  agy: ["GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY"],
 };
 
 /** Copy `raw` with the convention env keys removed (empty maps/objects

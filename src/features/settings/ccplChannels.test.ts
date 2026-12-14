@@ -18,7 +18,6 @@ vi.mock("@/lib/ipc", () => ({
 import {
   applyCcplChannels,
   buildCcplChannels,
-  ccplCodexModels,
   ccplEnginesFor,
   CCPL_CHANNEL_ID,
   CCPL_GEMINI_MODELS,
@@ -45,16 +44,30 @@ describe("buildCcplChannels", () => {
     expect((claude.settingsConfig as Record<string, unknown>).model).toBeUndefined();
   });
 
-  it("gives Codex /v1 with the Responses wire API and the token in auth.json", () => {
-    const codex = channels.codex as { baseUrl: string; settingsConfig: { config: string; auth: Record<string, string> } };
+  it("gives Codex /v1 with the Responses wire API and the token in auth.json, and no Gemini models", () => {
+    const codex = channels.codex as { baseUrl: string; extraModels?: unknown; settingsConfig: { config: string; auth: Record<string, string> } };
     expect(codex.baseUrl).toBe("https://cc.example.com:9443/v1");
     expect(codex.settingsConfig.config).toContain('base_url = "https://cc.example.com:9443/v1"');
     expect(codex.settingsConfig.config).toContain('wire_api = "responses"');
     expect(codex.settingsConfig.auth.OPENAI_API_KEY).toBe(token);
+    // Gemini 不再经 Codex 的 OpenAI 接口用：ccpl 的反重力分组只放官方反重力 CLI。
+    expect(codex.extraModels).toBeUndefined();
   });
 
   it("gives Grok /v1 with the token", () => {
     expect(channels.grok).toMatchObject({ baseUrl: "https://cc.example.com:9443/v1", apiKey: token, name: "ccpl" });
+  });
+
+  it("gives Antigravity the server root, the token and the Gemini models", () => {
+    // 根地址：agy 自己拼 /v1beta；baseUrl / apiKey 发送时映射成 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY。
+    expect(channels.agy).toEqual({
+      name: "ccpl",
+      remark: "ccpl · alice",
+      baseUrl: "https://cc.example.com:9443",
+      apiKey: token,
+      model: "gemini-4-neon",
+      extraModels: CCPL_GEMINI_MODELS.filter((m) => m !== "gemini-4-neon"),
+    });
   });
 });
 
@@ -70,7 +83,8 @@ describe("applyCcplChannels", () => {
     expect(ccplEnginesFor("anthropic")).toEqual(["claude"]);
     expect(ccplEnginesFor("codex")).toEqual(["codex"]);
     expect(ccplEnginesFor("grok")).toEqual(["grok"]);
-    expect(ccplEnginesFor("antigravity")).toEqual(["codex"]);
+    expect(ccplEnginesFor("antigravity")).toEqual(["agy"]);
+    // 认不出分组类型（旧服务器）：照旧写 Claude / Codex / Grok，不写反重力。
     expect(ccplEnginesFor("")).toEqual(["claude", "codex", "grok"]);
   });
 
@@ -98,34 +112,37 @@ describe("applyCcplChannels", () => {
     expect(result).toEqual({ written: ["codex"], removed: ["claude"] });
   });
 
-  it("writes a Gemini-only token into Codex with a Gemini default model", async () => {
+  it("writes a Gemini-only token into Antigravity and drops its old Codex channel", async () => {
+    // 旧版把只有反重力分组的令牌写在 Codex 渠道（默认模型 gemini-4-neon）：同一个令牌的旧渠道删掉。
     getCliConfig.mockResolvedValue({
       claude: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-g" } }, current: null },
+      codex: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-g", model: "gemini-4-neon" } }, current: CCPL_CHANNEL_ID },
     });
     const result = await applyCcplChannels("https://cc.example.com", "sk-ccpl-g", "bob", true, "antigravity");
-    expect(result).toEqual({ written: ["codex"], removed: ["claude"], geminiViaCodex: true });
-    expect(setCurrentProvider.mock.calls).toEqual([["codex", CCPL_CHANNEL_ID]]);
-    const [engine, , json] = upsertProvider.mock.calls[0] as [string, string, { model: string; extraModels: string[]; settingsConfig: { config: string } }];
-    expect(engine).toBe("codex");
-    expect(json.model).toBe("gemini-4-neon");
-    expect(json.settingsConfig.config).toContain('model = "gemini-4-neon"');
-    expect(json.settingsConfig.config).toContain('wire_api = "responses"');
+    expect(result).toEqual({ written: ["agy"], removed: ["claude", "codex"], geminiViaAgy: true });
+    expect(setCurrentProvider.mock.calls).toEqual([["agy", CCPL_CHANNEL_ID]]);
+    const [engine, , json] = upsertProvider.mock.calls[0] as [string, string, { model: string; extraModels: string[]; baseUrl: string; apiKey: string }];
+    expect(engine).toBe("agy");
+    expect(json).toMatchObject({ baseUrl: "https://cc.example.com", apiKey: "sk-ccpl-g", model: "gemini-4-neon" });
     expect(json.extraModels).toEqual(CCPL_GEMINI_MODELS.filter((m) => m !== "gemini-4-neon"));
   });
 
-  it("keeps the Codex model and adds Gemini models when the token has both groups", async () => {
+  it("keeps GPT in Codex and puts Gemini in Antigravity when the token has both groups", async () => {
     const result = await applyCcplChannels("https://cc.example.com", "sk-ccpl-cg", "bob", true, ["codex", "antigravity"]);
-    expect(result).toEqual({ written: ["codex"], removed: [], geminiViaCodex: true });
-    const json = upsertProvider.mock.calls[0]![2] as { model: string; extraModels: string[] };
-    expect(json.model).toBe("gpt-5.1-codex");
-    expect(json.extraModels).toEqual([...CCPL_GEMINI_MODELS]);
+    expect(result).toEqual({ written: ["codex", "agy"], removed: [], geminiViaAgy: true });
+    const codex = upsertProvider.mock.calls.find((c) => c[0] === "codex")![2] as { model: string; extraModels?: unknown };
+    expect(codex.model).toBe("gpt-5.1-codex");
+    expect(codex.extraModels).toBeUndefined();
+    const agy = upsertProvider.mock.calls.find((c) => c[0] === "agy")![2] as { model: string };
+    expect(agy.model).toBe("gemini-4-neon");
   });
 
-  it("adds no Gemini models to a plain Codex token", async () => {
-    await applyCcplChannels("https://cc.example.com", "sk-ccpl-c", "bob", true, ["anthropic", "codex"]);
-    const codex = upsertProvider.mock.calls.find((c) => c[0] === "codex")![2] as Record<string, unknown>;
-    expect(codex.extraModels).toBeUndefined();
-    expect(ccplCodexModels(["codex"])).toEqual({ extraModels: [] });
+  it("writes no Antigravity channel for a token without a 反重力 group", async () => {
+    getCliConfig.mockResolvedValue({ agy: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-c" } }, current: CCPL_CHANNEL_ID } });
+    const result = await applyCcplChannels("https://cc.example.com", "sk-ccpl-c", "bob", true, ["anthropic", "codex"]);
+    expect(upsertProvider.mock.calls.map((c) => c[0])).toEqual(["claude", "codex"]);
+    // 分组被管理员撤掉后，带同一令牌、已经用不了的反重力渠道一并删掉。
+    expect(result).toEqual({ written: ["claude", "codex"], removed: ["agy"] });
   });
 
   it("upserts one fixed-id channel per engine and activates when the group is unknown", async () => {
@@ -222,39 +239,59 @@ describe("syncCcplChannels", () => {
     ccplMe.mockReset();
   });
 
-  it("adds the Gemini models to an existing Codex channel signed in before 反重力 support", async () => {
+  it("moves Gemini from an old Codex channel to a new Antigravity channel", async () => {
     ccplMe.mockResolvedValue({ providers: ["anthropic", "codex", "antigravity"] });
     getCliConfig.mockResolvedValue({
       claude: { current: CCPL_CHANNEL_ID, providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-old" } } },
-      codex: { current: CCPL_CHANNEL_ID, providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-old" } } },
+      codex: {
+        current: CCPL_CHANNEL_ID,
+        providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-old", model: "gpt-5.1-codex", extraModels: [...CCPL_GEMINI_MODELS] } },
+      },
     });
     expect(await syncCcplChannels(status)).toBe(true);
-    const codex = upsertProvider.mock.calls.find((c) => c[0] === "codex")![2] as { apiKey: string; extraModels: string[] };
+    const codex = upsertProvider.mock.calls.find((c) => c[0] === "codex")![2] as { apiKey: string; extraModels?: unknown };
     expect(codex.apiKey).toBe("sk-ccpl-old");
-    expect(codex.extraModels).toEqual([...CCPL_GEMINI_MODELS]);
-    // 已有的当前渠道不动
-    expect(setCurrentProvider).not.toHaveBeenCalled();
+    expect(codex.extraModels).toBeUndefined();
+    const agy = upsertProvider.mock.calls.find((c) => c[0] === "agy")![2] as { apiKey: string; model: string };
+    expect(agy).toMatchObject({ apiKey: "sk-ccpl-old", model: "gemini-4-neon" });
+    // 反重力原来没有渠道（官方登录）→ 新渠道设为当前，不再弹 Google 登录；已有的 Claude / Codex 当前渠道不动。
+    expect(setCurrentProvider.mock.calls).toEqual([["agy", CCPL_CHANNEL_ID]]);
+    expect(deleteProvider).not.toHaveBeenCalled();
     // 同一次启动只跑一次
     expect(await syncCcplChannels(status)).toBe(false);
   });
 
-  it("writes a missing Codex channel and makes it current when the engine has none", async () => {
+  it("strips Gemini from the Codex channel even when the Antigravity channel already exists", async () => {
+    ccplMe.mockResolvedValue({ providers: ["codex", "antigravity"] });
+    getCliConfig.mockResolvedValue({
+      codex: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x", extraModels: ["gemini-4-carbon"] } } },
+      agy: { current: "mine", providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x" }, mine: { name: "Mine" } } },
+    });
+    expect(await syncCcplChannels(status)).toBe(true);
+    expect(upsertProvider.mock.calls.map((c) => c[0])).toEqual(["codex", "agy"]);
+    expect((upsertProvider.mock.calls[0]![2] as { extraModels?: unknown }).extraModels).toBeUndefined();
+    // 用户在反重力里选了别的渠道，不替他切回来。
+    expect(setCurrentProvider).not.toHaveBeenCalled();
+  });
+
+  it("removes the old Codex channel of a Gemini-only token and makes Antigravity current", async () => {
     ccplMe.mockResolvedValue({ providers: ["anthropic", "antigravity"] });
     getCliConfig.mockResolvedValue({
       claude: { current: CCPL_CHANNEL_ID, providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x" } } },
+      codex: { current: CCPL_CHANNEL_ID, providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x", model: "gemini-4-neon" } } },
     });
     expect(await syncCcplChannels(status)).toBe(true);
-    expect(upsertProvider.mock.calls.map((c) => c[0])).toEqual(["claude", "codex"]);
-    expect(setCurrentProvider.mock.calls).toEqual([["codex", CCPL_CHANNEL_ID]]);
-    const codex = upsertProvider.mock.calls[1]![2] as { model: string };
-    expect(codex.model).toBe("gemini-4-neon");
+    expect(upsertProvider.mock.calls.map((c) => c[0])).toEqual(["claude", "agy"]);
+    expect(deleteProvider.mock.calls).toEqual([["codex", CCPL_CHANNEL_ID]]);
+    expect(setCurrentProvider.mock.calls).toEqual([["agy", CCPL_CHANNEL_ID]]);
   });
 
   it("does nothing when the channels already match the token's groups", async () => {
     ccplMe.mockResolvedValue({ providers: ["anthropic", "codex", "antigravity"] });
     getCliConfig.mockResolvedValue({
       claude: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x" } } },
-      codex: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x", extraModels: [...CCPL_GEMINI_MODELS] } } },
+      codex: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x", model: "gpt-5.1-codex" } } },
+      agy: { providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-x", model: "gemini-4-neon" } } },
     });
     expect(await syncCcplChannels(status)).toBe(false);
     expect(upsertProvider).not.toHaveBeenCalled();

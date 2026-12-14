@@ -72,4 +72,14 @@ describe("stripConventionEnv", () => {
       env: { CODEBUDDY_INTERNET_ENVIRONMENT: "cloudhosted" },
     });
   });
+
+  it("strips the Gemini API env behind an Antigravity channel's address and key", () => {
+    // 和后端 provider_files::env_mapping("agy") 对齐：表单改了地址 / 令牌后，旧的原始 env 不能再盖过它们。
+    const stripped = stripConventionEnv("agy", {
+      baseUrl: "https://cc.example.com",
+      env: { GOOGLE_GEMINI_BASE_URL: "https://old.example.com", GEMINI_API_KEY: "sk-old", HTTPS_PROXY_NOTE: "keep" },
+    });
+    expect(stripped.env).toEqual({ HTTPS_PROXY_NOTE: "keep" });
+    expect(stripped.baseUrl).toBe("https://cc.example.com");
+  });
 });

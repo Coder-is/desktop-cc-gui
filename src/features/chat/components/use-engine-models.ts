@@ -222,6 +222,31 @@ export function useEngineModels(
       });
   }, [engines, catalogs, wsKey, probeCatalog]);
 
+  // An engine's default channel changed (设置 → CLI, or ccpl sign-in / sync
+  // writing a channel): fetch its catalog once more. Some catalogs follow the
+  // channel — Antigravity on a Gemini API key channel lists the channel's
+  // models, under the official login the local Google account's — and the
+  // probe effect above never re-asks an engine it already has. The backend
+  // caches per channel mode, so engines whose catalog ignores the channel get
+  // their cached answer without respawning the CLI.
+  const defaultChannels = useRef<Record<string, string> | null>(null);
+  useEffect(() => {
+    if (!cliConfig) return;
+    const next: Record<string, string> = {};
+    for (const engine of engines) {
+      next[engine.id] = String(cliConfig[engine.id as EngineId]?.current ?? "").trim();
+    }
+    const prev = defaultChannels.current;
+    defaultChannels.current = next;
+    if (!prev) return;
+    for (const engine of engines) {
+      if (!engine.enabled || !(engine.id in prev) || prev[engine.id] === next[engine.id]) continue;
+      // Not probed yet in this context: the probe effect above fetches it.
+      if (!(engine.id in catalogs)) continue;
+      void probeCatalog(engine.id);
+    }
+  }, [cliConfig, engines, catalogs, probeCatalog]);
+
   // Per-engine model lists for the CLI menu flyouts: the backend catalog
   // plus the session (or engine-default) channel's configured model — spawn
   // injects that channel's env, including claude; native files stay official.
@@ -238,7 +263,7 @@ export function useEngineModels(
         engine.id,
         channelRaw(engine.id, cliConfig, providers[engine.id]),
       );
-      // 渠道模型在前，渠道声明的额外模型（extraModels，比如 ccpl 的 Gemini）紧跟其后。
+      // 渠道模型在前，渠道声明的额外模型（extraModels，比如 ccpl 反重力渠道的其余 Gemini 模型）紧跟其后。
       const providerModels = [
         ...(configured ? [configured] : []),
         ...providerExtraModels(channelRaw(engine.id, cliConfig, providers[engine.id])),
@@ -307,7 +332,7 @@ export function useEngineModels(
       // authoritative-catalog reset on local workspaces only.
       if (!catalogs[engine.id]?.remote) {
         if (configured) ids.add(configured);
-        // 渠道的额外模型也算能用：否则权威目录（codex debug models）会把选好的 Gemini 模型重置掉。
+        // 渠道的额外模型也算能用：否则权威目录会把选好的额外模型重置掉。
         for (const id of providerExtraModels(channelRaw(engine.id, cliConfig))) ids.add(id);
         for (const id of customModels[engine.id] ?? []) ids.add(id);
       }

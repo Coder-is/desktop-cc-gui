@@ -497,6 +497,13 @@ fn env_mapping(engine: &str) -> [(&'static str, &'static str); 3] {
             ("apiKey", "CODEBUDDY_API_KEY"),
             ("model", "CODEBUDDY_MODEL"),
         ],
+        // agy 的 Gemini API 模式（发送时带 --settings modelProvider=gemini，见 engine/agy.rs）
+        // 读 Google GenAI SDK 的这两个变量；模型走 --model，不经环境。
+        "agy" => [
+            ("baseUrl", "GOOGLE_GEMINI_BASE_URL"),
+            ("apiKey", "GEMINI_API_KEY"),
+            ("model", ""),
+        ],
         _ => [("baseUrl", ""), ("apiKey", ""), ("model", "")],
     }
 }
@@ -1223,6 +1230,32 @@ mod tests {
             env.get("OPENAI_API_KEY").map(String::as_str),
             Some("sk-codex")
         );
+    }
+
+    #[test]
+    fn channel_env_agy_maps_gemini_api_fields() {
+        // ccpl 账号写的反重力渠道：服务器根地址 + 令牌，模型走 --model 不进环境。
+        let p = serde_json::json!({
+            "name": "ccpl",
+            "baseUrl": "https://cc.example.com:9443",
+            "apiKey": "sk-ccpl-gem",
+            "model": "gemini-4-neon",
+        });
+        let env = channel_env("agy", &p).unwrap();
+        assert_eq!(
+            env.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
+            Some("https://cc.example.com:9443")
+        );
+        assert_eq!(
+            env.get(crate::engine::agy::GEMINI_API_KEY_ENV).map(String::as_str),
+            Some("sk-ccpl-gem")
+        );
+        assert_eq!(env.len(), 2, "{env:?}");
+        // 没写令牌的渠道不算 Gemini API Key 渠道，发送仍按官方登录的命令拼。
+        let no_key = serde_json::json!({ "baseUrl": "https://cc.example.com:9443" });
+        assert!(!channel_env("agy", &no_key)
+            .unwrap()
+            .contains_key(crate::engine::agy::GEMINI_API_KEY_ENV));
     }
 
     #[test]

@@ -297,6 +297,16 @@ fn engine_probe_lock(engine: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
 fn local_catalog_cache_key(settings: &crate::settings::AppSettings, engine: &str, bin: &str) -> String {
     if engine == "dsh" {
         format!("{bin}@{}", crate::dsh_host::configured_origin(settings))
+    } else if engine == "agy" {
+        // 官方登录和 Gemini API Key 渠道列的是两份目录（渠道改了模型也算另一份），
+        // 各用各的缓存键：切换渠道后不会拿到另一种模式缓存下来的列表。
+        match agy::gemini_api_channel_models() {
+            Some(models) => format!(
+                "{bin}@gemini-api:{}",
+                models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(",")
+            ),
+            None => bin.to_string(),
+        }
     } else {
         bin.to_string()
     }
@@ -590,6 +600,16 @@ pub async fn list_engine_models(
 /// the host — a down host is an error so the frontend keeps whatever catalog
 /// it already has instead of blanking the picker.
 async fn agy_catalog() -> EngineCatalog {
+    // Gemini API Key 渠道（ccpl 等）：模型以渠道写的为准，不拉起 `agy models`。渠道写了模型才算权威，
+    // 之前在官方目录里选的模型（比如 claude-sonnet-4-6）会被重置成渠道的模型；一个都没写就不重置。
+    if let Some(models) = agy::gemini_api_channel_models() {
+        let authoritative = !models.is_empty();
+        return EngineCatalog {
+            models,
+            authoritative,
+            remote: false,
+        };
+    }
     let settings = crate::settings::read_settings().unwrap_or_default();
     let bin = super::engine_bin(&settings, "agy");
     agy::agy_catalog(&bin).await

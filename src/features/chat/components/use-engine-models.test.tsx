@@ -6,6 +6,7 @@ import { ipc } from "@/lib/ipc";
 import "@/lib/i18n";
 import i18n from "@/lib/i18n";
 import { useEngineModels, type EngineModelsState } from "./use-engine-models";
+import { CLI_CONFIG_CHANGED_EVENT } from "@/features/settings/providers";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -218,29 +219,29 @@ describe("useEngineModels channel models", () => {
   });
 
   it("渠道的 extraModels 跟在渠道模型后面，选中后不被权威目录重置", async () => {
-    // ccpl 令牌同时能用 Codex 和反重力：Codex 渠道模型是 GPT，Gemini 模型放在 extraModels 里。
+    // ccpl 账号写的反重力渠道：model 是第一个 Gemini 模型，其余 Gemini 模型放在 extraModels 里。
     vi.mocked(ipc.getCliConfig).mockResolvedValue({
       ...cliConfigWith(EMPTY_SECTION),
-      codex: {
+      agy: {
         current: "ccpl-account",
         providers: {
-          "ccpl-account": { name: "ccpl", model: "gpt-5.1-codex", extraModels: ["gemini-4-neon", "gpt-5.1-codex", "", "gemini-4-carbon"] },
+          "ccpl-account": { name: "ccpl", model: "gemini-4-neon", extraModels: ["gemini-4-carbon", "gemini-4-neon", "", "gemini-4-argon"] },
         },
       },
     });
     vi.mocked(ipc.listEngineModels).mockResolvedValue({
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
+      models: [{ id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)" }],
       authoritative: true,
     } as unknown as EngineCatalog);
     const pinModels = vi.fn(async () => {});
-    engines = [engineInfo("codex", true)];
-    await render({ models: { codex: "gemini-4-carbon" }, pinModels });
+    engines = [engineInfo("agy", true)];
+    await render({ models: { agy: "gemini-4-argon" }, pinModels });
     await settle();
-    expect(latest.modelsByEngine.codex?.map((m) => m.id)).toEqual([
-      "gpt-5.1-codex",
+    expect(latest.modelsByEngine.agy?.map((m) => m.id)).toEqual([
       "gemini-4-neon",
       "gemini-4-carbon",
-      "gpt-5.5",
+      "gemini-4-argon",
+      "gemini-3.8-flash-high",
     ]);
     expect(pinModels).not.toHaveBeenCalled();
   });
@@ -347,6 +348,37 @@ describe("useEngineModels probe dispatch", () => {
       "/ws-a",
       "/ws-b",
     ]);
+  });
+
+  it("引擎的默认渠道换了就重探它的目录，渠道没变的引擎不重探", async () => {
+    // 报告的问题：ccpl 同步启动后才把反重力切到 Gemini API Key 渠道，模型列表还是官方登录时
+    // 取的那份，之前选的官方模型不会被重置——直到重启应用或手动刷新。
+    const section = (current: string | null): ProviderSection => ({
+      current,
+      providers: current ? { [current]: { name: "ccpl", model: "gemini-4-neon" } } : {},
+    });
+    const config = (agy: string | null): CliConfig =>
+      ({ agy: section(agy), codex: section("relay") }) as unknown as CliConfig;
+    vi.mocked(ipc.getCliConfig).mockResolvedValue(config(null));
+    vi.mocked(ipc.listEngineModels).mockResolvedValue({ models: [{ id: "m1", provider: "google" }], authoritative: false });
+    await show([engineInfo("agy", true), engineInfo("codex", true)]);
+    const probes = () => vi.mocked(ipc.listEngineModels).mock.calls.map((call) => call[0]);
+    expect(probes().sort()).toEqual(["agy", "codex"]);
+
+    vi.mocked(ipc.getCliConfig).mockResolvedValue(config("ccpl-account"));
+    await act(async () => {
+      window.dispatchEvent(new Event(CLI_CONFIG_CHANGED_EVENT));
+    });
+    await settle();
+    expect(probes().sort()).toEqual(["agy", "agy", "codex"]);
+
+    // 配置重读但渠道没变：不再探。
+    await act(async () => {
+      window.dispatchEvent(new Event(CLI_CONFIG_CHANGED_EVENT));
+    });
+    await settle();
+    expect(probes()).toHaveLength(3);
+    vi.mocked(ipc.getCliConfig).mockResolvedValue({} as CliConfig);
   });
 });
 

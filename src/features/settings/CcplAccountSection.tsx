@@ -26,7 +26,7 @@ import { applyCcplChannels, type CcplEngine } from "./ccplChannels";
 type Range = "24h" | "7d" | "30d";
 
 /** Brand-literal engine names, as in CLI_DISPLAY_NAMES. */
-const ENGINE_NAMES: Record<CcplEngine, string> = { claude: "Claude", codex: "Codex", grok: "Grok" };
+const ENGINE_NAMES: Record<CcplEngine, string> = { claude: "Claude", codex: "Codex", grok: "Grok", agy: "Antigravity" };
 const GROUP_NAMES: Record<CcplProvider, string> = {
   anthropic: "Claude",
   codex: "Codex",
@@ -64,7 +64,7 @@ export function usd(nano: number): string {
 /**
  * 设置 → 账号: sign in to a self-hosted ccpl pool with an `sk-…` token
  * issued there, write it into the ccpl channel of the engine its group
- * serves (Claude / Codex / Grok), and show the account's daily quota and
+ * serves (Claude / Codex / Grok / Antigravity), and show the account's daily quota and
  * usage. The server address has no default: the user enters their own.
  * Network calls only run on page open and on the user's clicks.
  */
@@ -173,7 +173,7 @@ export function CcplAccountSection() {
               group: session.provider ? GROUP_NAMES[session.provider] : "",
             }),
       );
-      if (result.geminiViaCodex) notices.push(t("ccplAccount.geminiViaCodex"));
+      if (result.geminiViaAgy) notices.push(t("ccplAccount.geminiViaAgy"));
       if (result.removed.length > 0) {
         notices.push(t("ccplAccount.removedStale", { engines: engineList(result.removed) }));
       }
@@ -303,7 +303,7 @@ export function CcplAccountSection() {
                     groupChanged
                       ? t("ccplAccount.groupChanged", { group: GROUP_NAMES[currentGroup] })
                       : currentGroup === "antigravity"
-                        ? t("ccplAccount.groupViaCodex")
+                        ? t("ccplAccount.groupViaAgy")
                         : t("ccplAccount.groupDesc")
                   }
                 >
