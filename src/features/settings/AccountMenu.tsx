@@ -14,9 +14,12 @@ import {
   DropdownTrigger,
 } from "@/components/base/dropdown/dropdown";
 import { ipc } from "@/lib/ipc";
+import { isWeb } from "@/lib/platform";
+import { useChatStore } from "@/features/chat/store";
 import { useAccountStore, type AccountQuota } from "./account-store";
 import { useAccountAvatarImage } from "./account-avatar";
 import { initials } from "./account-usage";
+import { attentionEngines, useCliLifecycle } from "./cliLifecycle";
 
 export const ACCOUNT_SETTINGS_PATH = "/settings?page=ccplAccount";
 
@@ -74,6 +77,12 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
 
   const signedIn = !!status?.signedIn;
   const name = signedIn ? status!.username || t("account.unnamed") : "";
+  // CLIs waiting for an install / update (cliLifecycle.ts): a red dot on the
+  // avatar and a count on 设置, which then opens the first such CLI's page.
+  const engines = useChatStore((s) => s.engines);
+  const lifecycle = useCliLifecycle(engines);
+  const attention = isWeb ? [] : attentionEngines(engines, lifecycle);
+  const settingsPath = attention.length > 0 ? `/settings?page=cli:${attention[0]}` : "/settings";
   const go = (path: string) => {
     setOpen(false);
     onNavigate(path);
@@ -89,13 +98,17 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
     }
   };
   const line = signedIn ? quotaLine(t, quota) : null;
-  const triggerLabel = signedIn ? t("account.menuLabel", { name }) : t("account.signInOrRegister");
+  const baseLabel = signedIn ? t("account.menuLabel", { name }) : t("account.signInOrRegister");
+  const triggerLabel =
+    attention.length > 0
+      ? `${baseLabel} · ${t("account.cliAttention", { n: attention.length })}`
+      : baseLabel;
 
   return (
     <Dropdown isOpen={open} onOpenChange={setOpen}>
       <DropdownTrigger
         aria-label={triggerLabel}
-        className="flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ease hover:bg-background-secondary-hover"
+        className="relative flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ease hover:bg-background-secondary-hover"
       >
         {/* The visible row is only the avatar, so the name (or 登录 / 注册)
             stays reachable on hover. The react-aria trigger drops `title`,
@@ -110,6 +123,12 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
             <CircleUser className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
           )}
         </span>
+        {attention.length > 0 && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-text-error-primary ring-2 ring-background-secondary-default"
+          />
+        )}
       </DropdownTrigger>
       <DropdownPopover aria-label={t("account.title")} placement="top start" offset={6}>
         {signedIn && (
@@ -135,9 +154,17 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
             <span className="text-body-2-regular">{t("account.signInOrRegister")}</span>
           </DropdownItem>
         )}
-        <DropdownItem onSelect={() => go("/settings")}>
+        <DropdownItem onSelect={() => go(settingsPath)}>
           <Settings className="size-4 text-foreground-icon-secondary" aria-hidden />
           <span className="text-body-2-regular">{t("settings.title")}</span>
+          {attention.length > 0 && (
+            <span
+              title={t("account.cliAttention", { n: attention.length })}
+              className="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-text-error-primary px-1 text-[11px] leading-none font-medium text-text-white"
+            >
+              {attention.length}
+            </span>
+          )}
         </DropdownItem>
         {signedIn && (
           <>

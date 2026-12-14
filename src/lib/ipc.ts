@@ -1367,7 +1367,7 @@ export interface CliVersionStatus {
 }
 /** The app's own download install of Claude Code / Codex (kind "download"). */
 export interface CliDownloadPlan {
-  /** Registry hosts in the order they are tried (domestic mirror first). */
+  /** Registry hosts in the order they are tried (official registry first). */
   sources: string[];
   /** Directory that holds the app's copies of this CLI. */
   installDir: string;

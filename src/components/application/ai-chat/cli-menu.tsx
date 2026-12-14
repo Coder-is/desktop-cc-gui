@@ -53,6 +53,18 @@ export interface MenuOption {
   available?: boolean;
   disabled?: boolean;
   disabledReason?: string;
+  /** One-click install / update for this CLI: the row shows the action (and a
+   *  red dot while the prompt is not dismissed). An install row has no model
+   *  list — clicking it opens the install dialog instead. */
+  lifecycle?: EngineLifecycle;
+}
+
+export interface EngineLifecycle {
+  kind: "install" | "update";
+  /** Target version of an update. */
+  version: string | null;
+  /** Red dot: the prompt has not been dismissed. */
+  attention: boolean;
 }
 
 export interface ModelOption {
@@ -82,6 +94,7 @@ function EngineRow({
   onHover,
   onHoverEnd,
   onFocusEngine,
+  onLifecycle,
 }: {
   option: MenuOption;
   selected: boolean;
@@ -98,8 +111,60 @@ function EngineRow({
   /** Keyboard focus lands on the row: open the flyout immediately — Tab
    *  is deliberate, no intent delay needed. */
   onFocusEngine?: () => void;
+  /** The row's install / update button (see MenuOption.lifecycle). */
+  onLifecycle?: () => void;
 }) {
+  const { t } = useTranslation();
+  const lifecycle = option.lifecycle;
+  const installRow = lifecycle?.kind === "install";
+  // A sibling of the row button (a button inside a button is invalid). With
+  // it, the row's trailing marks (selection dot, chevron) move into the same
+  // overlay group at the right edge, and the row reserves room for that group.
+  const action =
+    lifecycle && onLifecycle ? (
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onLifecycle();
+        }}
+        title={
+          lifecycle.kind === "install"
+            ? t("chat.cliLifecycleInstallTitle")
+            : t("chat.cliLifecycleUpdateTitle", { version: lifecycle.version ?? "" })
+        }
+        className={cx(
+          "pointer-events-auto flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5",
+          "text-caption-1-medium whitespace-nowrap text-text-brand-secondary outline-none transition-colors",
+          "hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+        )}
+      >
+        {lifecycle.attention && (
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-text-error-primary" />
+        )}
+        {lifecycle.kind === "install"
+          ? t("chat.cliLifecycleInstall")
+          : t("chat.cliLifecycleUpdate", { version: lifecycle.version ?? "" })}
+      </button>
+    ) : null;
+  const trailing = (
+    <>
+      {selected && (
+        <span
+          aria-hidden
+          className="size-1.5 rounded-full bg-notification-success-foreground"
+        />
+      )}
+      {!installRow && (
+        <ChevronRight
+          className="size-4 text-foreground-icon-secondary"
+          aria-hidden
+        />
+      )}
+    </>
+  );
   return (
+    <div className="relative">
     <button
       type="button"
       aria-disabled={option.disabled || undefined}
@@ -115,29 +180,40 @@ function EngineRow({
           ? "bg-background-primary-hover"
           : "hover:bg-background-primary-hover focus-visible:bg-background-primary-hover",
         option.disabled && "cursor-not-allowed opacity-40",
+        // Room for the overlay group (lifecycle button + trailing marks).
+        action && (installRow ? "pr-20" : "pr-36"),
       )}
     >
       <EngineIcon
         engine={option.id}
         size={18}
-        className="shrink-0 text-foreground-icon-primary"
+        className={cx("shrink-0 text-foreground-icon-primary", installRow && "opacity-50 grayscale")}
       />
-      <span className="text-body-medium text-text-primary">
+      <span
+        className={cx(
+          "min-w-0 truncate text-body-medium",
+          installRow ? "text-text-tertiary" : "text-text-primary",
+        )}
+      >
         {CLI_DISPLAY_NAMES[option.id] ?? option.label}
       </span>
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        {selected && (
-          <span
-            aria-hidden
-            className="size-1.5 rounded-full bg-notification-success-foreground"
-          />
-        )}
-        <ChevronRight
-          className="size-4 text-foreground-icon-secondary"
-          aria-hidden
-        />
-      </span>
+      {installRow && (
+        <span className="shrink-0 text-caption-1-regular text-text-tertiary">
+          {t("chat.cliLifecycleNotInstalled")}
+        </span>
+      )}
+      {!action && (
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">{trailing}</span>
+      )}
     </button>
+    {action && (
+      // Clicks outside the lifecycle button fall through to the row.
+      <div className="pointer-events-none absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1.5">
+        {action}
+        {trailing}
+      </div>
+    )}
+    </div>
   );
 }
 
@@ -157,6 +233,7 @@ function CliMenuTrigger({
   codexServiceTier,
   modelId,
   isOpen,
+  attention,
 }: {
   triggerRef: Ref<HTMLButtonElement>;
   engine: string;
@@ -171,6 +248,8 @@ function CliMenuTrigger({
   /** While open, lock the trigger's min-width so model picks don't shrink it
    *  and nudge the top-end popover. */
   isOpen: boolean;
+  /** Some CLI in the menu needs installing or updating: red dot on the icon. */
+  attention?: boolean;
 }) {
   const { t } = useTranslation();
   const showFast =
@@ -181,15 +260,24 @@ function CliMenuTrigger({
   const lockedMinWidth = useLockedMinWidth(isOpen, triggerRef);
   const hasEffort = supportsEffort(engine);
   const selectionLabel = `${engineName}${model ? ` / ${model.label}` : ""}${hasEffort ? ` · ${t(EFFORT_LABEL_KEYS[effort])}` : ""}`;
+  const triggerLabel = attention ? `${selectionLabel} · ${t("chat.cliLifecycleAttention")}` : selectionLabel;
   return (
     <Tooltip isDisabled={isOpen}>
       <AriaButton
         ref={triggerRef}
-        aria-label={selectionLabel}
+        aria-label={triggerLabel}
         style={lockedMinWidth ? { minWidth: lockedMinWidth } : undefined}
         className="group flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
       >
-        <EngineIcon engine={engine} size={16} className="shrink-0 text-foreground-icon-secondary" />
+        <span className="relative flex shrink-0">
+          <EngineIcon engine={engine} size={16} className="shrink-0 text-foreground-icon-secondary" />
+          {attention && (
+            <span
+              aria-hidden
+              className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-text-error-primary"
+            />
+          )}
+        </span>
         <span className="flex min-w-0 items-center gap-1 text-body-2-medium whitespace-nowrap text-text-secondary transition-colors duration-150 ease group-hover:text-text-primary">
           <span className="shrink-0 max-md:hidden">{engineName}</span>
           {model && (
@@ -223,6 +311,7 @@ function CliMenuTrigger({
       <TooltipContent className="[overflow-wrap:anywhere]">
         <div>{selectionLabel}</div>
         {modelId && modelId !== model?.label && <div>{modelId}</div>}
+        {attention && <div>{t("chat.cliLifecycleAttention")}</div>}
       </TooltipContent>
     </Tooltip>
   );
@@ -257,6 +346,7 @@ function EngineMenuBody({
   onCodexServiceTierChange,
   onRefreshModels,
   loadingEngines,
+  onEngineLifecycle,
 }: {
   options: MenuOption[];
   value: string;
@@ -287,6 +377,8 @@ function EngineMenuBody({
   onRefreshModels?: () => void | Promise<void>;
   /** Engine ids whose catalog probe has not returned yet. */
   loadingEngines?: readonly string[];
+  /** A row's install / update button was pressed. */
+  onEngineLifecycle?: (option: MenuOption) => void;
 }) {
   const flyoutOption = options.find((o) => o.id === openEngine);
   return (
@@ -311,6 +403,9 @@ function EngineMenuBody({
                 onHover={isMobile ? undefined : () => onHoverEngine(option)}
                 onHoverEnd={isMobile ? undefined : onHoverEngineEnd}
                 onFocusEngine={isMobile ? undefined : () => onFocusEngine(option)}
+                onLifecycle={
+                  option.lifecycle && onEngineLifecycle ? () => onEngineLifecycle(option) : undefined
+                }
               />
             </Fragment>
           ))}
@@ -440,6 +535,7 @@ export function CliMenu({
   onCodexServiceTierChange,
   onRefreshModels,
   loadingEngines,
+  onEngineLifecycle,
 }: {
   options: MenuOption[];
   value: string;
@@ -463,10 +559,14 @@ export function CliMenu({
   onRefreshModels?: () => void | Promise<void>;
   /** Engine ids whose catalog probe has not returned yet (loading hint). */
   loadingEngines?: readonly string[];
+  /** Open this CLI's install / update dialog (rows carrying
+   *  MenuOption.lifecycle). The menu closes first. */
+  onEngineLifecycle?: (engine: string) => void;
 }) {
   const { t } = useTranslation();
   const { isOpen, triggerRef, popoverRef, close, setOpen } = usePopoverState();
   const current = options.find((o) => o.id === value);
+  const attention = options.some((o) => o.lifecycle?.attention);
 
   // Trigger carries the whole selection at a glance:
   // "Claude Code / 默认 · 高" (CLI name / model / effort). The model part
@@ -567,6 +667,12 @@ export function CliMenu({
 
   const selectEngine = (option: MenuOption) => {
     clearHoverTimer();
+    // Not installed: nothing to browse or switch to — the row is the way in
+    // to installing it.
+    if (option.lifecycle?.kind === "install" && onEngineLifecycle) {
+      runLifecycle(option);
+      return;
+    }
     // Mobile: the row tap drills into the second-level model dialog instead
     // of switching engines outright — the engine switches when a model is
     // picked there.
@@ -589,6 +695,12 @@ export function CliMenu({
     setOpenEngine(option.id);
   };
 
+  const runLifecycle = (option: MenuOption) => {
+    clearHoverTimer();
+    close();
+    onEngineLifecycle?.(option.id);
+  };
+
 
 
   return (
@@ -604,6 +716,7 @@ export function CliMenu({
         codexServiceTier={codexServiceTier}
         modelId={selectedModelId}
         isOpen={isOpen}
+        attention={attention}
       />
 
       <AriaPopover
@@ -639,6 +752,7 @@ export function CliMenu({
             onCodexServiceTierChange={onCodexServiceTierChange}
             onRefreshModels={onRefreshModels}
             loadingEngines={loadingEngines}
+            onEngineLifecycle={onEngineLifecycle ? runLifecycle : undefined}
           />
         </AriaDialog>
       </AriaPopover>

@@ -13,6 +13,8 @@ import { ENGINE_DOCS_URLS, type EngineId } from "./providers";
 import { CliUpdateDialog } from "./CliUpdateDialog";
 import { useCliUpdateFlow } from "./useCliUpdateFlow";
 import { useCliVersionStatus } from "./useCliVersionStatus";
+import { dismissCliLifecycle, useCliLifecycle } from "./cliLifecycle";
+import { useChatStore } from "@/features/chat/store";
 
 /**
  * CLI 管理 page-header cluster: icon-only docs and refresh buttons flanking
@@ -20,16 +22,20 @@ import { useCliVersionStatus } from "./useCliVersionStatus";
  * (checking / not installed / local version + ✓ or ↑), the right segment is
  * the install/update CTA naming the target version. One piece of information
  * (current → target) reads as one control, and every element shares the
- * small-button 32px height.
+ * small-button 32px height. While that install / update still carries a red
+ * dot elsewhere (composer menu, account menu, settings rail), 先不提醒 next to
+ * the pill dismisses it — an update until a newer version than this one.
  *
- * Version data comes from the shared session store (useCliVersionStatus) —
- * probes run on mount and the refresh button only, so opening settings never
- * blocks on `npm view`.
+ * Version data comes from the shared store (useCliVersionStatus) — probes run
+ * on mount and the refresh button only, so opening settings never blocks on
+ * the registry request.
  */
 export function CliHeaderActions({ engine }: { engine: EngineId }) {
   const { t } = useTranslation();
   const { status, loading, error, updating, refresh } = useCliVersionStatus(engine);
   const updateFlow = useCliUpdateFlow(engine);
+  const engines = useChatStore((s) => s.engines);
+  const lifecycleState = useCliLifecycle(engines)[engine];
   // Store-driven: the probe also runs on mount, and the button should read as
   // busy whenever one is in flight, whoever started it.
   const refreshFeedback = useRunningFeedback(loading || updating);
@@ -68,6 +74,20 @@ export function CliHeaderActions({ engine }: { engine: EngineId }) {
           onBegin={() => void updateFlow.begin()}
         />
       </span>
+      {lifecycleState?.attention && !updating && (
+        <Button
+          size="small"
+          variant="ghost"
+          title={
+            lifecycleState.kind === "install"
+              ? t("settings.cliDismissInstallTitle")
+              : t("settings.cliDismissUpdateTitle", { version: lifecycleState.version ?? "" })
+          }
+          onClick={() => dismissCliLifecycle(engine, lifecycleState)}
+        >
+          {t("settings.cliDismissAttention")}
+        </Button>
+      )}
       <CliUpdateDialog engine={engine} flow={updateFlow} />
     </div>
   );

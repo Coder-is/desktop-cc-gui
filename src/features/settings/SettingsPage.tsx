@@ -15,6 +15,8 @@ import { pluginSettingsNavIcon } from "@/features/plugins/hub/PluginSettingsNavI
 import { useChatStore } from "@/features/chat/store";
 import { ENGINE_IDS, type EngineId } from "./providers";
 import { CliHeaderActions } from "./CliHeaderActions";
+import { attentionEngines, useCliLifecycle } from "./cliLifecycle";
+import { isWeb } from "@/lib/platform";
 import {
   orderByStoredKeys,
   useCliNavOrder,
@@ -90,6 +92,12 @@ export default function SettingsPage() {
    *  empty list (probe still running or failed) means "don't split" — never
    *  collapse the whole rail away. */
   const engines = useChatStore((s) => s.engines);
+  /** CLIs waiting for an install / update: red dots on their rail rows. */
+  const lifecycle = useCliLifecycle(engines);
+  const cliAttention = useMemo(
+    () => new Set(isWeb ? [] : attentionEngines(engines, lifecycle)),
+    [engines, lifecycle],
+  );
   /** CLI 管理 rail keys in display order (user order wins over registry order). */
   const orderedCliKeys = useMemo(() => {
     const keys = sections
@@ -121,10 +129,22 @@ export default function SettingsPage() {
     // values) keep their own rail instead of joining nothing.
     const byGroup = new Map<string, SettingsNavGroup["items"]>();
     for (const def of sorted) {
+      const engineId = def.key.startsWith("cli:") ? def.key.slice("cli:".length) : null;
+      const attention = engineId !== null && cliAttention.has(engineId);
       const item = {
         key: def.key,
         label: def.label(),
         icon: pluginSettingsNavIcon(def),
+        // A CLI to install or update (cliLifecycle.ts): red dot on its row.
+        ...(attention
+          ? {
+              attention: true,
+              attentionLabel:
+                lifecycle[engineId]?.kind === "install"
+                  ? t("settings.cliAttentionInstall")
+                  : t("settings.cliAttentionUpdate"),
+            }
+          : {}),
       };
       const bucket = byGroup.get(def.group);
       if (bucket) bucket.push(item);
@@ -248,7 +268,7 @@ export default function SettingsPage() {
       })
       .sort((a, b) => a.order - b.order);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sections, t, i18n.language, cliNavOrder, orderedCliKeys, engines]);
+  }, [sections, t, i18n.language, cliNavOrder, orderedCliKeys, engines, cliAttention, lifecycle]);
 
   const titles = useMemo(() => {
     const map: Record<string, string> = {};

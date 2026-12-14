@@ -16,6 +16,12 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
+// Installed-CLI versions as the after-startup check left them.
+const cliStatuses = new Map<string, { status: unknown }>();
+vi.mock("@/features/settings/useCliVersionStatus", () => ({
+  useCliVersionStatuses: () => cliStatuses,
+}));
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const ENGINE = { id: "omp", enabled: true, available: true } as EngineInfo;
@@ -244,6 +250,34 @@ describe("useEngineModels channel models", () => {
       "gemini-3.8-flash-high",
     ]);
     expect(pinModels).not.toHaveBeenCalled();
+  });
+
+  it("a hand-added model the CLI doesn't list is flagged while a newer CLI is out", async () => {
+    // Codex 0.171 does not list gpt-6.3-astra (0.177 does) and rejects it.
+    vi.mocked(ipc.getCliConfig).mockResolvedValue(cliConfigWith(EMPTY_SECTION));
+    vi.mocked(ipc.getAppSettings).mockResolvedValue({ customModels: { codex: ["gpt-6.3-astra"] } } as never);
+    vi.mocked(ipc.listEngineModels).mockResolvedValue({
+      models: [{ id: "gpt-6.2-sol", name: "gpt-6.2-sol", provider: "codex" }],
+      authoritative: true,
+    } as unknown as EngineCatalog);
+    cliStatuses.set("codex", { status: { installed: true, updateAvailable: true } });
+    engines = [engineInfo("codex", true)];
+    await render({ models: { codex: "gpt-6.2-sol" }, pinModels: noopPin });
+    await settle();
+    const rows = latest.modelsByEngine.codex ?? [];
+    expect(rows.find((m) => m.id === "gpt-6.3-astra")?.description).toBe(
+      i18n.t("chat.modelNeedsCliUpdate", { engine: "Codex CLI" }),
+    );
+    // Models the CLI itself lists are not flagged.
+    expect(rows.find((m) => m.id === "gpt-6.2-sol")?.description).toBeUndefined();
+
+    // Up to date: nothing to say.
+    cliStatuses.set("codex", { status: { installed: true, updateAvailable: false } });
+    await render({ models: { codex: "gpt-6.2-sol" }, pinModels: noopPin });
+    await settle();
+    expect(latest.modelsByEngine.codex?.find((m) => m.id === "gpt-6.3-astra")?.description).toBeUndefined();
+    cliStatuses.clear();
+    vi.mocked(ipc.getAppSettings).mockResolvedValue({} as never);
   });
 });
 

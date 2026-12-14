@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import type { ModelOption } from "@/components/application/ai-chat/cli-menu";
 import type { ChannelOption } from "@/components/application/ai-chat/engine-model-panel";
 import { ipc, type CliConfig, type EngineCatalog, type EngineInfo } from "@/lib/ipc";
+import { CLI_DISPLAY_NAMES } from "@/components/foundations/icons/engine-brands";
+import { useCliVersionStatuses } from "@/features/settings/useCliVersionStatus";
 import {
   CLI_CONFIG_CHANGED_EVENT,
   isPseudoProvider,
@@ -77,6 +79,9 @@ export function useEngineModels(
   workspacePath?: string,
 ): EngineModelsState {
   const { t } = useTranslation();
+  // Installed CLI versions (cliLifecycle.ts): a model the CLI doesn't list
+  // while a newer CLI exists gets a "needs a CLI update" line.
+  const cliStatuses = useCliVersionStatuses();
   const [cliConfig, setCliConfig] = useState<CliConfig | null>(null);
   // A catalog is a property of the *context*, not of every workspace: the
   // backend answers from the local CLIs unless the workspace is a remote one
@@ -292,6 +297,13 @@ export function useEngineModels(
         ]),
       ];
       const byId = new Map(catalog.map((m) => [m.id, m]));
+      // A model the CLI's own list doesn't name (added by hand, or picked
+      // earlier) while a newer CLI is out: it may well be one this CLI version
+      // is too old for — say so before the send fails (gpt-6.3-astra on
+      // Codex 0.171 is the case: the newer CLI lists it, the old one rejects it).
+      const cliBehind =
+        catalog.length > 0 && cliStatuses.get(engine.id)?.status?.updateAvailable === true;
+      const channelIds = new Set(providerModels);
       result[engine.id] = known.map((m) => {
         const entry = byId.get(m);
         // The CLI's alias rows (Default/Opus/…) describe the CLI's OWN
@@ -300,6 +312,7 @@ export function useEngineModels(
         // has to name it; without this the list kept showing the official
         // mapping after a channel switch.
         const mapped = families[m];
+        const needsNewerCli = cliBehind && !entry && !mapped && !channelIds.has(m);
         return {
           id: m,
           label: mapped ?? (entry?.name || m),
@@ -309,7 +322,9 @@ export function useEngineModels(
               t("chat.customFamilyModel", {
                 family: m.charAt(0).toUpperCase() + m.slice(1),
               })
-            : entry?.description ?? undefined,
+            : needsNewerCli
+              ? t("chat.modelNeedsCliUpdate", { engine: CLI_DISPLAY_NAMES[engine.id] ?? engine.id })
+              : entry?.description ?? undefined,
           // Channel/override ids keep the "provider/model" shape, so the
           // prefix stands in when the catalog doesn't name the provider.
           provider: entry?.provider ?? (m.includes("/") ? m.slice(0, m.indexOf("/")) : undefined),
@@ -317,7 +332,7 @@ export function useEngineModels(
       });
     }
     return result;
-  }, [engines, cliConfig, catalogs, wsKey, models, customModels, providers, t]);
+  }, [engines, cliConfig, catalogs, wsKey, models, customModels, providers, t, cliStatuses]);
   // Selectable ids WITHOUT the current-override append: what the channel,
   // the backend catalog, and the custom model list can actually serve.
   const knownIdsByEngine = useMemo(() => {

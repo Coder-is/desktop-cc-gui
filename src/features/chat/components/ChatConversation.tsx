@@ -24,9 +24,14 @@ import type { SessionState } from "../store/stream";
 import { MessageTimeline } from "./MessageTimeline";
 import { ConversationFooter } from "./ConversationFooter";
 import { useComposerActions } from "./use-composer-actions";
-import { filterEngineOptions, orderEngineOptions } from "./engine-options";
+import { filterEngineOptions, orderEngineOptions, withCliLifecycle } from "./engine-options";
 import { useCliNavOrder } from "@/lib/cli-nav-order";
-import { ErrorBanner } from "./ErrorBanner";
+import { useCliLifecycle } from "@/features/settings/cliLifecycle";
+import { requestCliLifecycle } from "@/features/settings/CliLifecycleDialogHost";
+import type { EngineId } from "@/features/settings/providers";
+import { isWeb } from "@/lib/platform";
+import { CliOnboardingBanner } from "./CliOnboardingBanner";
+import { SessionErrorBanner } from "./SessionErrorBanner";
 import { PinnedChannelNotice } from "./PinnedChannelNotice";
 import { useBranchSwitcher } from "./use-branch-switcher";
 import { useComposerImages } from "./use-composer-images";
@@ -45,6 +50,7 @@ import { useConversationMode } from "@/features/plugins/conversation/use-convers
 
 
 const EMPTY_QUEUE: QueuedMessage[] = [];
+const EMPTY_MODEL_IDS: readonly string[] = [];
 
 /** Keep the most recently visited session timelines mounted (hidden via
  *  visibility:hidden on fixed absolute layers) so switching between recent tabs
@@ -209,6 +215,7 @@ function ConversationBody({
   hasSession,
   sessionError,
   sessionKey: key,
+  engineModelIds,
   onDismissError,
   onLoadEarlier,
 }: {
@@ -216,6 +223,8 @@ function ConversationBody({
   hasSession: boolean;
   sessionError: string | null;
   sessionKey: string;
+  /** The session engine's model ids (the error banner's 「换成」 suggestion). */
+  engineModelIds: readonly string[];
   onDismissError: () => void;
   onLoadEarlier: (sessionKey: string) => void;
 }) {
@@ -229,11 +238,20 @@ function ConversationBody({
   const showTimeline = Boolean(active && hasSession);
   return (
     <>
+      {/* 首次使用：Claude Code / Codex 都没装时提示一键安装（点了才下载）。 */}
+      {!isWeb && <CliOnboardingBanner className="mx-4 mt-3" />}
       {showTimeline && active && (
         <PinnedChannelNotice engine={active.engine} sessionId={active.sessionId} workspacePath={active.workspacePath} />
       )}
-      {showTimeline && sessionError && (
-        <ErrorBanner className="mx-4 mt-3" message={sessionError} onDismiss={onDismissError} />
+      {showTimeline && active && sessionError && (
+        <SessionErrorBanner
+          className="mx-4 mt-3"
+          engine={active.engine}
+          sessionKey={key}
+          message={sessionError}
+          modelIds={engineModelIds}
+          onDismiss={onDismissError}
+        />
       )}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {!showTimeline && (
@@ -319,9 +337,16 @@ function useConversationMenus({
   // 顺序跟随设置页 CLI 管理栏的拖拽排序(同一份 localStorage);设置页里
   // 拖动时这里通过 useCliNavOrder 的 change 事件同步更新。
   const cliNavOrder = useCliNavOrder();
-  const cliOptions = useMemo(
-    () => orderEngineOptions(filterEngineOptions(engines, allowedEngines, t), cliNavOrder),
-    [engines, allowedEngines, t, cliNavOrder],
+  // 安装 / 更新提示（cliLifecycle.ts）：已装的引擎有新版就在行内给「更新」，
+  // 没装的 Claude Code / Codex 追加成安装行。Web 访问端装不了本机 CLI，不显示。
+  const lifecycle = useCliLifecycle(engines);
+  const cliOptions = useMemo(() => {
+    const ordered = orderEngineOptions(filterEngineOptions(engines, allowedEngines, t), cliNavOrder);
+    return isWeb ? ordered : withCliLifecycle(ordered, engines, lifecycle, allowedEngines, t);
+  }, [engines, allowedEngines, t, cliNavOrder, lifecycle]);
+  const openCliLifecycle = useCallback(
+    (engine: string) => requestCliLifecycle(engine as EngineId),
+    [],
   );
   // Every CLI is switched off in settings: swap the picker for a placeholder
   // that deep-links to the CLI config page.
@@ -377,6 +402,7 @@ function useConversationMenus({
           onCodexServiceTierChange={setCodexServiceTier}
           onRefreshModels={refreshModels}
           loadingEngines={loadingEngines}
+          onEngineLifecycle={isWeb ? undefined : openCliLifecycle}
         />
       ),
     [
@@ -384,6 +410,7 @@ function useConversationMenus({
       navigate,
       t,
       cliOptions,
+      openCliLifecycle,
       activeEngine,
       setActiveEngine,
       modelsByEngine,
@@ -550,6 +577,14 @@ export const ChatConversation = memo(function ChatConversation({
     () => Object.keys(pendingEngines),
     [pendingEngines],
   );
+  const activeSessionEngine = active?.engine;
+  const engineModelIds = useMemo(
+    () =>
+      activeSessionEngine
+        ? (modelsByEngine[activeSessionEngine] ?? []).map((model) => model.id)
+        : EMPTY_MODEL_IDS,
+    [activeSessionEngine, modelsByEngine],
+  );
 
   const displayModel = displayModels[activeEngine];
   // Conversation-reported window (Codex token_count, Claude's modelUsage)
@@ -674,6 +709,7 @@ export const ChatConversation = memo(function ChatConversation({
         hasSession={hasSession}
         sessionError={sessionError}
         sessionKey={key}
+        engineModelIds={engineModelIds}
         onDismissError={handleDismissSessionError}
         onLoadEarlier={handleLoadEarlier}
       />

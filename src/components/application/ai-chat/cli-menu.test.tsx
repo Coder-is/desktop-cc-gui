@@ -2,6 +2,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/lib/i18n";
+import i18n from "@/lib/i18n";
 import { CliMenu } from "./cli-menu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -254,5 +255,64 @@ describe("CliMenu flyout switching", () => {
 
     await click(engineRow("Claude")!);
     expect(flyoutTitle()).toBe("Claude Code 引擎");
+  });
+
+  describe("install / update prompts", () => {
+    const LIFECYCLE_OPTIONS = [
+      { id: "codex", label: "Codex", available: true, lifecycle: { kind: "update" as const, version: "0.177.4", attention: true } },
+      { id: "claude", label: "Claude Code", available: false, lifecycle: { kind: "install" as const, version: null, attention: false } },
+    ];
+
+    function LifecycleHarness({ onLifecycle, onChange }: { onLifecycle: (id: string) => void; onChange: (id: string) => void }) {
+      return (
+        <CliMenu
+          options={LIFECYCLE_OPTIONS}
+          value="codex"
+          onChange={onChange}
+          modelsByEngine={{ codex: MODELS.codex }}
+          models={{}}
+          onModelChange={() => {}}
+          efforts={{}}
+          onEffortChange={() => {}}
+          ompServiceTier={null}
+          onOmpServiceTierChange={async () => {}}
+          codexServiceTier={null}
+          onCodexServiceTierChange={async () => {}}
+          onEngineLifecycle={onLifecycle}
+        />
+      );
+    }
+
+    const buttonByText = (text: string) =>
+      [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === text) ?? null;
+
+    it("the trigger carries a red dot (and says why) while a prompt is not dismissed", async () => {
+      act(() => root.render(<LifecycleHarness onLifecycle={() => {}} onChange={() => {}} />));
+      const chip = container.querySelector("button")!;
+      expect(chip.getAttribute("aria-label")).toContain(i18n.t("chat.cliLifecycleAttention"));
+    });
+
+    it("the update button opens the update, without switching engines or opening the flyout", async () => {
+      const onLifecycle = vi.fn();
+      const onChange = vi.fn();
+      act(() => root.render(<LifecycleHarness onLifecycle={onLifecycle} onChange={onChange} />));
+      await openMenu();
+      await click(buttonByText(i18n.t("chat.cliLifecycleUpdate", { version: "0.177.4" }))!);
+      expect(onLifecycle).toHaveBeenCalledWith("codex");
+      expect(onChange).not.toHaveBeenCalled();
+      // The menu closed for the dialog.
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+
+    it("a not-installed row is the way in to installing it", async () => {
+      const onLifecycle = vi.fn();
+      const onChange = vi.fn();
+      act(() => root.render(<LifecycleHarness onLifecycle={onLifecycle} onChange={onChange} />));
+      await openMenu();
+      expect(engineRow("Claude")?.textContent).toContain(i18n.t("chat.cliLifecycleNotInstalled"));
+      await click(engineRow("Claude")!);
+      expect(onLifecycle).toHaveBeenCalledWith("claude");
+      expect(onChange).not.toHaveBeenCalled();
+    });
   });
 });

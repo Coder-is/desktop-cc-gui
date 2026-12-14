@@ -700,7 +700,15 @@ impl Staged {
 /// Newest published version of `engine`, for the settings page's update
 /// badge; same registries in the same order as the install.
 pub(crate) async fn latest_version(engine: &str) -> Option<String> {
-    let dist = dist(engine)?;
+    latest_package_version(dist(engine)?.package).await
+}
+
+/// Newest published version of an npm package (`<registry>/<package>/latest`),
+/// asked of the registries in install order — official first, mirror as the
+/// fallback. Every CLI's update badge uses it, npm-installed ones included: a
+/// direct request instead of spawning `npm view`, so the version check the
+/// app runs after startup starts no extra processes.
+pub(crate) async fn latest_package_version(package: &str) -> Option<String> {
     let client = reqwest::Client::builder()
         .connect_timeout(LATEST_PROBE_TIMEOUT)
         .timeout(LATEST_PROBE_TIMEOUT)
@@ -708,7 +716,7 @@ pub(crate) async fn latest_version(engine: &str) -> Option<String> {
         .build()
         .ok()?;
     for registry in REGISTRIES {
-        let url = format!("{registry}/{}/latest", dist.package);
+        let url = format!("{registry}/{package}/latest");
         let Ok(response) = client
             .get(&url)
             .header(reqwest::header::ACCEPT, "application/json")

@@ -133,6 +133,23 @@ export interface SettingsNavItem {
   icon: IconComponent;
   /** Disabled entry (a CLI the user turned off): grayed icon and label. */
   disabled?: boolean;
+  /** Something on this page waits for the user (a CLI to install or
+   *  update): a red dot after the label. */
+  attention?: boolean;
+  /** Accessible text for the red dot. */
+  attentionLabel?: string;
+}
+
+/** Red dot after a rail label (SettingsNavItem.attention). */
+function AttentionDot({ label }: { label?: string }) {
+  return (
+    <span
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      className="ml-auto size-1.5 shrink-0 rounded-full bg-text-error-primary"
+    />
+  );
 }
 
 export interface SettingsNavGroup {
@@ -232,6 +249,7 @@ function NavButton({
       >
         {item.label}
       </span>
+      {item.attention && <AttentionDot label={item.attentionLabel} />}
     </button>
   );
 }
@@ -353,6 +371,7 @@ function SortableNavItems({
               <span className="truncate text-body-regular text-text-primary">
                 {item.label}
               </span>
+              {item.attention && <AttentionDot label={item.attentionLabel} />}
             </button>
           </div>
         );

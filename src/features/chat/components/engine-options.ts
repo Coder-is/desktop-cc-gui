@@ -6,6 +6,7 @@
 import { workspaceAllowedEngines } from "../workspace-ui-bridge";
 import type { EngineInfo } from "@/lib/ipc";
 import { orderByStoredKeys } from "@/lib/cli-nav-order";
+import type { EngineLifecycle } from "@/components/application/ai-chat/cli-menu";
 
 export interface EngineOption {
   id: string;
@@ -13,6 +14,8 @@ export interface EngineOption {
   available: boolean;
   disabled: boolean;
   disabledReason: string;
+  /** Install / update prompt (see CliMenu). */
+  lifecycle?: EngineLifecycle;
 }
 
 export function filterEngineOptions(
@@ -49,6 +52,43 @@ export function orderEngineOptions(
     options.map((option) => ({ key: `cli:${option.id}`, option })),
     cliNavOrder,
   ).map((entry) => entry.option);
+}
+
+/** Composer menu only (never the tab/send choice — see filterEngineOptions):
+ *  installed engines with an update carry it, and the not-installed CLIs that
+ *  have an install prompt (`lifecycle` holds them, Claude Code / Codex) are
+ *  appended as install rows. Workspaces whose engines are delegated to a
+ *  remote host (`allowedEngines` set) get no install rows: installing here
+ *  would not change what that host runs. */
+export function withCliLifecycle(
+  options: EngineOption[],
+  engines: EngineInfo[],
+  lifecycle: Record<string, EngineLifecycle & { kind: "install" | "update" }>,
+  allowedEngines: string[] | null,
+  t: (key: string) => string,
+): EngineOption[] {
+  const withUpdates = options.map((option) => {
+    const state = lifecycle[option.id];
+    return state?.kind === "update" ? { ...option, lifecycle: state } : option;
+  });
+  if (allowedEngines !== null) return withUpdates;
+  const listed = new Set(withUpdates.map((option) => option.id));
+  const installRows = engines.flatMap((engine) => {
+    const state = lifecycle[engine.id];
+    if (state?.kind !== "install" || listed.has(engine.id)) return [];
+    return [
+      {
+        id: engine.id,
+        label: t(`settings.engines.${engine.id}`),
+        available: false,
+        // Not `disabled`: the row is the way in to installing it.
+        disabled: false,
+        disabledReason: t("chat.engineNotInstalled"),
+        lifecycle: state,
+      },
+    ];
+  });
+  return [...withUpdates, ...installRows];
 }
 
 export function workspaceEngineOptions(

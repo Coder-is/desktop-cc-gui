@@ -27,6 +27,9 @@ import { readStoredBool } from "@/lib/storage";
 import { WEB_ACCESS_AUTO_START_KEY } from "@/features/settings/web-access-keys";
 import { NativeTitleTooltip } from "@/components/base/tooltip/native-title-tooltip";
 import { syncCcplChannels } from "@/features/settings/ccplChannels";
+import { CliLifecycleDialogHost } from "@/features/settings/CliLifecycleDialogHost";
+import { checkCliVersionsAfterStartup } from "@/features/settings/cliLifecycle";
+import { useChatStore } from "@/features/chat/store";
 
 // Settings is a rare route; load it on demand so startup ships less JS.
 // Warm the chunk shortly after startup so the first click has no fetch gap.
@@ -97,6 +100,18 @@ function MainApp() {
     }, 2500);
     return () => clearTimeout(id);
   }, []);
+  // 已装 CLI 有没有新版：引擎列表出来后过几秒查一次（每个引擎一次 `--version`
+  // 加一次 npm 源请求，按顺序跑），结果缓存 6 小时，只查版本号、不下载。输入框
+  // 引擎菜单、左下角头像和设置页的红点都读这份结果（cliLifecycle.ts）。
+  const enginesReady = useChatStore((s) => s.engines.length > 0);
+  useEffect(() => {
+    if (isWeb || !enginesReady) return;
+    const id = setTimeout(
+      () => void checkCliVersionsAfterStartup(useChatStore.getState().engines),
+      8000,
+    );
+    return () => clearTimeout(id);
+  }, [enginesReady]);
   // LAN web access autostart: starts the LAN bridge on launch when enabled in
   // settings. The persisted app setting is the source of truth (the backend
   // setup hook reads the same flag); the localStorage key is only a fallback
@@ -161,6 +176,9 @@ function MainApp() {
       <CloseConfirmDialogHost />
       {/* Pictures the transcript names open here, over the conversation. */}
       <ChatImagePreviewHost />
+      {/* CLI install / update dialog opened from the composer menu, the
+          first-run banner and the session error banner. */}
+      {!isWeb && <CliLifecycleDialogHost />}
       <ShortcutsGuideModal />
       <PetRuntime />
     </LazyMotion>

@@ -6,16 +6,22 @@ import { terminalInstallOutcome } from "./cliInstallMarker";
 import { notifyCliConfigChanged, type EngineId } from "./providers";
 
 /**
- * Session-local store for managed-CLI version status, one entry per engine.
- * The CLI 管理 header and the DSH host card both read it, so probes are
- * deduped: switching engine pages repaints from cache instantly and only
- * soft-refreshes in the background, and concurrent consumers share one
- * in-flight probe. No polling — refresh happens on page mount and explicit
- * user action only (each probe spawns `<bin> --version` + `npm view`).
+ * Store for managed-CLI version status, one entry per engine. The CLI 管理
+ * header, the DSH host card, the composer's engine menu, the account menu and
+ * the settings rail all read it, so probes are deduped: switching engine pages
+ * repaints from cache instantly and only soft-refreshes in the background,
+ * and concurrent consumers share one in-flight probe. No polling — a probe
+ * runs on settings page mount, on explicit user action, and once per session
+ * after startup for statuses older than {@link CLI_VERSION_RECHECK_MS} (see
+ * cliLifecycle.ts). Each probe is one `<bin> --version` spawn plus a registry
+ * request; successful results persist in localStorage, so the install /
+ * update red dots show right after a restart without asking again.
  */
 
 interface Entry {
   status: CliVersionStatus | null;
+  /** When `status` was probed (ms since epoch); null until a probe lands. */
+  checkedAt: number | null;
   /** A probe is in flight; a cached status stays visible meanwhile. */
   loading: boolean;
   error: string | null;
@@ -25,17 +31,69 @@ interface Entry {
 
 const EMPTY: Entry = {
   status: null,
+  checkedAt: null,
   loading: false,
   error: null,
   updating: false,
   inflight: null,
 };
 
+/** A stored status older than this is re-checked by the after-startup check. */
+export const CLI_VERSION_RECHECK_MS = 6 * 60 * 60 * 1000;
+
+const STORAGE_KEY = "ccgui.cliVersionStatus.v1";
+
+interface StoredStatus {
+  status: CliVersionStatus;
+  checkedAt: number;
+}
+
+function readStored(): Record<string, StoredStatus> {
+  try {
+    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, StoredStatus> = {};
+    for (const [engine, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const stored = value as Partial<StoredStatus> | null;
+      if (
+        stored &&
+        typeof stored.checkedAt === "number" &&
+        stored.status &&
+        typeof stored.status === "object" &&
+        typeof stored.status.installed === "boolean"
+      ) {
+        out[engine] = { status: stored.status, checkedAt: stored.checkedAt };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeStored(engine: string, status: CliVersionStatus, checkedAt: number) {
+  try {
+    const all = readStored();
+    all[engine] = { status, checkedAt };
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // Storage full or unavailable: the badge just re-checks next session.
+  }
+}
+
 const entries = new Map<string, Entry>();
+for (const [engine, stored] of Object.entries(readStored())) {
+  entries.set(engine, { ...EMPTY, status: stored.status, checkedAt: stored.checkedAt });
+}
+/** Immutable view of every entry for whole-app consumers (red dots); replaced
+ *  on each change so `useSyncExternalStore` sees a stable snapshot. */
+let snapshot: ReadonlyMap<string, Entry> = new Map(entries);
 const listeners = new Set<() => void>();
 
 function patch(engine: EngineId, partial: Partial<Entry>) {
   entries.set(engine, { ...(entries.get(engine) ?? EMPTY), ...partial });
+  snapshot = new Map(entries);
   for (const listener of listeners) listener();
 }
 
@@ -53,7 +111,9 @@ function refresh(engine: EngineId): Promise<void> {
   const task = (async () => {
     try {
       const status = await ipc.cliVersionStatus(engine);
-      patch(engine, { status, loading: false, error: null });
+      const checkedAt = Date.now();
+      patch(engine, { status, checkedAt, loading: false, error: null });
+      writeStored(engine, status, checkedAt);
     } catch (e) {
       patch(engine, {
         loading: false,
@@ -63,6 +123,33 @@ function refresh(engine: EngineId): Promise<void> {
   })();
   patch(engine, { loading: true, inflight: task });
   return task.finally(() => patch(engine, { inflight: null }));
+}
+
+/** Probe one engine now (shares an in-flight probe). */
+export function refreshCliVersion(engine: EngineId): Promise<void> {
+  return refresh(engine);
+}
+
+/** The engine's current entry (status, when it was checked, probe state). */
+export function cliVersionEntry(engine: string): Readonly<Entry> {
+  return entries.get(engine) ?? EMPTY;
+}
+
+/** Every engine's entry, re-rendering on any change (red dots, banners). */
+export function useCliVersionStatuses(): ReadonlyMap<string, Readonly<Entry>> {
+  return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+/** Test hook: forget every entry and the persisted statuses. */
+export function resetCliVersionStoreForTests() {
+  entries.clear();
+  snapshot = new Map();
+  try {
+    globalThis.localStorage?.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  for (const listener of listeners) listener();
 }
 
 /** Install/update an engine, then re-probe so badges reflect the result.

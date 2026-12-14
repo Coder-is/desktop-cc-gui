@@ -8,9 +8,12 @@
 //! the plan carries the exact line the dialog types into the built-in
 //! terminal, where the user watches it and can interrupt it.
 //!
-//! Probes run on explicit request only (settings page open, refresh button)
-//! — never on a timer: `npm view` is a network call and every probe spawns
-//! processes, so polling would keep the machine awake for nothing.
+//! Probes run on request only — the settings page opening, its refresh
+//! button, and the frontend's once-per-session check a few seconds after
+//! startup (cached for hours, see src/features/settings/cliLifecycle.ts) —
+//! never on a timer: each probe is a registry request plus one
+//! `<bin> --version` spawn, so polling would keep the machine awake for
+//! nothing.
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -28,7 +31,6 @@ use crate::event_sink::{BroadcastEmit, EventSink, CLI_UPDATE_PROGRESS_EVENT};
 use crate::AppState;
 
 const CLI_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-const NPM_VIEW_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(420);
 /// Bytes of installer output quoted back in a failure error.
 const ERROR_TAIL_CAP: usize = 2048;
@@ -230,18 +232,12 @@ pub(crate) async fn probe_local_version(bin: &str) -> CliProbe {
     }
 }
 
-/// Latest published version: `npm view <package> version`.
+/// Latest published version of an npm package, asked of the registry
+/// directly (official first, mirror as the fallback) instead of spawning
+/// `npm view`: the app checks CLI versions after startup, and that check must
+/// not launch a node process per engine (nor depend on npm being installed).
 async fn probe_latest_version(package: &str) -> Option<String> {
-    let npm = resolve::resolve_launchable_cli_binary("npm");
-    let mut command = command_for_binary(&npm);
-    command.args(["view", package, "version"]);
-    let output = run_capture(&mut command, NPM_VIEW_TIMEOUT).await.ok()?;
-    output
-        .stdout
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_string)
+    crate::cli_download::latest_package_version(package).await
 }
 
 fn checked_engine(engine: &str) -> Result<String, String> {
@@ -261,9 +257,8 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
     let package = npm_package(&engine);
     let kind = update_kind(&engine, &bin);
     // Local probe and registry probe are independent — run them concurrently
-    // so the header waits on the slower of the two, not the sum. The app's
-    // own download channel asks its registries directly: whoever uses it
-    // usually has no npm to run `npm view` with.
+    // so the header waits on the slower of the two, not the sum. Both
+    // channels ask the registries directly (no `npm view` process).
     let (local, latest) = tokio::join!(probe_local_version(&bin), async {
         if kind == Some("download") {
             return crate::cli_download::latest_version(&engine).await;
