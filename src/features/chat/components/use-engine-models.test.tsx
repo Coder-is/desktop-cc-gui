@@ -5,7 +5,7 @@ import type { CliConfig, EngineCatalog, EngineInfo, ProviderSection } from "@/li
 import { ipc } from "@/lib/ipc";
 import "@/lib/i18n";
 import i18n from "@/lib/i18n";
-import { useEngineModels, type EngineModelsState } from "./use-engine-models";
+import { CATALOG_STALE_MS, useEngineModels, type EngineModelsState } from "./use-engine-models";
 import { CLI_CONFIG_CHANGED_EVENT } from "@/features/settings/providers";
 
 vi.mock("@/lib/ipc", () => ({
@@ -17,7 +17,9 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 // Installed-CLI versions as the after-startup check left them.
-const cliStatuses = new Map<string, { status: unknown }>();
+// `let`: a test swaps in a new Map to stand for a store update (the hook keys
+// effects on the snapshot identity, as with the real store).
+let cliStatuses = new Map<string, { status: unknown }>();
 vi.mock("@/features/settings/useCliVersionStatus", () => ({
   useCliVersionStatuses: () => cliStatuses,
 }));
@@ -413,6 +415,101 @@ describe("useEngineModels probe dispatch", () => {
     await settle();
     expect(probes()).toHaveLength(3);
     vi.mocked(ipc.getCliConfig).mockResolvedValue({} as CliConfig);
+  });
+
+  it("模型列表打开时目录太旧就重取（绕过后端缓存），新的不重取", async () => {
+    // 报告的问题：OpenAI 出了 gpt-6.3-astra，Codex CLI 自己的列表已经有了，开着的
+    // CC GUI 还是启动那天取的旧列表，要重启才看得到。
+    vi.mocked(ipc.listEngineModels).mockResolvedValue({
+      models: [{ id: "gpt-6.2-sol", provider: "codex" }],
+      authoritative: true,
+    } as EngineCatalog);
+    await show([engineInfo("codex", true)]);
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(1);
+
+    // 刚取过：打开列表不重取。
+    await act(async () => latest.refreshIfStale("codex"));
+    await settle();
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(1);
+    // 没取过目录的引擎交给首次探测，这里不管。
+    await act(async () => latest.refreshIfStale("kimi"));
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(1);
+
+    vi.mocked(ipc.listEngineModels).mockResolvedValue({
+      models: [{ id: "gpt-6.3-astra", provider: "codex" }, { id: "gpt-6.2-sol", provider: "codex" }],
+      authoritative: true,
+    } as EngineCatalog);
+    const later = Date.now() + CATALOG_STALE_MS + 1;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await act(async () => latest.refreshIfStale("codex"));
+      await settle();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(2);
+    // 第三个参数 force：后端两分钟的目录缓存不能挡住这次重取。
+    expect(vi.mocked(ipc.listEngineModels).mock.calls[1]?.[2]).toBe(true);
+    expect(latest.catalogs.codex?.models.map((m) => m.id)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol"]);
+  });
+
+  it("CLI 版本变了（应用里更新过）就重取它的目录；同版本或从未知到已知不重取", async () => {
+    vi.mocked(ipc.listEngineModels).mockResolvedValue({
+      models: [{ id: "gpt-6.2-sol", provider: "codex" }],
+      authoritative: true,
+    } as EngineCatalog);
+    cliStatuses = new Map();
+    await show([engineInfo("codex", true)]);
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(1);
+
+    // 第一次查到版本（未知 → 已知）：不算变化。
+    cliStatuses = new Map([["codex", { status: { localVersion: "codex-cli 0.171.0" } }]]);
+    await show(null);
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(1);
+
+    // 更新到新版：重取一次，带 force。
+    cliStatuses = new Map([["codex", { status: { localVersion: "codex-cli 0.177.4" } }]]);
+    await show(null);
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ipc.listEngineModels).mock.calls[1]?.[2]).toBe(true);
+
+    // 同一版本的新快照（只是加载状态变了）：不再重取。
+    cliStatuses = new Map([["codex", { status: { localVersion: "codex-cli 0.177.4" } }]]);
+    await show(null);
+    expect(ipc.listEngineModels).toHaveBeenCalledTimes(2);
+    cliStatuses = new Map();
+  });
+
+  it("远端（WSL）工作区不自动重取：目录太旧也不动；本机 CLI 换版本只重取本地目录", async () => {
+    // 发行版目录探测失败只会退回配置里的那一个模型（没有上次结果兜底），自动重取
+    // 会把列表缩没；本机 CLI 的版本也和发行版里的 CLI 无关。
+    const catalogFor = (ws?: string): EngineCatalog =>
+      ws === WS_REMOTE
+        ? ({ models: [{ id: "distro-m", provider: "codex" }], authoritative: true, remote: true } as EngineCatalog)
+        : ({ models: [{ id: "gpt-6.2-sol", provider: "codex" }], authoritative: true } as EngineCatalog);
+    vi.mocked(ipc.listEngineModels).mockImplementation(async (_engine, ws) => catalogFor(ws));
+    cliStatuses = new Map([["codex", { status: { localVersion: "codex-cli 0.171.0" } }]]);
+    await show([engineInfo("codex", true)], "/ws-local");
+    await show(null, WS_REMOTE);
+    expect(latest.catalogs.codex?.models[0]?.id).toBe("distro-m");
+    vi.mocked(ipc.listEngineModels).mockClear();
+
+    const later = Date.now() + CATALOG_STALE_MS + 1;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await act(async () => latest.refreshIfStale("codex"));
+      await settle();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(ipc.listEngineModels).not.toHaveBeenCalled();
+
+    // 在远端工作区里本机 Codex 更新了：重取的是本地目录（不带工作区），不是发行版的。
+    cliStatuses = new Map([["codex", { status: { localVersion: "codex-cli 0.177.4" } }]]);
+    await show(null, WS_REMOTE);
+    expect(vi.mocked(ipc.listEngineModels).mock.calls).toEqual([["codex", undefined, true]]);
+    expect(latest.catalogs.codex?.models[0]?.id).toBe("distro-m");
+    cliStatuses = new Map();
   });
 });
 

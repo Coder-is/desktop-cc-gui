@@ -25,12 +25,24 @@ const EMPTY_PENDING: Record<string, true> = {};
  *  removed) is worth one fresh probe even in the same workspace. */
 const probeKey = (engine: EngineInfo) => `${engine.id}:${engine.available ? 1 : 0}`;
 
+/** A local catalog older than this is fetched again when its engine's model
+ *  list is shown (see `refreshIfStale`). The CLIs' own lists change without
+ *  any app change — Codex pulls the account's model list from OpenAI, so a new
+ *  GPT model shows up there one day — while the picker only probed once per
+ *  session: an app left running kept yesterday's list until a restart. */
+export const CATALOG_STALE_MS = 10 * 60 * 1000;
+
 /** What the composer's model picker consumes from [`useEngineModels`]. */
 export interface EngineModelsState {
   catalogs: Record<string, EngineCatalog>;
   modelsByEngine: Record<string, ModelOption[]>;
   channelsByEngine: Record<string, ChannelOption[]>;
   refresh: () => Promise<void>;
+  /** The engine's model list is being shown (its model panel opened): fetch
+   *  its local catalog again in the background when the one on hand is older
+   *  than {@link CATALOG_STALE_MS}. Nothing happens for a fresh or in-flight
+   *  one, or in a remote (WSL) workspace. */
+  refreshIfStale: (engineId: string) => void;
   pendingEngines: Record<string, true>;
 }
 
@@ -112,6 +124,10 @@ export function useEngineModels(
   const [pendingByWs, setPendingByWs] = useState<Record<string, Record<string, true>>>({});
   // Probes already dispatched, keyed by workspace — see the probe effect.
   const probedByWs = useRef<Record<string, Set<string>>>({});
+  // When each engine's shared local catalog landed: `refreshIfStale` re-asks
+  // one once it is older than CATALOG_STALE_MS. Remote (WSL) catalogs are not
+  // re-asked on their own (see refreshIfStale), so they need no timestamp.
+  const localFetchedAt = useRef<Record<string, number>>({});
 
   // Provider configs feed the model picker's per-engine model lists.
   useEffect(() => {
@@ -158,6 +174,7 @@ export function useEngineModels(
         }));
         return;
       }
+      localFetchedAt.current[engineId] = Date.now();
       if (ws !== "") {
         setContextByWs((prev) => (prev[ws] === "local" ? prev : { ...prev, [ws]: "local" }));
       }
@@ -187,17 +204,20 @@ export function useEngineModels(
   );
   // Model catalogs for every engine (pi/omp probe their CLI; others return
   // empty and fall back to provider-config models below). The CLI menu's
-  // per-engine model flyouts all read from this map.
+  // per-engine model flyouts all read from this map. `force` skips the
+  // backend's short-lived catalog cache (a re-check that must see the CLI's
+  // current answer, not the one cached a minute ago). `ws` is the active
+  // workspace unless a local-only re-check names the shared local context ("").
   const probeCatalog = useCallback(
-    (engineId: string) => {
-      markPending(wsKey, engineId, true);
+    (engineId: string, force = false, ws = wsKey) => {
+      markPending(ws, engineId, true);
       return ipc
-        .listEngineModels(engineId, workspacePath)
-        .then((list) => applyCatalog(engineId, wsKey, list))
+        .listEngineModels(engineId, ws || undefined, force || undefined)
+        .then((list) => applyCatalog(engineId, ws, list))
         .catch(() => {})
-        .finally(() => markPending(wsKey, engineId, false));
+        .finally(() => markPending(ws, engineId, false));
     },
-    [wsKey, workspacePath, applyCatalog, markPending],
+    [wsKey, applyCatalog, markPending],
   );
   useEffect(() => {
     // One probe per engine (per workspace, per availability state). A probe
@@ -251,6 +271,48 @@ export function useEngineModels(
       void probeCatalog(engine.id);
     }
   }, [cliConfig, engines, catalogs, probeCatalog]);
+
+  // A CLI's version changed (installed / updated from the app, or a version
+  // probe found a different one): its model list may have changed with it —
+  // a new CLI is what lists a new model — so fetch it again, past the backend
+  // cache. Unknown → known is not a change (first check of a session). The
+  // versions are the local CLIs', so only the shared local catalog is
+  // re-asked — through the active workspace when that one is local, so the
+  // panel's loading line lands in the bucket the picker reads.
+  const seenVersions = useRef<Record<string, string> | null>(null);
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    for (const [engineId, entry] of cliStatuses) {
+      const version = entry.status?.localVersion;
+      if (version) next[engineId] = version;
+    }
+    const prev = seenVersions.current;
+    seenVersions.current = next;
+    if (!prev) return;
+    for (const engine of engines) {
+      const before = prev[engine.id];
+      const after = next[engine.id];
+      if (!before || !after || before === after) continue;
+      if (!engine.enabled || !(engine.id in localCatalogs)) continue;
+      void probeCatalog(engine.id, true, context === "local" ? wsKey : "");
+    }
+  }, [cliStatuses, engines, localCatalogs, context, wsKey, probeCatalog]);
+
+  const refreshIfStale = useCallback(
+    (engineId: string) => {
+      // Local catalogs only: a failed re-probe there falls back to the last
+      // list the CLI gave, while a WSL distro's catalog has nothing to fall
+      // back on and would shrink to the configured model (its refresh button
+      // still re-asks it). First-time catalogs are the probe effect's job; one
+      // in flight is already on its way.
+      if (context !== "local" || !(engineId in catalogs) || engineId in pending) return;
+      if (!engines.some((engine) => engine.id === engineId && engine.enabled)) return;
+      const fetchedAt = localFetchedAt.current[engineId];
+      if (fetchedAt !== undefined && Date.now() - fetchedAt < CATALOG_STALE_MS) return;
+      void probeCatalog(engineId, true);
+    },
+    [catalogs, pending, engines, context, probeCatalog],
+  );
 
   // Per-engine model lists for the CLI menu flyouts: the backend catalog
   // plus the session (or engine-default) channel's configured model — spawn
@@ -453,6 +515,7 @@ export function useEngineModels(
     modelsByEngine,
     channelsByEngine,
     refresh,
+    refreshIfStale,
     pendingEngines: pending,
   };
 }

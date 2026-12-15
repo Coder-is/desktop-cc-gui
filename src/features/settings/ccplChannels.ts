@@ -83,7 +83,9 @@ export function buildCcplChannels(
   const v1 = `${root}/v1`;
   const remark = username ? `ccpl · ${username}` : "ccpl";
   const claudeEnv = ccplPreset("claude")?.env ?? {};
-  const codexModel = ccplPreset("codex")?.model || "gpt-5.1-codex";
+  // Empty by design (see the ccpl Codex preset): no pinned model, the Codex
+  // CLI's own model list and default apply.
+  const codexModel = ccplPreset("codex")?.model ?? "";
   const grokModel = ccplPreset("grok")?.model || "grok-build";
   const [geminiModel, ...geminiExtra] = CCPL_GEMINI_MODELS;
   return {
@@ -101,7 +103,7 @@ export function buildCcplChannels(
       remark,
       baseUrl: v1,
       apiKey: token,
-      model: codexModel,
+      ...(codexModel ? { model: codexModel } : {}),
       settingsConfig: {
         config: buildCodexConfigToml("ccpl", v1, codexModel, "responses"),
         auth: { OPENAI_API_KEY: token },
@@ -221,22 +223,67 @@ export function withoutLegacyCcplModels(settings: unknown): Record<string, unkno
 
 let migrated = false;
 
-/** Once per app session: rewrite an existing ccpl Claude channel that still
- *  carries a legacy model mapping, so a re-login is not needed to get the
- *  CLI's own models. Token, endpoint and anything user-edited stay as they are. */
+/** The Codex model earlier app versions pinned on the ccpl Codex channel. OpenAI
+ *  no longer serves it to ChatGPT accounts (400 model_not_found through the
+ *  pool), yet it led the Codex model list. Any other value was set by the user
+ *  and is kept. */
+const LEGACY_CCPL_CODEX_MODEL = "gpt-5.1-codex";
+
+/** The ccpl Codex channel without that legacy pin: no `model` field and no
+ *  `model = "gpt-5.1-codex"` line in its config.toml (everything else stays).
+ *  Returns null when there is nothing to strip. */
+export function withoutLegacyCcplCodexModel(
+  channel: Record<string, unknown> | undefined,
+): Record<string, unknown> | null {
+  if (!channel) return null;
+  const next: Record<string, unknown> = { ...channel };
+  let changed = false;
+  if (next.model === LEGACY_CCPL_CODEX_MODEL) {
+    delete next.model;
+    changed = true;
+  }
+  const settings = next.settingsConfig;
+  if (settings && typeof settings === "object") {
+    const config = (settings as Record<string, unknown>).config;
+    if (typeof config === "string") {
+      const stripped = config.replace(/^[ \t]*model[ \t]*=[ \t]*"gpt-5\.1-codex"[ \t]*(?:\r?\n|$)/m, "");
+      if (stripped !== config) {
+        next.settingsConfig = { ...(settings as Record<string, unknown>), config: stripped };
+        changed = true;
+      }
+    }
+  }
+  return changed ? next : null;
+}
+
+/** Once per app session: rewrite existing ccpl channels that still carry what
+ *  earlier versions wrote — the Claude channel's legacy model mapping and the
+ *  Codex channel's retired gpt-5.1-codex pin — so a re-login is not needed to
+ *  get the CLI's own models. Token, endpoint and anything user-edited stay as
+ *  they are. */
 export async function migrateCcplChannels(): Promise<boolean> {
   if (migrated) return false;
   migrated = true;
   try {
     const config = await ipc.getCliConfig();
-    const channel = config.claude?.providers?.[CCPL_CHANNEL_ID] as
+    let changed = false;
+    const claude = config.claude?.providers?.[CCPL_CHANNEL_ID] as
       | (Record<string, unknown> & { settingsConfig?: unknown })
       | undefined;
-    const next = withoutLegacyCcplModels(channel?.settingsConfig);
-    if (!channel || !next) return false;
-    await ipc.upsertProvider("claude", CCPL_CHANNEL_ID, { ...channel, settingsConfig: next });
-    notifyCliConfigChanged();
-    return true;
+    const claudeSettings = withoutLegacyCcplModels(claude?.settingsConfig);
+    if (claude && claudeSettings) {
+      await ipc.upsertProvider("claude", CCPL_CHANNEL_ID, { ...claude, settingsConfig: claudeSettings });
+      changed = true;
+    }
+    const codex = withoutLegacyCcplCodexModel(
+      config.codex?.providers?.[CCPL_CHANNEL_ID] as Record<string, unknown> | undefined,
+    );
+    if (codex) {
+      await ipc.upsertProvider("codex", CCPL_CHANNEL_ID, codex);
+      changed = true;
+    }
+    if (changed) notifyCliConfigChanged();
+    return changed;
   } catch {
     // Best effort: a failed read or write leaves the channel as it was.
     migrated = false;

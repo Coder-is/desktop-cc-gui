@@ -257,6 +257,37 @@ describe("CliMenu flyout switching", () => {
     expect(flyoutTitle()).toBe("Claude Code 引擎");
   });
 
+  it("reports which engine's model list is on screen (so an old catalog can be refreshed)", async () => {
+    const onShowModels = vi.fn();
+    act(() =>
+      root.render(
+        <CliMenu
+          options={OPTIONS}
+          value="claude"
+          onChange={() => {}}
+          modelsByEngine={MODELS}
+          models={{}}
+          onModelChange={() => {}}
+          efforts={{}}
+          onEffortChange={() => {}}
+          ompServiceTier={null}
+          onOmpServiceTierChange={async () => {}}
+          codexServiceTier={null}
+          onCodexServiceTierChange={async () => {}}
+          onShowModels={onShowModels}
+        />,
+      ),
+    );
+    expect(onShowModels).not.toHaveBeenCalled();
+    // Opening the menu shows the active engine's list.
+    await openMenu();
+    expect(onShowModels).toHaveBeenLastCalledWith("claude");
+    // Switching the panel to another engine shows that engine's list.
+    await click(engineRow("Codex")!);
+    expect(onShowModels).toHaveBeenLastCalledWith("codex");
+    expect(onShowModels).toHaveBeenCalledTimes(2);
+  });
+
   describe("install / update prompts", () => {
     const LIFECYCLE_OPTIONS = [
       { id: "codex", label: "Codex", available: true, lifecycle: { kind: "update" as const, version: "0.177.4", attention: true } },

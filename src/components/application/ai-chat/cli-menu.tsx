@@ -536,6 +536,7 @@ export function CliMenu({
   onRefreshModels,
   loadingEngines,
   onEngineLifecycle,
+  onShowModels,
 }: {
   options: MenuOption[];
   value: string;
@@ -562,6 +563,10 @@ export function CliMenu({
   /** Open this CLI's install / update dialog (rows carrying
    *  MenuOption.lifecycle). The menu closes first. */
   onEngineLifecycle?: (engine: string) => void;
+  /** An engine's model list is on screen (the menu opened on it, a row's
+   *  panel opened, or the mobile model dialog): the owner may refresh that
+   *  engine's catalog if it is old. */
+  onShowModels?: (engine: string) => void;
 }) {
   const { t } = useTranslation();
   const { isOpen, triggerRef, popoverRef, close, setOpen } = usePopoverState();
@@ -601,6 +606,18 @@ export function CliMenu({
   useEffect(() => {
     if (!isOpen) setQuery("");
   }, [isOpen]);
+
+  // Tell the owner which engine's model list is on screen, so an old catalog
+  // gets refreshed while the user looks at it. The latest callback is read
+  // through a ref: a new callback identity alone must not re-fire it.
+  const onShowModelsRef = useRef(onShowModels);
+  useEffect(() => {
+    onShowModelsRef.current = onShowModels;
+  });
+  const shownEngine = isMobile ? dialogEngine : isOpen ? openEngine : null;
+  useEffect(() => {
+    if (shownEngine) onShowModelsRef.current?.(shownEngine);
+  }, [shownEngine]);
 
   const dialogOption = options.find((o) => o.id === dialogEngine);
   // Hover pre-opens the row's flyout after a short intent delay: long

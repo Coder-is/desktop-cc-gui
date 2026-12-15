@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CLAUDE_MODEL_ENV_KEYS,
+  OFFICIAL_CODEX_CONFIG_TOML,
   PRESETS,
   buildCodexConfigToml,
   claudeTemplateJson,
@@ -63,6 +64,18 @@ describe("ccpl preset configuration", () => {
     expect(config).toContain(`base_url = "${CCPL_SERVER}/v1"`);
     // ccpl's Codex group only accepts /v1/responses; chat would be rejected.
     expect(config).toContain('wire_api = "responses"');
+    // No pinned model: the Codex CLI's own list and default apply (a new GPT
+    // model needs no app change; the old gpt-5.1-codex pin is no longer served).
+    expect(preset.model).toBe("");
+    expect(config).not.toMatch(/^model\s*=/m);
+  });
+
+  it("writes no model line for an empty model, including the official template", () => {
+    expect(buildCodexConfigToml("x", "https://e.example/v1", "  ")).not.toMatch(/^model\s*=/m);
+    expect(buildCodexConfigToml("x", "https://e.example/v1", "gpt-6.3-astra")).toMatch(/^model = "gpt-6\.3-astra"$/m);
+    expect(OFFICIAL_CODEX_CONFIG_TOML).not.toMatch(/^model\s*=/m);
+    expect(OFFICIAL_CODEX_CONFIG_TOML).toContain('model_provider = "openai"');
+    expect(OFFICIAL_CODEX_CONFIG_TOML).toContain('base_url = "https://api.openai.com/v1"');
   });
 
   it("keeps ccpl out of the manual picker: only the account page writes it", () => {

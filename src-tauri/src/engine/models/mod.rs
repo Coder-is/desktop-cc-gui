@@ -434,6 +434,23 @@ struct ProbedCatalog {
     from_probe: bool,
 }
 
+/// `(catalog, probed)` from a catalog fn whose failed probe answers with an
+/// offline fallback (often just the configured model, still authoritative):
+/// when a real probe already listed this binary's models, serve that list
+/// instead. A re-check — the picker re-asks a stale catalog, or the refresh
+/// button — must not shrink the picker and reset the user's pick because the
+/// CLI timed out once. Stays `probed = false`, so nothing is cached and the
+/// next call tries the CLI again.
+fn prefer_last_good(
+    (catalog, probed): (EngineCatalog, bool),
+    last_good: Option<EngineCatalog>,
+) -> (EngineCatalog, bool) {
+    match (probed, last_good) {
+        (false, Some(good)) => (good, false),
+        _ => (catalog, probed),
+    }
+}
+
 async fn resolve_local_catalog_with<F, Fut>(
     engine: &str,
     cache_key: &str,
@@ -556,8 +573,8 @@ pub async fn list_engine_models(
     };
     resolve_local_catalog_with(engine_ref, &cache_key, force, |last_good| async move {
         Ok(match engine_ref {
-            "codex" => cached(codex_catalog().await),
-            "kimi" => cached(kimi_catalog().await),
+            "codex" => cached(prefer_last_good(codex_catalog().await, last_good)),
+            "kimi" => cached(prefer_last_good(kimi_catalog().await, last_good)),
             "grok" => cached((grok_catalog(), true)),
             "claude" => cached((claude_catalog(), true)),
             // pi/omp invalidate on a models-file edit (config stamp), so a
@@ -578,7 +595,7 @@ pub async fn list_engine_models(
             }
             "dsh" => cached((dsh_catalog().await?, true)),
             "agy" => authoritative(agy_catalog().await),
-            "opencode" => cached(opencode_catalog().await),
+            "opencode" => cached(prefer_last_good(opencode_catalog().await, last_good)),
             "qoder" => cached((qoder_catalog("qoder").await?, true)),
             "qoder-cn" => cached((qoder_catalog("qoder-cn").await?, true)),
             // MiniMax's catalog comes from a live `mcode acp` probe (the /model
@@ -1338,5 +1355,37 @@ model = \"must-not-leak\"
         let k2 = local_catalog_cache_key(&settings, "dsh", "dsh");
         assert_ne!(k1, k2);
         assert_eq!(local_catalog_cache_key(&settings, "claude", "claude"), "claude");
+    }
+
+    #[test]
+    fn a_failed_probe_serves_the_last_good_catalog_instead_of_the_fallback() {
+        let model = |id: &str| EngineModel {
+            id: id.to_string(),
+            name: None,
+            description: None,
+            provider: "codex".to_string(),
+            context_window: None,
+        };
+        let ids = |catalog: &EngineCatalog| -> Vec<String> {
+            catalog.models.iter().map(|m| m.id.clone()).collect()
+        };
+        let good = EngineCatalog::authoritative(vec![model("gpt-6.3-astra"), model("gpt-6.2-sol")]);
+        // `codex debug models` timed out: only the config.toml model is known.
+        let fallback = EngineCatalog::authoritative(vec![model("gpt-6.2-sol")]);
+
+        let (kept, probed) = prefer_last_good((fallback.clone(), false), Some(good.clone()));
+        assert_eq!(ids(&kept), vec!["gpt-6.3-astra", "gpt-6.2-sol"]);
+        assert!(!probed, "still a failed probe: not cached, the next call retries");
+
+        // Nothing probed yet for this binary: the fallback is all there is.
+        let (only, probed) = prefer_last_good((fallback, false), None);
+        assert_eq!(ids(&only), vec!["gpt-6.2-sol"]);
+        assert!(!probed);
+
+        // A real answer always replaces the old list (models can disappear too).
+        let fresh = EngineCatalog::authoritative(vec![model("gpt-7-astra")]);
+        let (replaced, probed) = prefer_last_good((fresh, true), Some(good));
+        assert_eq!(ids(&replaced), vec!["gpt-7-astra"]);
+        assert!(probed);
     }
 }

@@ -136,6 +136,11 @@ const tomlString = (value: string): string => JSON.stringify(value);
 
 /** The reference's buildCodexProviderConfigToml: a managed config.toml with
  *  one model_providers table. */
+/** A Codex channel / official config.toml. An empty `model` writes no `model`
+ *  line: Codex then runs its own default and the picker lists the CLI's own
+ *  models, so a new GPT model needs no app change (the official template and
+ *  the ccpl channel use this — a hard-coded slug goes stale; gpt-5.1-codex,
+ *  the old default, is no longer served to ChatGPT accounts). */
 export function buildCodexConfigToml(
   providerName: string,
   baseUrl: string,
@@ -143,8 +148,8 @@ export function buildCodexConfigToml(
   wireApi: "responses" | "chat" = "responses",
   providerId = "custom",
 ): string {
-  return `model = ${tomlString(model)}
-model_reasoning_effort = "high"
+  const modelLine = model.trim() ? `model = ${tomlString(model.trim())}\n` : "";
+  return `${modelLine}model_reasoning_effort = "high"
 model_provider = ${tomlString(providerId)}
 
 [model_providers.${providerId}]
@@ -158,10 +163,11 @@ export const DEFAULT_CODEX_AUTH_JSON = `{
   "OPENAI_API_KEY": ""
 }`;
 
+/** The official Codex config: no pinned model (see buildCodexConfigToml). */
 export const OFFICIAL_CODEX_CONFIG_TOML = buildCodexConfigToml(
   "openai",
   OFFICIAL_CODEX_BASE_URL,
-  "gpt-5.1-codex",
+  "",
   "responses",
   "openai",
 );
@@ -378,7 +384,10 @@ export const PRESETS: Partial<Record<EngineId, ProviderPreset[]>> = {
     { name: "xAI Official", baseUrl: "https://api.x.ai/v1", model: "grok-build", iconSrc: xaiIcon, iconClassName: DARK_MONO_ICON_CLASS },
   ],
   codex: [
-    { name: "ccpl", baseUrl: "", model: "gpt-5.1-codex", iconSrc: ccplIcon, wireApi: "responses", accountOnly: true },
+    // ccpl 的 Codex 号池按请求里的模型名转给 OpenAI：渠道不钉模型（同 Claude 的 nativeModels），
+    // 模型列表与默认都用 Codex CLI 自己的——OpenAI 出新模型时不用改应用。以前钉的
+    // gpt-5.1-codex 已不再对 ChatGPT 账号提供（400 model_not_found）。
+    { name: "ccpl", baseUrl: "", model: "", iconSrc: ccplIcon, wireApi: "responses", accountOnly: true },
     { name: "API Route", baseUrl: "https://global.api-route.com/v1", model: "gpt-6.1-sol", iconSrc: apiRouteIcon, wireApi: "responses" },
     { name: "Zhipu GLM", baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.2", iconSrc: zhipuIcon, wireApi: "chat" },
     { name: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3", iconSrc: kimiIcon, iconClassName: DARK_MONO_ICON_CLASS, wireApi: "chat" },

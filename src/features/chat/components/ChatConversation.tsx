@@ -300,6 +300,7 @@ function useConversationMenus({
   setOmpServiceTier,
   setCodexServiceTier,
   refreshModels,
+  refreshModelsIfStale,
   loadingEngines,
   allowedEngines,
 }: {
@@ -325,6 +326,8 @@ function useConversationMenus({
   setOmpServiceTier: (tier: OmpServiceTier) => Promise<void>;
   setCodexServiceTier: (tier: OmpServiceTier) => Promise<void>;
   refreshModels: () => Promise<void>;
+  /** An engine's model list is on screen: refresh its catalog when old. */
+  refreshModelsIfStale: (engine: string) => void;
   loadingEngines: readonly string[];
   /** 接管工作区(桥返回非 null):仅列允许表内引擎(null = 不过滤)。 */
   allowedEngines: string[] | null;
@@ -403,6 +406,7 @@ function useConversationMenus({
           onRefreshModels={refreshModels}
           loadingEngines={loadingEngines}
           onEngineLifecycle={isWeb ? undefined : openCliLifecycle}
+          onShowModels={refreshModelsIfStale}
         />
       ),
     [
@@ -426,6 +430,7 @@ function useConversationMenus({
       codexServiceTier,
       setCodexServiceTier,
       refreshModels,
+      refreshModelsIfStale,
       loadingEngines,
     ],
   );
@@ -571,6 +576,7 @@ export const ChatConversation = memo(function ChatConversation({
     modelsByEngine,
     channelsByEngine,
     refresh: refreshModels,
+    refreshIfStale: refreshModelsIfStale,
     pendingEngines,
   } = useEngineModels(engines, models, pinModels, displayProviders, active?.workspacePath);
   const loadingEngines = useMemo(
@@ -685,6 +691,7 @@ export const ChatConversation = memo(function ChatConversation({
       setOmpServiceTier,
       setCodexServiceTier,
       refreshModels,
+      refreshModelsIfStale,
       loadingEngines,
     });
 

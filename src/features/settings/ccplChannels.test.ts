@@ -24,6 +24,7 @@ import {
   migrateCcplChannels,
   resetCcplMigrationForTests,
   syncCcplChannels,
+  withoutLegacyCcplCodexModel,
   withoutLegacyCcplModels,
 } from "./ccplChannels";
 import { parseCcplError, usd } from "./CcplAccountSection";
@@ -130,8 +131,16 @@ describe("applyCcplChannels", () => {
   it("keeps GPT in Codex and puts Gemini in Antigravity when the token has both groups", async () => {
     const result = await applyCcplChannels("https://cc.example.com", "sk-ccpl-cg", "bob", true, ["codex", "antigravity"]);
     expect(result).toEqual({ written: ["codex", "agy"], removed: [], geminiViaAgy: true });
-    const codex = upsertProvider.mock.calls.find((c) => c[0] === "codex")![2] as { model: string; extraModels?: unknown };
-    expect(codex.model).toBe("gpt-5.1-codex");
+    const codex = upsertProvider.mock.calls.find((c) => c[0] === "codex")![2] as {
+      model?: unknown;
+      extraModels?: unknown;
+      settingsConfig: { config: string };
+    };
+    // No pinned model: the Codex CLI's own list and default apply, so a new GPT
+    // model needs no app change (the old gpt-5.1-codex pin is no longer served).
+    expect(codex.model).toBeUndefined();
+    expect(codex.settingsConfig.config).not.toMatch(/^model\s*=/m);
+    expect(codex.settingsConfig.config).toContain('wire_api = "responses"');
     expect(codex.extraModels).toBeUndefined();
     const agy = upsertProvider.mock.calls.find((c) => c[0] === "agy")![2] as { model: string };
     expect(agy.model).toBe("gemini-4-neon");
@@ -225,6 +234,39 @@ describe("legacy ccpl model mapping", () => {
     // Second run in the same session does nothing.
     expect(await migrateCcplChannels()).toBe(false);
     expect(upsertProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the retired gpt-5.1-codex pin from an existing ccpl Codex channel, keeping the rest", async () => {
+    resetCcplMigrationForTests();
+    upsertProvider.mockClear();
+    const config = `model = "gpt-5.1-codex"\nmodel_reasoning_effort = "xhigh"\nmodel_provider = "custom"\n\n[model_providers.custom]\nbase_url = "https://cc.example.com/v1"\nname = "ccpl"\nrequires_openai_auth = true\nwire_api = "responses"`;
+    getCliConfig.mockResolvedValueOnce({
+      codex: {
+        current: CCPL_CHANNEL_ID,
+        providers: {
+          [CCPL_CHANNEL_ID]: { name: "ccpl", apiKey: "sk-ccpl-x", model: "gpt-5.1-codex", settingsConfig: { config, auth: { OPENAI_API_KEY: "sk-ccpl-x" } } },
+        },
+      },
+    });
+    expect(await migrateCcplChannels()).toBe(true);
+    const [engine, id, json] = upsertProvider.mock.calls[0] as [
+      string,
+      string,
+      { apiKey: string; model?: unknown; settingsConfig: { config: string; auth: unknown } },
+    ];
+    expect([engine, id, json.apiKey]).toEqual(["codex", CCPL_CHANNEL_ID, "sk-ccpl-x"]);
+    expect(json.model).toBeUndefined();
+    expect(json.settingsConfig.config).not.toMatch(/^model\s*=/m);
+    // What the user set stays.
+    expect(json.settingsConfig.config).toContain('model_reasoning_effort = "xhigh"');
+    expect(json.settingsConfig.config).toContain('base_url = "https://cc.example.com/v1"');
+    expect(json.settingsConfig.auth).toEqual({ OPENAI_API_KEY: "sk-ccpl-x" });
+  });
+
+  it("keeps a Codex model the user picked for the channel", () => {
+    const mine = { model: "gpt-6.2-sol", settingsConfig: { config: 'model = "gpt-6.2-sol"\nwire_api = "responses"' } };
+    expect(withoutLegacyCcplCodexModel(mine)).toBeNull();
+    expect(withoutLegacyCcplCodexModel(undefined)).toBeNull();
   });
 });
 
