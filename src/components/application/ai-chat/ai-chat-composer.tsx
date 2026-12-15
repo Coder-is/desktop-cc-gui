@@ -97,8 +97,11 @@ export interface ComposerProps {
   sendShortcut?: "enter" | "cmdEnter";
   /** Fires on the stop button while streaming. */
   onStop?: () => void;
-  /** A turn is in flight: send becomes stop. */
+  /** A turn is in flight: send becomes stop while the field is empty. */
   streaming?: boolean;
+  /** Pictures are attached (they live outside the field): like typed text,
+   *  they keep the send button — which queues — while a turn streams. */
+  hasAttachments?: boolean;
   /** Greys out send. */
   disabled?: boolean;
   /** Why send is inert ("prerequisite not met"). Carried to the send control as
@@ -138,6 +141,7 @@ export function Composer({
   sendShortcut = "enter",
   onStop,
   streaming = false,
+  hasAttachments = false,
   disabled = false,
   disabledReason,
   addMenu,
@@ -354,6 +358,8 @@ export function Composer({
           cliMenu={cliMenu}
           permissionMenu={permissionMenu}
           streaming={streaming}
+          // Same rule as submit's guard: whitespace alone is not a message.
+          hasPendingInput={(value ?? "").trim() !== "" || hasAttachments}
           disabled={disabled}
           disabledReason={disabledReason}
           onStop={onStop}

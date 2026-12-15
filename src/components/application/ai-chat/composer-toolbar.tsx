@@ -9,13 +9,17 @@ import { cx } from "@/utils/cx";
 /**
  * ComposerToolbar — the composer's bottom row: menu slots (add attachment,
  * CLI + model switcher, permission mode) on the left; the send button on the
- * right, which becomes a stop control while a turn streams.
+ * right, which becomes a stop control while a turn streams — but only while
+ * the field is empty. With text or pictures waiting, the button stays a send
+ * (the message joins the queue), so a click meant for sending never stops the
+ * running turn by accident; clearing the field brings the stop back.
  */
 export function ComposerToolbar({
   addMenu,
   cliMenu,
   permissionMenu,
   streaming = false,
+  hasPendingInput = false,
   disabled = false,
   disabledReason,
   onStop,
@@ -27,8 +31,11 @@ export function ComposerToolbar({
   cliMenu?: ReactNode;
   /** Slot for the permission-mode picker (PermissionMenu). */
   permissionMenu?: ReactNode;
-  /** A turn is in flight: send becomes stop. */
+  /** A turn is in flight: an empty field's send becomes stop. */
   streaming?: boolean;
+  /** The field holds text or pictures to send: while streaming, keep the send
+   *  button (it queues the message) instead of turning it into stop. */
+  hasPendingInput?: boolean;
   /** Greys out send. */
   disabled?: boolean;
   /** Why send is inert ("prerequisite not met"): rendered as the send
@@ -42,6 +49,7 @@ export function ComposerToolbar({
   onSend: () => void;
 }) {
   const { t } = useTranslation();
+  const showStop = streaming && !hasPendingInput;
   return (
     <div className="flex items-center gap-2 select-none">
       {addMenu}
@@ -52,7 +60,7 @@ export function ComposerToolbar({
 
       <div aria-hidden className="min-w-0 flex-1" />
 
-      {streaming ? (
+      {showStop ? (
         <button
           type="button"
           aria-label={t("chat.stop")}
@@ -61,6 +69,30 @@ export function ComposerToolbar({
         >
           <CircleStop className="size-5 text-text-white" aria-hidden />
         </button>
+      ) : streaming ? (
+        // 回合进行中、输入框里有内容：发送键不变成停止，点了是把这条加入排队
+        // （submit 在 streaming 时走 queueMessage），清空输入框才回到停止键。
+        <Tooltip>
+          <Focusable>
+            <button
+              type="button"
+              aria-label={t("chat.queueSend")}
+              aria-disabled={disabled || undefined}
+              onClick={() => {
+                if (disabled) return;
+                onSend();
+              }}
+              className={cx(
+                "flex size-9 shrink-0 items-center justify-center rounded-full bg-button-primary p-2 transition-opacity duration-200 ease",
+                "outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+              )}
+            >
+              <ArrowUp className="size-5 text-text-white" aria-hidden />
+            </button>
+          </Focusable>
+          <TooltipContent>{t("chat.queueSendHint")}</TooltipContent>
+        </Tooltip>
       ) : disabledReason ? (
         // 前置条件未满足（无会话/无工作区）：保持可 hover、可聚焦，把原因
         // 说出来。原生 disabled 收不到 hover，tooltip 永远读不到，所以这里

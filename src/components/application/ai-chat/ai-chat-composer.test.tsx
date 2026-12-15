@@ -344,6 +344,96 @@ describe("发送键的前置条件解释", () => {
 });
 
 /**
+ * 回合进行中，发送键只在输入框为空时变成停止键：有文字或图片时仍是发送键，
+ * 点了把这条加入排队（submit 在 streaming 时走 queueMessage）。原来一律变停止，
+ * 用户想发下一条却点停了当前回合（误操作）。
+ */
+describe("回合进行中的发送 / 停止键", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+
+  async function render(props: { value: string; hasAttachments?: boolean }) {
+    const onSubmit = vi.fn();
+    const onStop = vi.fn();
+    await act(async () => {
+      root.render(
+        <HashRouter>
+          <Composer
+            value={props.value}
+            hasAttachments={props.hasAttachments}
+            streaming
+            disabled={!props.value.trim() && !props.hasAttachments}
+            onSubmit={onSubmit}
+            onStop={onStop}
+          />
+        </HashRouter>,
+      );
+    });
+    return { onSubmit, onStop };
+  }
+
+  it("输入框为空：仍是停止键，点了停止当前回合", async () => {
+    const { onStop, onSubmit } = await render({ value: "" });
+    expect(button(i18n.t("chat.queueSend"))).toBeNull();
+    await act(async () => button(i18n.t("chat.stop"))!.click());
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("只有空白也算空：照样是停止键", async () => {
+    await render({ value: "   \n " });
+    expect(button(i18n.t("chat.stop"))).not.toBeNull();
+    expect(button(i18n.t("chat.queueSend"))).toBeNull();
+  });
+
+  it("有文字：显示发送键，点了加入排队，不会停止回合", async () => {
+    const { onStop, onSubmit } = await render({ value: "下一条" });
+    expect(button(i18n.t("chat.stop"))).toBeNull();
+    await act(async () => button(i18n.t("chat.queueSend"))!.click());
+    expect(onSubmit).toHaveBeenCalledWith("下一条");
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it("只有图片没有文字：同样是发送键", async () => {
+    const { onStop, onSubmit } = await render({ value: "", hasAttachments: true });
+    expect(button(i18n.t("chat.stop"))).toBeNull();
+    await act(async () => button(i18n.t("chat.queueSend"))!.click());
+    expect(onSubmit).toHaveBeenCalledWith("");
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it("清空输入框后回到停止键", async () => {
+    await render({ value: "下一条" });
+    expect(button(i18n.t("chat.queueSend"))).not.toBeNull();
+    await render({ value: "" });
+    expect(button(i18n.t("chat.queueSend"))).toBeNull();
+    expect(button(i18n.t("chat.stop"))).not.toBeNull();
+  });
+
+  it("悬停发送键说明是加入排队，以及怎么停止", async () => {
+    await render({ value: "下一条" });
+    await act(async () => button(i18n.t("chat.queueSend"))!.focus());
+    expect(document.body.textContent).toContain(i18n.t("chat.queueSendHint"));
+  });
+});
+
+/**
  * 发送被前置条件挡住时，输入框不能再宣传「Enter 发送」——那种状态下 Enter 被
  * onKeyDown 守卫直接丢弃。这里钉住「占位提示真的落到了 DOM 上」，否则把
  * placeholder 传丢/传错 prop 都不会被任何用例发现。

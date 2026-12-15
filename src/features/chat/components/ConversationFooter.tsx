@@ -201,6 +201,7 @@ function FooterComposer({
       sendShortcut={sendShortcut === "cmdEnter" ? "cmdEnter" : "enter"}
       onStop={onStop}
       streaming={streaming}
+      hasAttachments={images.length > 0}
       disabled={!active || noEnabledEngines || (!draft.trim() && images.length === 0)}
       disabledReason={blockedReason}
       placeholder={blockedPlaceholder}

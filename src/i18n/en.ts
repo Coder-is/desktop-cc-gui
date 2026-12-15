@@ -190,6 +190,8 @@ export const en: Messages = {
     resizeInput: "Drag to resize the input height",
     send: "Send",
     stop: "Stop",
+    queueSend: "Add to queue",
+    queueSendHint: "Adds the message to the queue; it sends when the current turn ends. To stop the turn, clear the input first",
     queueRemove: "Remove from queue",
     queueSendNow: "Send",
     queueMoveUp: "Move up",

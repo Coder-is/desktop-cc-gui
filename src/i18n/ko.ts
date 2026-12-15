@@ -182,6 +182,8 @@ export const ko: Messages = {
     resizeInput: "드래그하여 입력창 높이 조절",
     send: "보내기",
     stop: "중지",
+    queueSend: "대기열에 추가",
+    queueSendHint: "대기열에 추가합니다. 현재 턴이 끝나면 자동으로 보냅니다. 현재 턴을 중지하려면 먼저 입력창을 비우세요",
     queueRemove: "대기열에서 제거",
     queueSendNow: "보내기",
     queueMoveUp: "위로 이동",

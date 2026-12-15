@@ -186,6 +186,8 @@ export const zh = {
     resizeInput: "拖拽调整输入框高度",
     send: "发送",
     stop: "停止",
+    queueSend: "加入排队",
+    queueSendHint: "加入排队，当前回合结束后自动发送。要停止当前回合，先清空输入框",
     queueRemove: "移出队列",
     queueSendNow: "发送",
     queueMoveUp: "上移",
