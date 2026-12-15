@@ -12,6 +12,7 @@ import {
   useSearchPalette,
   useWorkspaceMenu,
   useBlankMenu,
+  useGroupMenu,
   useThreadMenu,
 } from "@/components/application/ai-chat/use-sidebar-state";
 import { ArchivedSection, RecentSection, WorkspaceSection } from "@/components/application/ai-chat/workspace-sections";
@@ -64,6 +65,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   onDeleteWorktree,
   onDropWorkspaceToSection,
   onCreateGroup,
+  onRemoveGroup,
   onOpenSettings,
   accountMenu,
   onClose,
@@ -111,6 +113,10 @@ export const AiChatSidebar = memo(function AiChatSidebar({
    *  with the row to move in `moveWorkspaceId`): returns a localized
    *  validation error (keeps the composer open), or null when accepted. */
   onCreateGroup?: (name: string, moveWorkspaceId?: string) => string | null;
+  /** Group header menu「移除分组」(right-click or the header's「⋯」): ungroup
+   *  only — members fall back to ungrouped, nothing on disk is touched.
+   *  Omitted = group headers have no menu. */
+  onRemoveGroup?: (groupId: string) => void;
   /** 新建会话 nav entry: start a new chat in the current workspace. */
   onNewSession?: () => void;
   /** 新建浏览器 nav entry (desktop only): open a browser tab. */
@@ -139,6 +145,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   const { workspaceMenu, closeWorkspaceMenu, openWorkspaceMenu, openArchivedMenu } =
     useWorkspaceMenu(onWorkspaceAlias, onSetWorkspaceArchived, onSetWorkspacePinned);
   const { blankMenu, openBlankMenu, closeBlankMenu } = useBlankMenu();
+  const { groupMenu, openGroupMenu, closeGroupMenu } = useGroupMenu();
   const workspacesCollapsed = collapsedGroups.has(WORKSPACES_SECTION_ID);
   // Group composer: the blank-area menu「新建分组」opens it plain; the row
   // menu's 移到分组 › 新建分组… carries the row to move into the new group.
@@ -232,6 +239,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
             onNewWorktree={onNewWorktree}
             onReorderWorkspaces={onReorderWorkspaces}
             onToggleGroup={toggleGroup}
+            onGroupMenu={onRemoveGroup ? openGroupMenu : undefined}
             onRepoContextMenu={openWorkspaceMenu}
             onRepoMenuButton={openWorkspaceMenuAt}
             onWorkspaceDragActiveChange={setWorkspaceDragging}
@@ -280,11 +288,14 @@ export const AiChatSidebar = memo(function AiChatSidebar({
         workspaceMenu={workspaceMenu}
         threadMenu={threadMenu}
         blankMenu={blankMenu}
+        groupMenu={groupMenu}
         onCloseWorkspaceMenu={closeWorkspaceMenu}
         onCloseThreadMenu={closeThreadMenu}
         onCloseBlankMenu={closeBlankMenu}
+        onCloseGroupMenu={closeGroupMenu}
         onCreateGroup={onCreateGroup ? () => startCreatingGroup() : undefined}
         onCreateGroupFor={onCreateGroup ? startCreatingGroup : undefined}
+        onRemoveGroup={onRemoveGroup}
         onWorkspaceAlias={onWorkspaceAlias}
         onSetWorkspaceArchived={onSetWorkspaceArchived}
         onSetWorkspacePinned={onSetWorkspacePinned}

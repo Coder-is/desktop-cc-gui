@@ -48,6 +48,13 @@ export interface BlankMenuState {
   y: number;
 }
 
+/** A workspace group header's menu (right-click or its「⋯」button). */
+export interface GroupMenuState {
+  x: number;
+  y: number;
+  groupId: string;
+}
+
 /** Platform-appropriate label for the worktree's "reveal in file manager" row. */
 function revealLabel(t: TFunction): string {
   const platform = navigator.platform;
@@ -454,6 +461,38 @@ export function WorkspaceBlankContextMenu({
       x={menu.x}
       y={menu.y}
       ariaLabel={t("chat.workspaces")}
+      entries={entries}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Group header menu:「移除分组」. Removing a group only ungroups its
+ *  workspaces — no workspace record and no file on disk goes with it. */
+export function WorkspaceGroupContextMenu({
+  menu,
+  onClose,
+  onRemoveGroup,
+}: {
+  menu: GroupMenuState;
+  onClose: () => void;
+  onRemoveGroup: (groupId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const entries: ContextMenuEntry[] = [
+    {
+      id: "remove-group",
+      label: t("chat.removeGroup"),
+      icon: <X className="size-4" aria-hidden />,
+      danger: true,
+      onSelect: () => onRemoveGroup(menu.groupId),
+    },
+  ];
+  return (
+    <ContextMenu
+      x={menu.x}
+      y={menu.y}
+      ariaLabel={t("chat.groupActions")}
       entries={entries}
       onClose={onClose}
     />

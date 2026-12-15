@@ -4,6 +4,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
+import Ellipsis from "lucide-react/dist/esm/icons/ellipsis";
 import FolderPlus from "lucide-react/dist/esm/icons/folder-plus";
 import FolderSymlink from "lucide-react/dist/esm/icons/folder-symlink";
 import {
@@ -13,7 +14,7 @@ import {
 import { ARCHIVED_SECTION_ID } from "@/components/application/ai-chat/use-sidebar-state";
 import { isWeb } from "@/lib/platform";
 import { Input } from "@/components/base/input/input";
-import { PagedThreadList, RepoItem, SidebarDisclosure } from "@/components/application/ai-chat/repo-tree";
+import { PagedThreadList, RepoItem, SidebarDisclosure, rowActionClasses } from "@/components/application/ai-chat/repo-tree";
 import type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
 import { cx } from "@/utils/cx";
 
@@ -71,35 +72,63 @@ export function SidebarSectionHeader({
   );
 }
 
-/** Workspace group header (› name): click toggles the group's
- *  repo list; collapsed state is owned (and persisted) by the sidebar. */
+/** Workspace group header (› name): click toggles the group's repo list;
+ *  collapsed state is owned (and persisted) by the sidebar. Right-click and
+ *  the hover「⋯」open the group's menu (移除分组), like a workspace row. */
 function GroupHeaderRow({
   name,
   collapsed,
   onToggle,
+  onContextMenu,
+  onOpenMenu,
 }: {
   name: string;
   collapsed: boolean;
   onToggle: () => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
+  /** 「⋯」: opens the same menu, anchored under the button. */
+  onOpenMenu?: (event: ReactMouseEvent<HTMLElement>, anchor: { x: number; y: number }) => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <button
-      type="button"
-      aria-expanded={!collapsed}
-      onClick={onToggle}
-      className="flex w-full cursor-pointer items-center gap-1 rounded-2lg px-1 py-[5px] transition-colors duration-150 ease hover:bg-background-secondary-hover"
+    <div
+      onContextMenu={onContextMenu}
+      className="group flex w-full items-center gap-1 rounded-2lg pr-1 transition-colors duration-150 ease hover:bg-background-secondary-hover"
     >
-      <ChevronRight
-        className={cx(
-          "size-3.5 shrink-0 text-foreground-icon-secondary transition-transform duration-150",
-          !collapsed && "rotate-90",
-        )}
-        aria-hidden
-      />
-      <span className="min-w-0 flex-1 truncate text-left text-caption-1-medium text-text-tertiary">
-        {name}
-      </span>
-    </button>
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 px-1 py-[5px] text-left"
+      >
+        <ChevronRight
+          className={cx(
+            "size-3.5 shrink-0 text-foreground-icon-secondary transition-transform duration-150",
+            !collapsed && "rotate-90",
+          )}
+          aria-hidden
+        />
+        <span className="min-w-0 flex-1 truncate text-left text-caption-1-medium text-text-tertiary">
+          {name}
+        </span>
+      </button>
+      {onOpenMenu && (
+        <button
+          type="button"
+          aria-label={t("chat.groupActions")}
+          title={t("chat.groupActions")}
+          aria-haspopup="menu"
+          onClick={(event) => {
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            onOpenMenu(event, { x: rect.left, y: rect.bottom + 4 });
+          }}
+          className={cx(rowActionClasses, "hidden group-hover:inline-flex group-has-[:focus-visible]:inline-flex")}
+        >
+          <Ellipsis className="size-4" aria-hidden />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -242,6 +271,7 @@ export function WorkspaceSection({
   onNewWorktree,
   onReorderWorkspaces,
   onToggleGroup,
+  onGroupMenu,
   onRepoContextMenu,
   onRepoMenuButton,
   onWorkspaceDragActiveChange,
@@ -272,6 +302,13 @@ export function WorkspaceSection({
   onNewWorktree?: (workspaceId: string) => void;
   onReorderWorkspaces?: (orderedIds: string[]) => void;
   onToggleGroup?: (groupId: string) => void;
+  /** A group header's menu (移除分组): right-click at the pointer, or the
+   *  header's「⋯」with `anchor` under the button. Absent = no menu. */
+  onGroupMenu?: (
+    event: ReactMouseEvent<HTMLElement>,
+    groupId: string,
+    anchor?: { x: number; y: number },
+  ) => void;
   /** Right-click on a repo header row (workspace context menu). */
   onRepoContextMenu?: (event: ReactMouseEvent<HTMLElement>, workspaceId: string) => void;
   /** A repo row's「⋯」button: the same menu, anchored under the button. */
@@ -408,6 +445,14 @@ export function WorkspaceSection({
                     name={section.name}
                     collapsed={collapsedGroups.has(section.id)}
                     onToggle={() => onToggleGroup?.(section.id!)}
+                    onContextMenu={
+                      onGroupMenu ? (event) => onGroupMenu(event, section.id!) : undefined
+                    }
+                    onOpenMenu={
+                      onGroupMenu
+                        ? (event, anchor) => onGroupMenu(event, section.id!, anchor)
+                        : undefined
+                    }
                   />
                   {/* keepMounted: a collapsed group keeps its rows in the DOM so
                       re-expanding does not recreate the row avatars (a fresh

@@ -258,7 +258,7 @@ interface DragHandleProps {
 }
 
 /** Shared look of the small icon buttons revealed on row hover. */
-const rowActionClasses =
+export const rowActionClasses =
   "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-secondary transition-colors duration-150 hover:bg-background-tertiary-hover/55 hover:text-foreground-icon-primary";
 
 /** The repo row itself: merged folder/reorder-grip button, label and the

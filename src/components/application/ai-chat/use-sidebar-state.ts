@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ThreadMenuState } from "@/components/application/ai-chat/thread-context-menu";
 import type {
   BlankMenuState,
+  GroupMenuState,
   WorkspaceMenuState,
 } from "@/components/application/ai-chat/workspace-context-menu";
 import type { AiChatRepo } from "./ai-chat-sidebar";
@@ -215,6 +216,22 @@ export function useBlankMenu() {
   }, []);
   const closeBlankMenu = useCallback(() => setBlankMenu(null), []);
   return { blankMenu, openBlankMenu, closeBlankMenu };
+}
+
+/** Group header menu (right-click, or the header's「⋯」anchored under the
+ *  button): one open at a time. It claims the event, so the blank-area menu
+ *  the same right-click would bubble to stays closed. */
+export function useGroupMenu() {
+  const [groupMenu, setGroupMenu] = useState<GroupMenuState | null>(null);
+  const openGroupMenu = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, groupId: string, anchor?: { x: number; y: number }) => {
+      event.preventDefault();
+      setGroupMenu({ x: anchor?.x ?? event.clientX, y: anchor?.y ?? event.clientY, groupId });
+    },
+    [],
+  );
+  const closeGroupMenu = useCallback(() => setGroupMenu(null), []);
+  return { groupMenu, openGroupMenu, closeGroupMenu };
 }
 /** Thread right-click menu: pointer-anchored, one open at a time. Opens only
  *  when at least one entry has a handler. */

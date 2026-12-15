@@ -15,7 +15,9 @@ import { Tooltip, TooltipContent } from "@/components/base/tooltip/tooltip";
 import {
   WorkspaceBlankContextMenu,
   WorkspaceContextMenu,
+  WorkspaceGroupContextMenu,
   type BlankMenuState,
+  type GroupMenuState,
   type WorkspaceMenuState,
 } from "@/components/application/ai-chat/workspace-context-menu";
 import {
@@ -300,15 +302,17 @@ export function SidebarFooter({
   );
 }
 
-/** Workspace, thread, and blank-area right-click menus; each mounts only
- *  while its state is open and at least one entry has a handler. */
+/** Workspace, group, thread, and blank-area right-click menus; each mounts
+ *  only while its state is open and at least one entry has a handler. */
 export function SidebarContextMenus({
   workspaceMenu,
   threadMenu,
   blankMenu,
+  groupMenu = null,
   onCloseWorkspaceMenu,
   onCloseThreadMenu,
   onCloseBlankMenu,
+  onCloseGroupMenu,
   onWorkspaceAlias,
   onSetWorkspaceArchived,
   onSetWorkspacePinned,
@@ -318,15 +322,18 @@ export function SidebarContextMenus({
   onDeleteWorktree,
   onCreateGroup,
   onCreateGroupFor,
+  onRemoveGroup,
   onThreadAction,
   onCopyThreadId,
 }: {
   workspaceMenu: WorkspaceMenuState | null;
   threadMenu: ThreadMenuState | null;
   blankMenu: BlankMenuState | null;
+  groupMenu?: GroupMenuState | null;
   onCloseWorkspaceMenu: () => void;
   onCloseThreadMenu: () => void;
   onCloseBlankMenu: () => void;
+  onCloseGroupMenu?: () => void;
   onWorkspaceAlias?: (id: string) => void;
   onSetWorkspaceArchived?: (id: string, archived: boolean) => void;
   onSetWorkspacePinned?: (id: string, pinned: boolean) => void;
@@ -341,6 +348,8 @@ export function SidebarContextMenus({
   onCreateGroup?: () => void;
   /** 「移到分组 › 新建分组…」：起名后把该行移进新分组。 */
   onCreateGroupFor?: (workspaceId: string) => void;
+  /** 分组标题菜单「移除分组」：只取消分组，工作区回到未分组，不碰磁盘。 */
+  onRemoveGroup?: (groupId: string) => void;
   onThreadAction?: (id: string, action: ThreadAction) => void;
   onCopyThreadId?: (id: string) => void;
 }) {
@@ -368,6 +377,13 @@ export function SidebarContextMenus({
           menu={blankMenu}
           onClose={onCloseBlankMenu}
           onCreateGroup={onCreateGroup}
+        />
+      )}
+      {groupMenu && onRemoveGroup && (
+        <WorkspaceGroupContextMenu
+          menu={groupMenu}
+          onClose={onCloseGroupMenu ?? (() => {})}
+          onRemoveGroup={onRemoveGroup}
         />
       )}
       {threadMenu && (onThreadAction || onCopyThreadId) && (

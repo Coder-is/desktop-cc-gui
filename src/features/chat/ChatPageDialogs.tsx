@@ -10,6 +10,7 @@ import { CleanupWorktreesDialog } from "@/features/worktree/CleanupWorktreesDial
 import { useWorktreeStore } from "@/features/worktree/store";
 import { useTerminalStore } from "@/features/terminal/store";
 import { worktreeMetaOf, type SessionMeta } from "@/lib/ipc";
+import { errorText } from "@/lib/errors";
 import { useChatStore } from "./store";
 
 /** Modal dialogs owned by the chat page. */
@@ -29,6 +30,8 @@ export type ChatPageDialog =
   | { kind: "deleteWorktree"; workspaceId: string }
   /** 归档带 worktree 子项的父工作区时的级联确认。 */
   | { kind: "archiveWorkspace"; workspaceId: string }
+  /** 侧栏分组标题「移除分组」：分组里还有工作区时的确认（只取消分组）。 */
+  | { kind: "removeGroup"; groupId: string }
   | { kind: "closeFile"; path: string };
 
 /** Session rename/delete, dirty-file close, and workspace removal
@@ -42,18 +45,20 @@ export function ChatPageDialogs({
 }) {
   const { t } = useTranslation();
   const cleanupFor = useWorktreeStore((s) => s.cleanupFor);
-  const { renameSession, removeWorkspace, setWorkspaceAlias, setWorkspaceArchived } = useChatStore(
+  const { renameSession, removeWorkspace, setWorkspaceAlias, setWorkspaceArchived, deleteWorkspaceGroup } = useChatStore(
     useShallow((s) => ({
       renameSession: s.renameSession,
       removeWorkspace: s.removeWorkspace,
       setWorkspaceAlias: s.setWorkspaceAlias,
       setWorkspaceArchived: s.setWorkspaceArchived,
+      deleteWorkspaceGroup: s.deleteWorkspaceGroup,
     })),
   );
   const unavailable = useChatStore((s) => s.unavailableNewChat);
   const dismissUnavailable = useChatStore((s) => s.dismissUnavailableNewChat);
   const workspaces = useChatStore((s) => s.workspaces);
   const workspaceAliases = useChatStore((s) => s.workspaceAliases);
+  const workspaceGroups = useChatStore((s) => s.workspaceGroups);
   const closeFile = useFilesStore((s) => s.closeFile);
   const dirtyFileName = useFilesStore((s) => dialog?.kind === "closeFile" ? s.fileStates[dialog.path]?.name ?? fileName(dialog.path) : "");
   const removeTerminalWorkspace = useTerminalStore((s) => s.removeWorkspace);
@@ -198,6 +203,25 @@ export function ChatPageDialogs({
                 onClose();
                 for (const child of children) void setWorkspaceArchived(child.id, true);
                 void setWorkspaceArchived(parent.id, true);
+              }}
+              onCancel={onClose}
+            />
+          );
+        })()}
+      {dialog?.kind === "removeGroup" &&
+        (() => {
+          const group = workspaceGroups.find((g) => g.id === dialog.groupId);
+          // Gone meanwhile (removed in settings): nothing left to confirm.
+          if (!group) return null;
+          return (
+            <ConfirmDialog
+              confirmLabel={t("chat.removeGroup")}
+              message={t("chat.confirmRemoveGroup", { name: group.name })}
+              onConfirm={() => {
+                onClose();
+                void deleteWorkspaceGroup(group.id).catch((error: unknown) =>
+                  useChatStore.setState({ actionError: errorText(error) }),
+                );
               }}
               onCancel={onClose}
             />

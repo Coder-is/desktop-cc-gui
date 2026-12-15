@@ -83,7 +83,7 @@ export function useChatSidebar({
     return out;
   }, [sessionLinks, t]);
   // Store actions are stable references — one shallow subscription for all.
-  const { selectSession, reloadSession, startNewChat, addWorkspaces, reorderWorkspaces, setWorkspacePinned, pinSession, archiveSession, setWorkspaceArchived, assignWorkspaceGroup, createWorkspaceGroup, focusTab, closeTab } =
+  const { selectSession, reloadSession, startNewChat, addWorkspaces, reorderWorkspaces, setWorkspacePinned, pinSession, archiveSession, setWorkspaceArchived, assignWorkspaceGroup, createWorkspaceGroup, deleteWorkspaceGroup, focusTab, closeTab } =
     useChatStore(
       useShallow((s) => ({
         selectSession: s.selectSession,
@@ -97,6 +97,7 @@ export function useChatSidebar({
         setWorkspaceArchived: s.setWorkspaceArchived,
         assignWorkspaceGroup: s.assignWorkspaceGroup,
         createWorkspaceGroup: s.createWorkspaceGroup,
+        deleteWorkspaceGroup: s.deleteWorkspaceGroup,
         focusTab: s.focusTab,
         closeTab: s.closeTab,
       })),
@@ -575,6 +576,25 @@ export function useChatSidebar({
     [workspaceGroups, createWorkspaceGroup, assignWorkspaceGroup, t],
   );
 
+  // Group header menu「移除分组」: ungroup only. The store drops the group
+  // from settings and clears its members' group_id (archived ones too), so
+  // they fall back to ungrouped; no workspace record or file on disk is
+  // touched. An empty group goes at once; one with members asks first,
+  // because which workspaces were grouped together is not recoverable.
+  const handleRemoveGroup = useCallback(
+    (groupId: string) => {
+      if (!workspaceGroups.some((g) => g.id === groupId)) return;
+      if (workspaces.some((w) => w.groupId === groupId)) {
+        setDialog({ kind: "removeGroup", groupId });
+        return;
+      }
+      void deleteWorkspaceGroup(groupId).catch((error: unknown) =>
+        useChatStore.setState({ actionError: errorText(error) }),
+      );
+    },
+    [workspaceGroups, workspaces, deleteWorkspaceGroup, setDialog],
+  );
+
   return {
     active,
     workspaces,
@@ -601,6 +621,7 @@ export function useChatSidebar({
     handleReorderWorkspaces,
     handleDropWorkspaceToSection,
     handleCreateGroup,
+    handleRemoveGroup,
     handleNewWorktree,
     handleDeleteWorktree,
   };

@@ -154,6 +154,8 @@ export const en: Messages = {
     workspaceRevealFailed: "Failed to open the workspace folder: {{error}}",
     recentSessions: "Recent",
     newGroup: "New group",
+    removeGroup: "Remove group",
+    groupActions: "Group actions",
     inputPlaceholder: "Type a message. Enter to send, Shift+Enter for newline, or @ to reference, # for agents",
     inputPlaceholderCmdEnter: "Type a message. Cmd+Enter to send, or @ to reference, # for agents",
     inputPlaceholderCmdEnterCtrl: "Type a message. Ctrl+Enter to send, or @ to reference, # for agents",
@@ -373,6 +375,8 @@ export const en: Messages = {
       "Delete this session? The native session file will be removed.",
     confirmRemoveWorkspace:
       "Remove this workspace? Only the record is removed, files stay on disk.",
+    confirmRemoveGroup:
+      "Remove the group \"{{name}}\"? Its workspaces move back to Ungrouped. Only the grouping goes; no workspace or file on disk is deleted.",
     setWorkspaceAlias: "Set alias",
     workspaceAliasTitle: "Set workspace alias",
     workspaceAliasPlaceholder: "e.g. Payments backend",

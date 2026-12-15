@@ -663,6 +663,82 @@ it("keeps the blank-area menu off rows that own a context menu", async () => {
   ).toBe(false);
 });
 
+it("a group header's right-click and「⋯」both offer 移除分组 instead of the blank-area menu", async () => {
+  const onRemoveGroup = vi.fn();
+  await act(async () => {
+    root.render(
+      <AiChatSidebar
+        repos={[]}
+        sections={[
+          { id: null, name: "", repos: [repo("b")] },
+          { id: "g1", name: "123", repos: [repo("a")] },
+        ]}
+        onCreateGroup={() => null}
+        onRemoveGroup={onRemoveGroup}
+      />,
+    );
+  });
+
+  // Right-click: the group's own menu. It claims the event, so the scroll
+  // container's 新建分组 menu stays out of it.
+  await rightClick(rowFor("123"));
+  expect(document.body.querySelectorAll("[role='menu']")).toHaveLength(1);
+  let menu = openMenu();
+  expect(
+    [...menu.querySelectorAll("[role='menuitem']")].some((el) =>
+      el.textContent?.includes("chat.newGroup"),
+    ),
+  ).toBe(false);
+  await act(async () => menuItem(menu, "chat.removeGroup").click());
+  expect(onRemoveGroup).toHaveBeenCalledWith("g1");
+  expect(document.body.querySelector("[role='menu']")).toBeNull();
+
+  // The header's「⋯」opens the same menu (anchored under the button).
+  const more = rowFor("123").parentElement?.querySelector<HTMLElement>(
+    'button[aria-label="chat.groupActions"]',
+  );
+  if (!more) throw new Error("no ⋯ on the group header");
+  expect(more.getAttribute("aria-haspopup")).toBe("menu");
+  await act(async () => more.click());
+  // Clicking ⋯ never toggles the group.
+  expect(rowFor("123").getAttribute("aria-expanded")).toBe("true");
+  menu = openMenu();
+  await act(async () => menuItem(menu, "chat.removeGroup").click());
+  expect(onRemoveGroup).toHaveBeenCalledTimes(2);
+  expect(onRemoveGroup).toHaveBeenLastCalledWith("g1");
+});
+
+it("group headers get no menu when removal is not wired; 已归档 never has one", async () => {
+  await act(async () => {
+    root.render(
+      <AiChatSidebar
+        repos={[]}
+        sections={[{ id: "g1", name: "123", repos: [] }]}
+        archivedRepos={[repo("old")]}
+      />,
+    );
+  });
+  expect(node.querySelector('button[aria-label="chat.groupActions"]')).toBeNull();
+  await rightClick(rowFor("123"));
+  expect(document.body.querySelector("[role='menu']")).toBeNull();
+
+  // Wired: real groups get the「⋯」, the 已归档 section header does not.
+  await act(async () => {
+    root.render(
+      <AiChatSidebar
+        repos={[]}
+        sections={[{ id: "g1", name: "123", repos: [] }]}
+        archivedRepos={[repo("old")]}
+        onRemoveGroup={() => {}}
+      />,
+    );
+  });
+  expect(node.querySelectorAll('button[aria-label="chat.groupActions"]')).toHaveLength(1);
+  expect(
+    rowFor("chat.archivedWorkspaces").parentElement?.querySelector('button[aria-label="chat.groupActions"]'),
+  ).toBeNull();
+});
+
 it("worktree 子行 hover ＋ 在该 worktree 下新建会话", async () => {
   const onNewSessionInWorkspace = vi.fn();
   await act(async () => {

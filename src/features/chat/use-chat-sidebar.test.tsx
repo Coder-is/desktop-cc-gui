@@ -302,6 +302,44 @@ describe("useChatSidebar repo mapping", () => {
     expect(ipc.setWorkspaceGroup).toHaveBeenCalledWith("w1", workspaceGroups[0]?.id);
   });
 
+  it("移除分组：空分组直接移除；有工作区（含已归档的）先确认", async () => {
+    dialogs = [];
+    vi.mocked(ipc.setWorkspaceGroup).mockClear();
+    await act(async () => {
+      useChatStore.setState({
+        workspaces: [
+          { ...WS, groupId: "g-full" },
+          { ...WS, id: "w2", path: "/ws/old", name: "old", groupId: "g-archived" },
+        ],
+        archivedWorkspaces: ["w2"],
+        workspaceGroups: [
+          { id: "g-empty", name: "空的", sortOrder: 0 },
+          { id: "g-full", name: "123", sortOrder: 1 },
+          { id: "g-archived", name: "只剩归档", sortOrder: 2 },
+        ],
+      });
+    });
+
+    // Empty: gone at once — no dialog, no workspace touched.
+    await act(async () => sidebar.handleRemoveGroup("g-empty"));
+    expect(dialogs).toEqual([]);
+    expect(useChatStore.getState().workspaceGroups.map((g) => g.id)).toEqual(["g-full", "g-archived"]);
+    expect(ipc.setWorkspaceGroup).not.toHaveBeenCalled();
+
+    // Members, visible or archived (they lose the group too): confirm first.
+    await act(async () => sidebar.handleRemoveGroup("g-full"));
+    await act(async () => sidebar.handleRemoveGroup("g-archived"));
+    expect(dialogs).toEqual([
+      { kind: "removeGroup", groupId: "g-full" },
+      { kind: "removeGroup", groupId: "g-archived" },
+    ]);
+    expect(useChatStore.getState().workspaceGroups).toHaveLength(2);
+
+    // Already gone (removed in settings meanwhile): nothing happens.
+    await act(async () => sidebar.handleRemoveGroup("gone"));
+    expect(dialogs).toHaveLength(2);
+  });
+
   it("侧栏添加按钮打开「添加工作区」对话框，而不是直接弹目录选择器", async () => {
     dialogs = [];
     vi.mocked(platform.pickDirectories).mockClear();

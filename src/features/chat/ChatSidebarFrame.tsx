@@ -45,6 +45,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   onReorderWorkspaces,
   onDropWorkspaceToSection,
   onCreateGroup,
+  onRemoveGroup,
   archivedRepos,
   recents,
 }: {
@@ -87,6 +88,9 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   /** Group composer commit (blank-area「新建分组」, or 移到分组 › 新建分组…
    *  which also moves `moveWorkspaceId` in): localized validation error or null. */
   onCreateGroup: (name: string, moveWorkspaceId?: string) => string | null;
+  /** Group header menu「移除分组」: ungroup only (members go back to
+   *  ungrouped, nothing on disk is deleted). */
+  onRemoveGroup: (groupId: string) => void;
   /** Archived workspaces for the sidebar's bottom 已归档 section. */
   archivedRepos: AiChatRepo[];
   /** 最近 section: chats across the visible workspaces, newest first. */
@@ -137,6 +141,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
         onReorderWorkspaces={onReorderWorkspaces}
         onDropWorkspaceToSection={onDropWorkspaceToSection}
         onCreateGroup={onCreateGroup}
+        onRemoveGroup={onRemoveGroup}
         onOpenSettings={handleOpenSettings}
         accountMenu={accountMenu}
         onClose={onClose}

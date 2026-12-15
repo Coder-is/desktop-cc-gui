@@ -190,6 +190,7 @@ export default function ChatPage() {
     handleReorderWorkspaces,
     handleDropWorkspaceToSection,
     handleCreateGroup,
+    handleRemoveGroup,
     handleNewWorktree,
     handleDeleteWorktree,
   } = useChatSidebar({
@@ -284,6 +285,7 @@ export default function ChatPage() {
         onReorderWorkspaces={handleReorderWorkspaces}
         onDropWorkspaceToSection={handleDropWorkspaceToSection}
         onCreateGroup={handleCreateGroup}
+        onRemoveGroup={handleRemoveGroup}
         onNewWorktree={handleNewWorktree}
         onDeleteWorktree={handleDeleteWorktree}
       />
