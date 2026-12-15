@@ -327,6 +327,13 @@ pub trait Engine: Send + Sync {
             .and_then(|mode| supported.iter().copied().find(|m| *m == mode))
             .unwrap_or(supported[0])
     }
+    /// Notices the CLI printed on stderr that the user should see even though
+    /// the run succeeded — a requested mode the CLI fell back from, say. Read
+    /// once from the captured stderr when the run ends; each one surfaces as a
+    /// non-terminal `warn`. Default: none (stderr only matters on failure).
+    fn stderr_warnings(&self, _stderr: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// 计划预览与人工审批能力(engine/plan_review.rs)。默认 Legacy:引擎
     /// 自身的原生计划入口保持既有行为。返回 Unavailable 时,显式 plan 请求
     /// 必须在发送前受控拒绝——计划审批是用户决策,auto/bypass、静默回退

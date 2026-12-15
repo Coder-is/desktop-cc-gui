@@ -51,3 +51,17 @@ export function classifyCliError(
 export function fallbackModel(modelIds: readonly string[], failing: string): string | null {
   return modelIds.find((id) => id && id !== failing) ?? null;
 }
+
+/**
+ * Antigravity (agy) ran 帮我批准 as `--mode auto`, but Google does not offer
+ * Auto to the signed-in account — measured on a Gemini API key channel such as
+ * ccpl: "warning: --mode auto is not available for this account; continuing in
+ * the default mode." The run went on as 自动 (accept-edits), so commands were
+ * denied instead of reviewed. Not an error: the banner says what happened and
+ * what to pick instead.
+ */
+const AGY_AUTO_MODE_UNAVAILABLE = /--mode auto is not available/i;
+
+export function isAgyAutoModeUnavailable(engine: string, message: string): boolean {
+  return engine === "agy" && AGY_AUTO_MODE_UNAVAILABLE.test(message);
+}

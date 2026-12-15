@@ -21,6 +21,13 @@ pub(crate) const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
 /// Google 的 agy 在打印模式下会自己打开浏览器走登录，一分钟后才报 auth timed out。
 const GEMINI_API_SETTINGS: &str = r#"{"modelProvider":"gemini"}"#;
 
+/// What agy 1.5.30 prints on stderr when `--mode auto` is not offered to the
+/// signed-in account (measured with a Gemini API key channel: "warning: --mode
+/// auto is not available for this account; continuing in the default mode.").
+/// The run goes on in the session's fallback mode — accept-edits under
+/// 帮我批准 (see `session_settings`) — where headless print denies commands.
+pub(crate) const AUTO_MODE_UNAVAILABLE: &str = "--mode auto is not available";
+
 /// 提取并规范化上下文窗口字段
 fn attach_context_window(mut usage: Value) -> Value {
     if usage.get("model_context_window").is_some() {
@@ -60,7 +67,23 @@ impl Engine for AgyEngine {
     }
 
     fn supported_permissions(&self) -> &'static [&'static str] {
-        &["auto", "plan", "bypass"]
+        // "smart"（帮我批准）is agy's own Auto mode: edits and safe commands
+        // run, commands that would leave the terminal sandbox go to its review
+        // agent first. Headless print mode cannot ask anyone, so whatever the
+        // review does not clear is denied. Google offers Auto per account and
+        // platform; where it is unavailable agy says so on stderr and runs the
+        // session's fallback mode, accept-edits (see `stderr_warnings`).
+        &["auto", "smart", "plan", "bypass"]
+    }
+
+    fn stderr_warnings(&self, stderr: &str) -> Vec<String> {
+        stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(AUTO_MODE_UNAVAILABLE))
+            .take(1)
+            .map(str::to_string)
+            .collect()
     }
 
     fn build_command(&self, req: &SendRequest, bin: &str) -> Result<BuiltCommand, String> {
@@ -98,6 +121,35 @@ pub(super) fn build_gemini_api_command(
     build(req, bin, true)
 }
 
+/// This run's `--settings` (inline JSON, never saved to the user's
+/// settings.json), or None when the run needs none — an official-login run in
+/// any mode but 帮我批准 leaves the user's own settings alone.
+///
+/// - Gemini API key channel: `modelProvider: gemini` (see [`GEMINI_API_SETTINGS`]).
+/// - 帮我批准 (`--mode auto`): `agentMode: accept-edits` as the mode agy falls
+///   back to where Google does not offer Auto to the account ("continuing in
+///   the default mode"). Without it the fallback is the strict default mode,
+///   where headless print denies every edit as well as every command — worse
+///   than 自动. The explicit `--mode auto` flag still selects Auto wherever it
+///   is available.
+fn session_settings(gemini_api: bool, permission: &str) -> Option<String> {
+    let mut settings = serde_json::Map::new();
+    if gemini_api {
+        settings.insert("modelProvider".into(), Value::String("gemini".into()));
+    }
+    if permission == "smart" {
+        settings.insert("agentMode".into(), Value::String("accept-edits".into()));
+    }
+    if settings.is_empty() {
+        return None;
+    }
+    if settings.len() == 1 && gemini_api {
+        // Byte-identical to what earlier versions passed for the channel.
+        return Some(GEMINI_API_SETTINGS.to_string());
+    }
+    Some(Value::Object(settings).to_string())
+}
+
 fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand, String> {
     let mut cmd = command_for_binary(bin);
     cmd.arg("--output-format");
@@ -106,22 +158,29 @@ fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand,
     cmd.arg("--print-timeout");
     cmd.arg("60m");
     cmd.arg("--disable-slash-commands");
-    if gemini_api {
+    let permission = AgyEngine.resolve_permission(req.permission.as_deref());
+    if let Some(settings) = session_settings(gemini_api, permission) {
         cmd.arg("--settings");
-        cmd.arg(GEMINI_API_SETTINGS);
+        cmd.arg(settings);
+    }
+    if gemini_api {
         // 两个都在时 agy 提示「Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY.」：
         // 用户环境里留着自己的 GOOGLE_API_KEY 会盖过渠道的令牌。这次运行只用渠道的 Key（渠道自己
         // 写了 GOOGLE_API_KEY 的话，随后注入的渠道环境照样加回来）。
         cmd.env_remove("GOOGLE_API_KEY");
     }
 
-    match AgyEngine.resolve_permission(req.permission.as_deref()) {
+    match permission {
         "bypass" => {
             cmd.arg("--dangerously-skip-permissions");
         }
         "plan" => {
             cmd.arg("--mode");
             cmd.arg("plan");
+        }
+        "smart" => {
+            cmd.arg("--mode");
+            cmd.arg("auto");
         }
         _ => {
             cmd.arg("--mode");
@@ -415,6 +474,52 @@ mod tests {
         let bypass = argv(&req(Some("bypass")));
         assert!(bypass.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(!bypass.contains(&"--mode".to_string()));
+    }
+
+    /// 帮我批准 = agy's Auto mode, with accept-edits as the session-only
+    /// fallback for accounts Google does not offer Auto to.
+    #[test]
+    fn smart_runs_auto_mode_and_falls_back_to_accept_edits() {
+        let args = argv(&req(Some("smart")));
+        assert!(args.windows(2).any(|w| w == ["--mode", "auto"]), "{args:?}");
+        assert!(!args.contains(&"--dangerously-skip-permissions".to_string()));
+        let settings = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("smart carries its fallback mode");
+        let parsed: Value = serde_json::from_str(&args[settings + 1]).unwrap();
+        assert_eq!(parsed, serde_json::json!({ "agentMode": "accept-edits" }));
+
+        // On a Gemini API key channel both settings travel in one flag.
+        let built = build_gemini_api_command(&req(Some("smart")), "agy").unwrap();
+        let args: Vec<String> = built
+            .command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
+        let settings = args.iter().position(|a| a == "--settings").unwrap();
+        let parsed: Value = serde_json::from_str(&args[settings + 1]).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({ "agentMode": "accept-edits", "modelProvider": "gemini" })
+        );
+        assert!(args.windows(2).any(|w| w == ["--mode", "auto"]));
+        assert!(AgyEngine.supported_permissions().contains(&"smart"));
+    }
+
+    #[test]
+    fn auto_mode_fallback_notice_is_surfaced_once_and_nothing_else_is() {
+        let stderr = "warning: --mode auto is not available for this account; continuing in the default mode.\n\
+                      warning: --mode auto is not available for this account; continuing in the default mode.\n\
+                      jetski: some other diagnostic";
+        assert_eq!(
+            AgyEngine.stderr_warnings(stderr),
+            vec!["warning: --mode auto is not available for this account; continuing in the default mode."]
+        );
+        assert!(AgyEngine.stderr_warnings("jetski: no output produced").is_empty());
+        assert!(AgyEngine.stderr_warnings("").is_empty());
     }
 
     #[test]

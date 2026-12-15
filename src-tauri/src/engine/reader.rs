@@ -1539,6 +1539,21 @@ pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
             Value::String(format!("engine stderr: {stderr_tail}")),
         );
     }
+    // A run that went fine can still have printed a notice the user needs —
+    // agy running the default mode because `--mode auto` is not offered to the
+    // account. Never on a failed run: its own error (or the whole tail above)
+    // is what the banner must keep showing.
+    if !failed && !state.saw_error {
+        for warning in ctx.engine_impl.stderr_warnings(&stderr_tail) {
+            state.push(
+                &ctx.core.sink,
+                &ctx.core.run_id,
+                &ctx.core.engine_id,
+                "warn",
+                Value::String(warning),
+            );
+        }
+    }
 
     if !state.saw_done && !state.saw_error && !state.awaiting_followup {
         let killed = ctx.killed.load(std::sync::atomic::Ordering::SeqCst);

@@ -79,6 +79,20 @@ afterEach(() => {
 });
 
 describe("SessionErrorBanner", () => {
+  it("explains an Antigravity 帮我批准 run that fell back from Auto mode", async () => {
+    const notice = "warning: --mode auto is not available for this account; continuing in the default mode.";
+    await render(notice, "agy");
+    const text = container.textContent ?? "";
+    expect(text).toContain(i18n.t("chat.agyAutoModeUnavailable"));
+    // The CLI's own words stay available.
+    expect(text).toContain(notice);
+    // Not a Codex/version problem: no version probe, no update button.
+    expect(refreshCliVersion).not.toHaveBeenCalled();
+    // The same line from another engine is shown as-is.
+    await render(notice, "codex");
+    expect(container.textContent).not.toContain(i18n.t("chat.agyAutoModeUnavailable"));
+  });
+
   it("restates an outdated-Codex rejection with the update as the way out", async () => {
     setStatus(status());
     await render(CODEX_ERROR);

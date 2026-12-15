@@ -7,7 +7,12 @@ import type { EngineId } from "@/features/settings/providers";
 import { refreshCliVersion, useCliVersionStatuses } from "@/features/settings/useCliVersionStatus";
 import { isWeb } from "@/lib/platform";
 import { cx } from "@/utils/cx";
-import { classifyCliError, fallbackModel, versionNumber } from "../cli-error-hint";
+import {
+  classifyCliError,
+  fallbackModel,
+  isAgyAutoModeUnavailable,
+  versionNumber,
+} from "../cli-error-hint";
 import { useChatStore } from "../store";
 import { ErrorBanner } from "./ErrorBanner";
 
@@ -74,6 +79,17 @@ export function SessionErrorBanner({
   }, [hintKind, message, engine]);
 
   if (!hint) {
+    // agy fell back from 帮我批准 (Auto mode not offered to this account):
+    // say so in plain words; the CLI's own line stays under 详细信息.
+    if (isAgyAutoModeUnavailable(engine, message)) {
+      return (
+        <ErrorBanner
+          className={className}
+          message={`${t("chat.agyAutoModeUnavailable")}\n${t("chat.cliErrorDetails")}：${message}`}
+          onDismiss={onDismiss}
+        />
+      );
+    }
     return <ErrorBanner className={className} message={message} onDismiss={onDismiss} />;
   }
 

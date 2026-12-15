@@ -14,7 +14,9 @@ export const COMPOSER_PERMISSIONS: ComposerPermissionOption[] = [
     icon: Gauge,
   },
   {
-    // Claude only: the CLI's auto mode, which asks only for risky calls.
+    // 帮我批准: the CLI's own review decides (Claude's auto mode, Codex's
+    // auto_review subagent, Antigravity's Auto mode). Engines that cannot
+    // honor it leave it out of EngineInfo.permissions and it greys out.
     id: "smart",
     labelKey: "permissionSmart",
     descriptionKey: "permissionSmartDesc",

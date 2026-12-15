@@ -391,7 +391,10 @@ impl Engine for CodexEngine {
         true
     }
     fn supported_permissions(&self) -> &'static [&'static str] {
-        &["auto", "manual", "bypass", "plan"]
+        // "smart"（帮我批准）: the model may ask to leave the sandbox, and
+        // Codex's own review subagent (`approvals_reviewer = auto_review`)
+        // decides each ask — low risk runs, risky is refused.
+        &["auto", "smart", "manual", "bypass", "plan"]
     }
 
     /// 人工计划审批走 next_turn 生命周期(turn/start collaborationMode.plan
@@ -452,6 +455,19 @@ impl Engine for CodexEngine {
             "manual" => {
                 cmd.arg("-c");
                 cmd.arg("sandbox_mode=\"read-only\"");
+            }
+            // 帮我批准: same sandbox as auto, but the model may ask to run
+            // outside it, and each ask goes to Codex's review subagent instead
+            // of a person (exec has nobody to ask).
+            "smart" => {
+                for value in [
+                    "sandbox_mode=\"workspace-write\"",
+                    "approval_policy=\"on-request\"",
+                    "approvals_reviewer=\"auto_review\"",
+                ] {
+                    cmd.arg("-c");
+                    cmd.arg(value);
+                }
             }
             _ => {
                 cmd.arg("-c");
@@ -841,6 +857,33 @@ mod tests {
             }
             other => panic!("codex must declare typed next_turn plan approval, got {other:?}"),
         }
+    }
+
+    /// 帮我批准 on the exec/WSL fallback: approvals go to Codex's own review
+    /// subagent through config overrides, since exec has nobody to ask.
+    #[test]
+    fn exec_path_routes_smart_asks_to_the_review_subagent() {
+        let mut req = base_req();
+        req.permission = Some("smart".into());
+        let args = argv(&req);
+        let configs: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        for expected in [
+            "sandbox_mode=\"workspace-write\"",
+            "approval_policy=\"on-request\"",
+            "approvals_reviewer=\"auto_review\"",
+        ] {
+            assert!(configs.contains(&expected), "{expected} missing from {args:?}");
+        }
+        assert!(!args.iter().any(|a| a.contains("dangerously")), "{args:?}");
+
+        // Every other mode keeps approvals off: nobody would answer them.
+        req.permission = Some("auto".into());
+        let auto = argv(&req);
+        assert!(!auto.iter().any(|a| a.contains("approval")), "{auto:?}");
     }
 
     /// exec/WSL fallback 没有 collaborationMode 协议:显式 plan 请求必须
