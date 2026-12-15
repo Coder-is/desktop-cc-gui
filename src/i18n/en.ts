@@ -348,6 +348,8 @@ export const en: Messages = {
     cliErrorResend: "Resend",
     cliErrorDetails: "Details",
     cliErrorHideDetails: "Hide details",
+    agyEffortUnavailable: "Antigravity's {{model}} has no \"{{effort}}\" reasoning level. Available: {{available}}.",
+    agyEffortSwitch: "Use {{effort}}",
     agyAutoModeUnavailable: "Antigravity's Auto mode is not available for this account, so \"Approve for me\" ran as \"Auto\" this time: edits go through, commands are refused. To run commands, pick \"Bypass all\". Auto mode is offered only to some Google accounts (not to API-key channels such as ccpl).",
     sendBlockedNoSession: "Start a session in the sidebar before sending",
     sendBlockedNoEngine: "No CLI is enabled, so sending is unavailable",

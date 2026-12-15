@@ -15,9 +15,11 @@ vi.mock("@/features/settings/CliLifecycleDialogHost", () => ({
   requestCliLifecycle: (engine: string) => requestCliLifecycle(engine),
 }));
 const setModel = vi.fn(async () => {});
+const setEffort = vi.fn(async (_engine: string, _effort: string) => {});
 const resendLastUser = vi.fn(async () => {});
 vi.mock("../store", () => ({
-  useChatStore: (select: (s: unknown) => unknown) => select({ setModel, resendLastUser }),
+  useChatStore: (select: (s: unknown) => unknown) =>
+    select({ setModel, setEffort, resendLastUser }),
 }));
 // Desktop: the banner may offer to install / update the CLI.
 vi.mock("@/lib/transport", () => ({ isWeb: false }));
@@ -69,6 +71,7 @@ beforeEach(() => {
   refreshCliVersion.mockClear();
   requestCliLifecycle.mockClear();
   setModel.mockClear();
+  setEffort.mockClear();
   resendLastUser.mockClear();
   onDismiss.mockClear();
 });
@@ -79,6 +82,21 @@ afterEach(() => {
 });
 
 describe("SessionErrorBanner", () => {
+  it("offers the model's top reasoning level when agy refuses the chosen one", async () => {
+    // The exact line agy 1.5.30 prints (measured): a model newer than the
+    // send path's table can still land here.
+    const refusal =
+      'invalid model selection (--model "gemini-4-carbon" --effort "max"): gemini-4-carbon has no "max" effort (available: low, medium, high)';
+    await render(refusal, "agy");
+    expect(container.textContent).toContain(
+      i18n.t("chat.agyEffortUnavailable", { model: "gemini-4-carbon", effort: "max", available: "low / medium / high" }),
+    );
+    expect(refreshCliVersion).not.toHaveBeenCalled();
+    await act(async () => button(i18n.t("chat.agyEffortSwitch", { effort: "high" }))!.click());
+    expect(setEffort).toHaveBeenCalledWith("agy", "high");
+    expect(onDismiss).toHaveBeenCalled();
+  });
+
   it("explains an Antigravity 帮我批准 run that fell back from Auto mode", async () => {
     const notice = "warning: --mode auto is not available for this account; continuing in the default mode.";
     await render(notice, "agy");

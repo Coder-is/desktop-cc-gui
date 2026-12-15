@@ -335,6 +335,8 @@ export const zh = {
     cliErrorResend: "重新发送",
     cliErrorDetails: "详细信息",
     cliErrorHideDetails: "收起详细信息",
+    agyEffortUnavailable: "反重力的 {{model}} 没有「{{effort}}」推理档，可选：{{available}}。",
+    agyEffortSwitch: "改成 {{effort}}",
     agyAutoModeUnavailable: "当前反重力账号用不了 Auto 模式，「帮我批准」这次按「自动」运行：改文件照常，命令会被拒绝。要跑命令请改用「全部跳过」。Auto 模式只对部分 Google 账号开放（ccpl 这类 API Key 渠道没有）。",
     sendBlockedNoSession: "先在侧栏新建一个会话，才能发送消息",
     sendBlockedNoEngine: "还没有启用任何 CLI，暂时无法发送",

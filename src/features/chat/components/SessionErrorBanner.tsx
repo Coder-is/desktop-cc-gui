@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/base/buttons/button";
 import { CLI_DISPLAY_NAMES } from "@/components/foundations/icons/engine-brands";
@@ -8,6 +8,7 @@ import { refreshCliVersion, useCliVersionStatuses } from "@/features/settings/us
 import { isWeb } from "@/lib/platform";
 import { cx } from "@/utils/cx";
 import {
+  agyEffortUnavailable,
   classifyCliError,
   fallbackModel,
   isAgyAutoModeUnavailable,
@@ -19,6 +20,65 @@ import { ErrorBanner } from "./ErrorBanner";
 /** A version older than this is re-checked before the banner concludes
  *  "needs an update" or "your plan cannot use it". */
 const FRESH_STATUS_MS = 10 * 60 * 1000;
+
+/** The recognized-error layout without the CLI version machinery: the plain
+ *  explanation, its actions, and (when given) the CLI's own words folded
+ *  under 详细信息. */
+function HintAlert({
+  text,
+  details,
+  onDismiss,
+  className,
+  children,
+}: {
+  text: string;
+  details?: string;
+  onDismiss: () => void;
+  className?: string;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [showDetails, setShowDetails] = useState(false);
+  return (
+    <div
+      role="alert"
+      className={cx(
+        "flex min-w-0 shrink-0 flex-col gap-2 rounded-lg border border-border-error-default bg-background-tertiary-error px-3 py-2 text-body-regular",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        <span className="min-w-0 flex-1 text-text-error-primary">{text}</span>
+        <button
+          type="button"
+          aria-label={t("common.close")}
+          onClick={onDismiss}
+          className="shrink-0 cursor-pointer rounded p-0.5 text-text-error-primary hover:bg-background-tertiary-hover"
+        >
+          ×
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {children}
+        {details && (
+          <button
+            type="button"
+            aria-expanded={showDetails}
+            onClick={() => setShowDetails((open) => !open)}
+            className="cursor-pointer rounded px-1 text-caption-1-regular text-text-tertiary underline-offset-2 hover:underline"
+          >
+            {showDetails ? t("chat.cliErrorHideDetails") : t("chat.cliErrorDetails")}
+          </button>
+        )}
+      </div>
+      {details && showDetails && (
+        <pre className="max-h-32 min-w-0 overflow-y-auto overscroll-contain whitespace-pre-wrap break-all text-caption-1-regular text-text-secondary">
+          {details}
+        </pre>
+      )}
+    </div>
+  );
+}
 
 /**
  * The session error banner. Errors the app recognizes (cli-error-hint.ts) are
@@ -52,6 +112,7 @@ export function SessionErrorBanner({
   const canManageCli = !isWeb;
   const currentVersion = versionNumber(status?.localVersion);
   const setModel = useChatStore((s) => s.setModel);
+  const setEffort = useChatStore((s) => s.setEffort);
   const resendLastUser = useChatStore((s) => s.resendLastUser);
   const [showDetails, setShowDetails] = useState(false);
   // The CLI version the error was raised under. Once the CLI changes (updated
@@ -79,6 +140,33 @@ export function SessionErrorBanner({
   }, [hintKind, message, engine]);
 
   if (!hint) {
+    // agy refused a reasoning level the model does not have (a model newer
+    // than the send path's table): name the levels it has and offer the top one.
+    const effortHint = agyEffortUnavailable(engine, message);
+    if (effortHint) {
+      const top = effortHint.available[effortHint.available.length - 1];
+      return (
+        <HintAlert
+          className={className}
+          text={t("chat.agyEffortUnavailable", {
+            model: effortHint.model,
+            effort: effortHint.effort,
+            available: effortHint.available.join(" / "),
+          })}
+          onDismiss={onDismiss}
+        >
+          <Button
+            size="xs"
+            onClick={() => {
+              void setEffort(engine, top);
+              onDismiss();
+            }}
+          >
+            {t("chat.agyEffortSwitch", { effort: top })}
+          </Button>
+        </HintAlert>
+      );
+    }
     // agy fell back from 帮我批准 (Auto mode not offered to this account):
     // say so in plain words; the CLI's own line stays under 详细信息.
     if (isAgyAutoModeUnavailable(engine, message)) {

@@ -316,6 +316,8 @@ export const ko: Messages = {
     cliErrorResend: "다시 보내기",
     cliErrorDetails: "자세히",
     cliErrorHideDetails: "자세히 닫기",
+    agyEffortUnavailable: "Antigravity의 {{model}}에는 \"{{effort}}\" 추론 단계가 없습니다. 사용 가능: {{available}}.",
+    agyEffortSwitch: "{{effort}}(으)로 변경",
     agyAutoModeUnavailable: "현재 Antigravity 계정에서는 Auto 모드를 쓸 수 없어 \"대신 승인\"이 이번에는 \"자동\"으로 실행되었습니다. 파일 수정은 진행되지만 명령은 거부됩니다. 명령을 실행하려면 \"모두 우회\"를 선택하세요. Auto 모드는 일부 Google 계정에서만 제공됩니다(ccpl 같은 API 키 채널은 제외).",
     sendBlockedNoSession: "보내기 전에 사이드바에서 세션을 시작하세요",
     sendBlockedNoEngine: "활성화된 CLI가 없어 보낼 수 없습니다",

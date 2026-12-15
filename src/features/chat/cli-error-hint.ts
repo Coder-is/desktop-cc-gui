@@ -1,4 +1,5 @@
 import type { CliVersionStatus } from "@/lib/ipc";
+import { EFFORT_LEVELS, type EffortLevel } from "@/components/application/ai-chat/effort-levels";
 
 /**
  * Turns a CLI error the user cannot act on into one they can. The case this
@@ -64,4 +65,31 @@ const AGY_AUTO_MODE_UNAVAILABLE = /--mode auto is not available/i;
 
 export function isAgyAutoModeUnavailable(engine: string, message: string): boolean {
   return engine === "agy" && AGY_AUTO_MODE_UNAVAILABLE.test(message);
+}
+
+/**
+ * agy refused a reasoning level the chosen model does not have:
+ *   invalid model selection (--model "gemini-4-carbon" --effort "max"):
+ *   gemini-4-carbon has no "max" effort (available: low, medium, high)
+ * The send path translates the slider's level for every model agy 1.5.30
+ * lists (agy.rs `MODEL_EFFORTS`), so this is a model newer than that table.
+ * `available` keeps the app's levels only, lowest first.
+ */
+const AGY_EFFORT_UNAVAILABLE =
+  /(\S+) has no ["'“”]?([\w-]+)["'“”]? effort \(available: ([^)]+)\)/i;
+
+export interface AgyEffortHint {
+  model: string;
+  effort: string;
+  available: EffortLevel[];
+}
+
+export function agyEffortUnavailable(engine: string, message: string): AgyEffortHint | null {
+  if (engine !== "agy") return null;
+  const match = AGY_EFFORT_UNAVAILABLE.exec(message);
+  if (!match) return null;
+  const listed = match[3].split(",").map((level) => level.trim().toLowerCase());
+  const available = EFFORT_LEVELS.filter((level) => listed.includes(level));
+  if (available.length === 0) return null;
+  return { model: match[1], effort: match[2], available };
 }

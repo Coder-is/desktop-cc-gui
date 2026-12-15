@@ -260,14 +260,65 @@ fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand,
 }
 
 /// `--effort` only when the request names one and the model slug does not
-/// already encode it (`gemini-3.8-flash-high`). The requested string is passed
-/// through unchanged.
-fn effort_flag<'a>(requested: Option<&'a str>, model: &str) -> Option<&'a str> {
+/// already encode it (`gemini-3.8-flash-high`), translated to a level the
+/// model accepts (see [`supported_effort`]).
+fn effort_flag(requested: Option<&str>, model: &str) -> Option<String> {
     let effort = requested.map(str::trim).filter(|e| !e.is_empty())?;
     if model_encodes_effort(model) {
         return None;
     }
-    Some(effort)
+    Some(supported_effort(effort, model))
+}
+
+/// The app's six levels, lowest first (the composer's effort slider).
+const EFFORT_ORDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+/// Levels each agy model accepts, as agy 1.5.30 lists them ("Gemini 4 Neon
+/// (High)", "(XHigh)", "(Medium)", "(Low)", … — printed for an invalid
+/// selection) and as it enforces them: `gemini-4-carbon --effort max` fails
+/// with `has no "max" effort (available: low, medium, high)`, and no model
+/// accepts the app's `ultra` (`valid: none, low, medium, high, xhigh, max`).
+const MODEL_EFFORTS: &[(&str, &[&str])] = &[
+    ("gemini-4-neon", &["low", "medium", "high", "xhigh"]),
+    ("gemini-4-hydrogen", &["low", "medium", "high", "xhigh"]),
+    ("gemini-4-carbon", &["low", "medium", "high"]),
+    ("gemini-4-argon", &["low", "medium", "high"]),
+    ("gemini-3.8-flash", &["low", "medium", "high"]),
+    ("gemini-3.7-flash", &["low", "medium", "high"]),
+    ("gemini-3.6-flash", &["low", "medium", "high"]),
+    ("gemini-3.1-pro", &["low", "high"]),
+];
+
+/// The level to send for `requested` on `model`: a listed model gets its
+/// highest level not above the request (the lowest it has when the request is
+/// below all of them) — "ultra" means "as much as this model does". A model
+/// the table does not know keeps the request, except `ultra`, which no agy
+/// model accepts and becomes agy's own top level `max`; a mismatch left after
+/// that surfaces as agy's own error. A value outside the app's six levels is
+/// passed through for agy to judge.
+fn supported_effort(requested: &str, model: &str) -> String {
+    let Some(rank) = EFFORT_ORDER.iter().position(|level| *level == requested) else {
+        return requested.to_string();
+    };
+    let base = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .trim()
+        .to_ascii_lowercase();
+    let Some((_, levels)) = MODEL_EFFORTS.iter().find(|(id, _)| *id == base) else {
+        let effort = if requested == "ultra" { "max" } else { requested };
+        return effort.to_string();
+    };
+    let rank_of = |level: &str| EFFORT_ORDER.iter().position(|l| *l == level);
+    levels
+        .iter()
+        .copied()
+        .rev()
+        .find(|level| rank_of(*level).is_some_and(|r| r <= rank))
+        .or_else(|| levels.first().copied())
+        .map(str::to_string)
+        .unwrap_or_else(|| requested.to_string())
 }
 
 fn model_encodes_effort(model: &str) -> bool {
@@ -591,6 +642,47 @@ mod tests {
         request.effort = Some("xhigh".into());
         let args = argv(&request);
         assert!(args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+    }
+
+    /// The user's case: the slider's `ultra` reached agy as-is and every model
+    /// refused it ("invalid --effort \"ultra\""). Each model now gets the
+    /// highest level it has, per agy 1.5.30's own list.
+    #[test]
+    fn effort_is_translated_to_a_level_the_model_has() {
+        let effort_for = |model: &str, effort: &str| {
+            let mut request = req(Some("auto"));
+            request.model = Some(model.into());
+            request.effort = Some(effort.into());
+            let args = argv(&request);
+            args.iter()
+                .position(|a| a == "--effort")
+                .map(|i| args[i + 1].clone())
+        };
+        let some = |level: &str| Some(level.to_string());
+        // Neon / Hydrogen top out at xhigh.
+        assert_eq!(effort_for("gemini-4-neon", "ultra"), some("xhigh"));
+        assert_eq!(effort_for("gemini-4-neon", "max"), some("xhigh"));
+        assert_eq!(effort_for("gemini-4-neon", "xhigh"), some("xhigh"));
+        assert_eq!(effort_for("gemini-4-hydrogen", "ultra"), some("xhigh"));
+        assert_eq!(effort_for("gemini-4-neon", "medium"), some("medium"));
+        // Carbon / Argon top out at high.
+        assert_eq!(effort_for("gemini-4-carbon", "ultra"), some("high"));
+        assert_eq!(effort_for("gemini-4-carbon", "xhigh"), some("high"));
+        assert_eq!(effort_for("gemini-4-argon", "low"), some("low"));
+        // 3.1 Pro has no medium: the nearest level below the request.
+        assert_eq!(effort_for("gemini-3.1-pro", "medium"), some("low"));
+        assert_eq!(effort_for("gemini-3.1-pro", "ultra"), some("high"));
+        // The Flash family tops out at high (bare id; a suffixed slug sends none).
+        assert_eq!(effort_for("gemini-3.8-flash", "ultra"), some("high"));
+        // Ids are matched case-insensitively.
+        assert_eq!(effort_for("Gemini-4-Neon", "ultra"), some("xhigh"));
+        // A model the table does not know keeps its level, but never `ultra`.
+        assert_eq!(effort_for("gemini-9-future", "ultra"), some("max"));
+        assert_eq!(effort_for("gemini-9-future", "xhigh"), some("xhigh"));
+        // Not one of the app's levels: agy judges it.
+        assert_eq!(effort_for("gemini-4-neon", "turbo"), some("turbo"));
+        // An effort-suffixed slug still carries no flag.
+        assert_eq!(effort_for("gemini-3.8-flash-high", "ultra"), None);
     }
 
     #[test]
