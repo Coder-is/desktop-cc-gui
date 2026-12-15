@@ -15,6 +15,8 @@ import { ipc, worktreeMetaOf, type SessionMeta, type Workspace } from "@/lib/ipc
 import { isWeb, pickDirectories } from "@/lib/platform";
 import { recentPointerAnchor } from "@/lib/pointer-anchor";
 import { parseDraftSessionKey, sessionKey, useChatStore, sortedWorkspaceGroups } from "./store";
+import { parseNativeKey } from "./store/session-links";
+import { engineName } from "./store/engine-handoff";
 import { claudeResumeCommand } from "./claude-resume-command";
 import { dismissCenterSurfaces } from "./center-surfaces";
 import { focusComposerWhenVisible } from "./focus-composer";
@@ -50,7 +52,7 @@ export function useChatSidebar({
   setDialog: (dialog: ChatPageDialog) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const { active, openTabs, workspaces, sessions, threadLimit, workspaceGroups, workspaceAliases, archivedWorkspaces, unseen } = useChatStore(
+  const { active, openTabs, workspaces, sessions, threadLimit, workspaceGroups, workspaceAliases, archivedWorkspaces, unseen, sessionLinks } = useChatStore(
     useShallow((s) => ({
       active: s.active,
       openTabs: s.openTabs,
@@ -61,8 +63,25 @@ export function useChatSidebar({
       workspaceAliases: s.workspaceAliases,
       archivedWorkspaces: s.archivedWorkspaces,
       unseen: s.unseen,
+      sessionLinks: s.sessionLinks,
     })),
   );
+  // 换引擎接着聊：原来的对话在侧栏行尾标出它在哪个引擎接着聊（同一个对话有多次接续时取最近的）。
+  const continuedById = useMemo(() => {
+    const latest = new Map<string, { engine: string; cutAt: number }>();
+    for (const [key, link] of Object.entries(sessionLinks)) {
+      const next = parseNativeKey(key);
+      if (!next) continue;
+      const sourceId = `${link.source.engine}/${link.source.sessionId}`;
+      const current = latest.get(sourceId);
+      if (!current || link.cutAt > current.cutAt) latest.set(sourceId, { engine: next.engine, cutAt: link.cutAt });
+    }
+    const out = new Map<string, { engine: string; label: string }>();
+    for (const [id, { engine }] of latest) {
+      out.set(id, { engine, label: t("chat.threadContinuedIn", { engine: engineName(engine) }) });
+    }
+    return out;
+  }, [sessionLinks, t]);
   // Store actions are stable references — one shallow subscription for all.
   const { selectSession, reloadSession, startNewChat, addWorkspaces, reorderWorkspaces, setWorkspacePinned, pinSession, archiveSession, setWorkspaceArchived, assignWorkspaceGroup, createWorkspaceGroup, focusTab, closeTab } =
     useChatStore(
@@ -194,6 +213,7 @@ export function useChatSidebar({
                 streaming: streamingById.get(`${s.engine}/${s.sessionId}`) ?? false,
                 retrying: retryingById.get(`${s.engine}/${s.sessionId}`) ?? false,
                 unseen: unseen[`${s.engine}/${s.sessionId}`] ?? false,
+                continuedIn: continuedById.get(`${s.engine}/${s.sessionId}`),
               },
             ];
           }),
@@ -201,7 +221,7 @@ export function useChatSidebar({
       };
     };
     return parentWorkspaces.map((w) => buildRepo(w, w.id === firstWorkspace?.id));
-  }, [parentWorkspaces, childrenByParent, workspaceGroups, workspaceAliases, sessions, draftTabs, threadLimit, threadStreaming, threadRetrying, unseen, i18n.language, uiHooks, t]);
+  }, [parentWorkspaces, childrenByParent, workspaceGroups, workspaceAliases, sessions, draftTabs, threadLimit, threadStreaming, threadRetrying, unseen, continuedById, i18n.language, uiHooks, t]);
   // 工作区二级分类: bucket repos by their workspace's group assignment.
   // Ungrouped repos come first (no header), then groups in settings order.
   // Empty groups stay in the tree — the sidebar renders them like populated
@@ -279,12 +299,13 @@ export function useChatSidebar({
           retrying: threadRetrying[i] ?? false,
           unseen: unseen[id] ?? false,
           workspaceLabel,
+          continuedIn: continuedById.get(id),
         },
       });
     });
     rows.sort((a, b) => b.updatedAt - a.updatedAt);
     return rows.map((row) => row.thread);
-  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, i18n.language]);
+  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, continuedById, i18n.language]);
 
   /** 「添加工作区」：选目录并登记（对话框支持一次多选多个文件夹，逐个登记，
    *  单个失败不影响其余）。返回首个登记成功的路径（取消 / web 模式 / 全部失败

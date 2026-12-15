@@ -52,6 +52,8 @@ vi.mock("@/lib/ipc", () => ({
     updateAppSettings: vi.fn(async () => {}),
     rescanSessions: vi.fn(async () => {}),
     getCliConfig: vi.fn(async () => null),
+    writeHandoffTranscript: vi.fn(async (id: string) => `/app-home/handoff/${id}.md`),
+    deleteHandoffTranscript: vi.fn(async () => {}),
   },
 }));
 vi.mock("@/lib/events", () => ({
@@ -91,6 +93,7 @@ function resetStore() {
     createdSessionKeys: {},
     sessionContributions: {},
     pendingRuntimeSwitch: null,
+    sessionLinks: {},
   });
 }
 
@@ -2167,17 +2170,24 @@ describe("workspace default engine", () => {
   });
 });
 
-// 有记录的对话里换引擎：开一个新引擎的新对话（原对话留着），草稿跟过去；
-// 新对话第一条消息带上原对话最近几轮当背景，之后的消息不再带。
+// 有记录的对话里换引擎：同一个窗口接着聊。原标签页原地换成新引擎的待发会话，记下它接在原会话后面；
+// 草稿跟过去；新引擎第一条消息带上前面整段（Claude / Codex 另写一份前文记录文件），之后不再带。
 describe("switching engine inside a conversation with history", () => {
-  beforeEach(resetStore);
+  beforeEach(() => {
+    resetStore();
+    vi.mocked(ipc.writeHandoffTranscript).mockClear();
+    vi.mocked(ipc.loadSessionPage).mockClear();
+  });
 
-  it("opens a new conversation on the picked engine and carries the recent turns once", async () => {
-    const codexTab = { engine: "codex", sessionId: "s-codex", workspacePath: WS };
-    const codexKey = sessionKey("codex", "s-codex", WS);
+  const codexTab = { engine: "codex", sessionId: "s-codex", workspacePath: WS };
+  const codexKey = sessionKey("codex", "s-codex", WS);
+  const pendingClaudeKey = sessionKey("claude", null, WS);
+  const otherTab = { engine: "omp", sessionId: "s-other", workspacePath: WS };
+
+  function seedCodexConversation() {
     useChatStore.setState({
       activeEngine: "codex",
-      openTabs: [codexTab],
+      openTabs: [otherTab, codexTab],
       active: codexTab,
       bySession: {
         [codexKey]: {
@@ -2185,35 +2195,185 @@ describe("switching engine inside a conversation with history", () => {
           messages: [
             { seq: 1, role: "user", text: "你是什么模型", ts: null },
             { seq: 2, role: "thinking", text: "内部思考，不该带", ts: null },
-            { seq: 3, role: "assistant", text: "我是 Codex，基于 OpenAI 的 GPT-6 模型。", ts: null },
+            { seq: 3, role: "tool", text: "Bash", ts: null, args: { command: "ls" }, result: "a.ts\nb.ts" },
+            { seq: 4, role: "assistant", text: "我是 Codex，基于 OpenAI 的 GPT-6 模型。", ts: null },
           ],
         },
       },
       drafts: { [codexKey]: "你能做什么" },
     });
+  }
+
+  it("continues in the same tab and hands the whole conversation over once", async () => {
+    seedCodexConversation();
 
     useChatStore.getState().setActiveEngine("claude");
     let s = useChatStore.getState();
+    // 原地换：标签页数量和位置不变，原会话不再单独占一个标签页。
+    expect(s.openTabs).toEqual([otherTab, { engine: "claude", sessionId: null, workspacePath: WS }]);
     expect(s.active).toMatchObject({ engine: "claude", sessionId: null, workspacePath: WS });
-    expect(s.openTabs.some((t) => t.engine === "codex" && t.sessionId === "s-codex")).toBe(true);
+    expect(s.activeEngine).toBe("claude");
+    expect(s.sessionLinks[pendingClaudeKey]).toMatchObject({
+      source: { engine: "codex", sessionId: "s-codex", workspacePath: WS },
+    });
+    expect(JSON.parse(localStorage.getItem("ccgui-next.sessionLinks:v1")!)).toHaveProperty(pendingClaudeKey);
     expect(s.pendingRuntimeSwitch).toMatchObject({ sourceEngine: "codex", sourceSessionId: "s-codex", targetEngine: "claude" });
-    expect(s.drafts[sessionKey("claude", null, WS)]).toBe("你能做什么");
+    expect(s.drafts[pendingClaudeKey]).toBe("你能做什么");
     expect(s.drafts[codexKey]).toBeUndefined();
 
+    // 这两次发送都还没拿到原生 id（关系留在待发键上）；别的用例可能改过默认返回值。
+    vi.mocked(ipc.sendMessage)
+      .mockResolvedValueOnce({ runId: "run-a", sessionId: null })
+      .mockResolvedValueOnce({ runId: "run-b", sessionId: null });
     await useChatStore.getState().send("你能做什么", []);
     const first = vi.mocked(ipc.sendMessage).mock.calls.at(-1)![0];
     expect(first).toMatchObject({ engine: "claude", sessionId: null, prompt: "你能做什么" });
+    // 前文记录文件：原话 + 工具摘要，思考不带。
+    expect(ipc.writeHandoffTranscript).toHaveBeenCalledTimes(1);
+    const [fileId, transcript] = vi.mocked(ipc.writeHandoffTranscript).mock.calls[0];
+    expect(fileId).toMatch(/^[0-9a-f-]+$/);
+    expect(transcript).toContain("你是什么模型");
+    expect(transcript).toContain("- 工具 `Bash`：ls");
+    expect(transcript).not.toContain("内部思考");
+    // 隐藏背景：原话 + 文件路径，不带工具输出。
     const handoff = first.promptContributions.find((c) => c.id === "ccgui:engine-handoff");
     expect(handoff?.placement).toBe("system-tail");
     expect(handoff?.content).toContain("用户：你是什么模型");
     expect(handoff?.content).toContain("助手：我是 Codex，基于 OpenAI 的 GPT-6 模型。");
+    expect(handoff?.content).toContain(`/app-home/handoff/${fileId}.md`);
     expect(handoff?.content).not.toContain("内部思考");
+    expect(handoff?.content).not.toContain("a.ts");
     s = useChatStore.getState();
     expect(s.pendingRuntimeSwitch).toBeNull();
+    expect(s.sessionLinks[pendingClaudeKey]?.handoffId).toBe(fileId);
 
     await useChatStore.getState().send("再说一次", []);
     const second = vi.mocked(ipc.sendMessage).mock.calls.at(-1)![0];
     expect(second.promptContributions.some((c) => c.id === "ccgui:engine-handoff")).toBe(false);
+    expect(ipc.writeHandoffTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it("a model picked from the new engine's list applies to the continued conversation", async () => {
+    seedCodexConversation();
+    // 菜单的顺序：先切引擎，再设模型（cli-menu.tsx 的 pickModel）。
+    useChatStore.getState().setActiveEngine("claude");
+    await useChatStore.getState().setModel("claude", "claude-opus-4-8");
+    vi.mocked(ipc.sendMessage).mockResolvedValueOnce({ runId: "run-m", sessionId: null });
+    await useChatStore.getState().send("你能做什么", []);
+    expect(vi.mocked(ipc.sendMessage).mock.calls.at(-1)![0]).toMatchObject({
+      engine: "claude",
+      model: "claude-opus-4-8",
+    });
+  });
+
+  it("does not switch engines while the turn is still running", () => {
+    seedCodexConversation();
+    useChatStore.setState((s) => ({
+      streamingByKey: { [codexKey]: true },
+      bySession: { ...s.bySession, [codexKey]: { ...s.bySession[codexKey], streaming: true } },
+    }));
+
+    useChatStore.getState().setActiveEngine("claude");
+    const s = useChatStore.getState();
+    expect(s.active).toEqual(codexTab);
+    expect(s.activeEngine).toBe("codex");
+    expect(s.openTabs).toEqual([otherTab, codexTab]);
+    expect(s.sessionLinks).toEqual({});
+    expect(s.actionError).toBe(i18n.t("chat.switchEngineWhileRunning"));
+  });
+
+  it("switching back before sending undoes the switch", () => {
+    seedCodexConversation();
+    useChatStore.getState().setActiveEngine("claude");
+
+    useChatStore.getState().setActiveEngine("codex");
+    const s = useChatStore.getState();
+    expect(s.openTabs).toEqual([otherTab, codexTab]);
+    expect(s.active).toMatchObject(codexTab);
+    expect(s.activeEngine).toBe("codex");
+    expect(s.sessionLinks).toEqual({});
+    expect(s.pendingRuntimeSwitch).toBeNull();
+    // 草稿回到原会话。
+    expect(s.drafts[codexKey]).toBe("你能做什么");
+    expect(s.drafts[pendingClaudeKey]).toBeUndefined();
+  });
+
+  it("picking a third engine before sending keeps continuing the same conversation", async () => {
+    seedCodexConversation();
+    useChatStore.getState().setActiveEngine("claude");
+
+    useChatStore.getState().setActiveEngine("omp");
+    const s = useChatStore.getState();
+    const pendingOmpKey = sessionKey("omp", null, WS);
+    expect(s.active).toMatchObject({ engine: "omp", sessionId: null });
+    expect(s.sessionLinks[pendingClaudeKey]).toBeUndefined();
+    expect(s.sessionLinks[pendingOmpKey]?.source).toEqual({ engine: "codex", sessionId: "s-codex", workspacePath: WS });
+    expect(s.pendingRuntimeSwitch).toMatchObject({ sourceEngine: "codex", sourceSessionId: "s-codex", targetEngine: "omp" });
+
+    await useChatStore.getState().send("你能做什么", []);
+    const first = vi.mocked(ipc.sendMessage).mock.calls.at(-1)![0];
+    // OMP 读不到 App 目录里的文件：不写记录文件，背景里多带原文。
+    expect(ipc.writeHandoffTranscript).not.toHaveBeenCalled();
+    const handoff = first.promptContributions.find((c) => c.id === "ccgui:engine-handoff");
+    expect(handoff?.content).toContain("用户：你是什么模型");
+    expect(handoff?.content).not.toContain("handoff/");
+  });
+
+  it("moves the link to the native session id and hands over every earlier segment", async () => {
+    // 第一段：Claude 的会话 s-claude；第二段：Codex 的 s-codex（接在 s-claude 后面）。
+    const claudeKey = sessionKey("claude", "s-claude", WS);
+    seedCodexConversation();
+    useChatStore.setState((s) => ({
+      bySession: {
+        ...s.bySession,
+        [claudeKey]: {
+          ...EMPTY_SESSION,
+          messages: [
+            { seq: 1, role: "user", text: "最开始在 Claude 里的问题", ts: null },
+            { seq: 2, role: "assistant", text: "Claude 的回答", ts: null },
+          ],
+        },
+      },
+      sessionLinks: {
+        [codexKey]: { source: { engine: "claude", sessionId: "s-claude", workspacePath: WS }, cutAt: Date.now() },
+      },
+    }));
+
+    useChatStore.getState().setActiveEngine("claude");
+    vi.mocked(ipc.sendMessage).mockResolvedValueOnce({ runId: "run-2", sessionId: "s-claude-2" });
+    await useChatStore.getState().send("接着来", []);
+    const first = vi.mocked(ipc.sendMessage).mock.calls.at(-1)![0];
+    const handoff = first.promptContributions.find((c) => c.id === "ccgui:engine-handoff");
+    expect(handoff?.content).toMatch(/\[Claude Code\] 最开始在 Claude 里的问题\n2\. \[Codex CLI\] 你是什么模型/);
+    const [, transcript] = vi.mocked(ipc.writeHandoffTranscript).mock.calls[0];
+    expect(transcript.indexOf("最开始在 Claude 里的问题")).toBeLessThan(transcript.indexOf("你是什么模型"));
+
+    // 拿到原生 id 后，关系跟着改到原生键。
+    const s = useChatStore.getState();
+    expect(s.active).toMatchObject({ engine: "claude", sessionId: "s-claude-2" });
+    expect(s.sessionLinks[pendingClaudeKey]).toBeUndefined();
+    expect(s.sessionLinks[sessionKey("claude", "s-claude-2", WS)]?.source.sessionId).toBe("s-codex");
+  });
+
+  it("deleting the continuation removes its link and its transcript file", async () => {
+    vi.mocked(ipc.deleteHandoffTranscript).mockClear();
+    const continuedKey = sessionKey("claude", "s-next", WS);
+    useChatStore.setState({
+      sessionLinks: {
+        [continuedKey]: {
+          source: { engine: "codex", sessionId: "s-codex", workspacePath: WS },
+          cutAt: 1,
+          handoffId: "file-1",
+        },
+        "omp/s-later": { source: { engine: "claude", sessionId: "s-next", workspacePath: WS }, cutAt: 2 },
+      },
+    });
+    await useChatStore.getState().deleteSession("claude", "s-next");
+    const s = useChatStore.getState();
+    expect(ipc.deleteHandoffTranscript).toHaveBeenCalledWith("file-1");
+    expect(s.sessionLinks[continuedKey]).toBeUndefined();
+    // 接在它后面的那个对话留着关系（窗口上方会显示「前面的对话已不在」）。
+    expect(s.sessionLinks["omp/s-later"]).toBeDefined();
   });
 });
 

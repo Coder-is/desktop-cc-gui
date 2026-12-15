@@ -32,6 +32,7 @@ import { EMPTY_SESSION, patchSession } from "./stream";
 import { handleEngineEvents, upsertSessionMetaInto } from "./engine-events";
 import { mergePlanReviewHistory } from "./plan-review";
 import { withoutComposerAttachments } from "./attachments";
+import { persistSessionLinks, withSessionLink } from "./session-links";
 import i18n from "@/lib/i18n";
 import {
   listExternalSessionMetas,
@@ -472,6 +473,7 @@ export function createSessionActions(
   | "reloadSession"
   | "forkSession"
   | "loadEarlier"
+  | "loadLinkedSource"
   | "archiveSession"
   | "deleteSession"
   | "pinSession"
@@ -1327,6 +1329,17 @@ export function createSessionActions(
             ? s.openTabs
             : [...s.openTabs, tab];
           persistTabs(openTabs, tab);
+          // 分叉的是一个换引擎接着聊的对话：分支同样接在那段前文后面（上面照样显示前面那段）。
+          const link = s.sessionLinks?.[key];
+          const branchKey = sessionKey(tab.engine, tab.sessionId, branchWorkspace);
+          if (link && !s.sessionLinks[branchKey]) {
+            const sessionLinks = withSessionLink(s.sessionLinks, branchKey, {
+              source: link.source,
+              cutAt: link.cutAt,
+            });
+            persistSessionLinks(sessionLinks);
+            return { openTabs, active: tab, activeEngine: tab.engine, sessionLinks };
+          }
           return { openTabs, active: tab, activeEngine: tab.engine };
         });
         // 立刻把继承过来的历史读进时间线：分支页签要**马上**显示分叉点之前的
@@ -1349,6 +1362,33 @@ export function createSessionActions(
           delete forkingByKey[key];
           return { forkingByKey };
         });
+      }
+    },
+
+    loadLinkedSource: async (source, more = false) => {
+      const key = sessionKey(source.engine, source.sessionId, source.workspacePath);
+      const current = get().bySession[key];
+      if (current?.loading) return;
+      if (!more && current && (current.messages.length > 0 || current.error)) return;
+      const before = more ? current?.nextBefore : undefined;
+      if (more && !before) return;
+      patchSession(set, key, { loading: true, error: null });
+      try {
+        const page = await loadHistoryPage(source.engine, source.sessionId, source.workspacePath, 100, before);
+        markTranscriptRows(page.messages);
+        markTranscriptRows(page.subagentHistory);
+        patchSession(set, key, {
+          messages: more
+            ? [...page.messages, ...(get().bySession[key] ?? EMPTY_SESSION).messages]
+            : page.messages,
+          subagentHistory: page.subagentHistory,
+          nextBefore: page.nextBefore,
+          loading: false,
+          error: null,
+        });
+      } catch (error) {
+        // 前面那段读不到（已删除、已归档或引擎不可用）：窗口里只显示一行说明，不整页报错。
+        patchSession(set, key, { loading: false, error: errorText(error) });
       }
     },
 
@@ -1451,6 +1491,17 @@ export function createSessionActions(
       const tab = get().openTabs.find(
         (t) => t.engine === engine && t.sessionId === sessionId,
       );
+      // 换引擎接着聊：删掉的对话不再接在谁后面，它的前文记录文件一起删。指向它的关系留着——
+      // 接着聊的那个窗口上面会显示「前面的对话已不在」。
+      const deletedLink = get().sessionLinks?.[key];
+      if (deletedLink) {
+        if (deletedLink.handoffId) void ipc.deleteHandoffTranscript(deletedLink.handoffId).catch(() => {});
+        set((s) => {
+          const sessionLinks = withSessionLink(s.sessionLinks, key, null);
+          persistSessionLinks(sessionLinks);
+          return { sessionLinks };
+        });
+      }
       // The session is gone: its remembered contributions go with it.
       clearScopedContributions(set, engine, sessionId, "");
       set((s) => {

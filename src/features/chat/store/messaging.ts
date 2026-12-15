@@ -1,4 +1,4 @@
-import { ipc, type Message } from "@/lib/ipc";
+import { ipc, type Message, type Workspace } from "@/lib/ipc";
 import {
   AGENT_BROWSER_PANEL_MIN_WIDTH,
   AGENT_BROWSER_PANEL_TAB,
@@ -97,13 +97,41 @@ import { emitSessionActivated } from "@/features/plugins/runtime/events";
 import { sessionSelection } from "./selection";
 import type { RuntimeSwitchEvent } from "@ccgui/plugin-sdk";
 import type { ChatStore } from "./types";
-import { buildHandoffContext, handoffContribution } from "./engine-handoff";
+import {
+  buildHandoffContext,
+  buildHandoffTranscript,
+  handoffContribution,
+  hasHandoffContent,
+  type HandoffSegment,
+} from "./engine-handoff";
+import {
+  messagesBeforeCut,
+  migrateSessionLink,
+  persistSessionLinks,
+  sourceKeyOf,
+  withSessionLink,
+  type SessionLink,
+} from "./session-links";
 import type {
   LoadHistoryPage,
   StoreGet,
   StoreSet,
   StoreSubscribe,
 } from "./context";
+
+/** 换引擎接着聊时写前文记录文件的引擎：Codex 的沙箱能读任意路径，Claude 启动时带上这个目录
+ *  （src-tauri engine/handoff.rs）。别的引擎读工作区外文件的规则不统一，只带背景。 */
+const HANDOFF_FILE_ENGINES = new Set(["claude", "codex"]);
+/** 每段最多读这么多条历史来整理前文。 */
+const HANDOFF_HISTORY_MAX_MESSAGES = 5000;
+/** 接续关系最多往前走这么多段。 */
+const HANDOFF_MAX_SEGMENTS = 12;
+
+/** WSL 远程工作区：CLI 在发行版里跑，读不到本机 App 目录里的前文记录文件。 */
+function isRemoteWorkspace(workspaces: readonly Workspace[] | undefined, path: string): boolean {
+  const meta = workspaces?.find((workspace) => workspace.path === path)?.meta;
+  return !!meta && typeof meta === "object" && "wsl" in meta;
+}
 
 /**
  * Messaging: sending prompts (optimistic turn, native-id adoption, queue
@@ -172,6 +200,103 @@ export function createMessagingActions(
   // A replacement turn can reset the session's shared interrupted flag.
   // Keep cancellation attached to the send waiting on hooks or its ACK.
   const pendingSends = new Map<string, { cancelled: boolean; runId: string }>();
+
+  /** 一段会话的全部历史（换引擎接着聊要把整段交过去）：已经整段读进来的直接用，否则按页读完，
+   *  最多读 HANDOFF_HISTORY_MAX_MESSAGES 条。读不到时退回已经读进来的部分。 */
+  async function wholeHistory(source: SessionLink["source"]): Promise<Message[]> {
+    const key = sessionKey(source.engine, source.sessionId, source.workspacePath);
+    const cached = get().bySession[key];
+    if (cached && cached.messages.length > 0 && !cached.nextBefore) return cached.messages;
+    try {
+      const pages: Message[][] = [];
+      let before: number | null | undefined = undefined;
+      let total = 0;
+      do {
+        const page = await loadHistoryPage(source.engine, source.sessionId, source.workspacePath, 500, before);
+        pages.push(page.messages);
+        total += page.messages.length;
+        before = page.nextBefore;
+        if (page.messages.length === 0) break;
+      } while (before != null && total < HANDOFF_HISTORY_MAX_MESSAGES);
+      return pages.reverse().flat();
+    } catch {
+      return cached?.messages ?? [];
+    }
+  }
+
+  /** 沿着接续关系一直往前，按从早到晚整理前面各段（每段只取切换之前的部分）。没有接续关系时
+   *  （startNewChat 的老路径：选了别的引擎再新建）只有原会话一段。 */
+  async function collectHandoffSegments(
+    tab: ActiveSession,
+    pendingSwitch: NonNullable<ChatStore["pendingRuntimeSwitch"]>,
+  ): Promise<HandoffSegment[]> {
+    const links = get().sessionLinks ?? {};
+    const chain: Array<{ source: SessionLink["source"]; cutAt: number | null }> = [];
+    let link: SessionLink | undefined = links[sessionKey(tab.engine, tab.sessionId, tab.workspacePath)];
+    const seen = new Set<string>();
+    while (link && chain.length < HANDOFF_MAX_SEGMENTS) {
+      const key = sourceKeyOf(link);
+      if (seen.has(key)) break;
+      seen.add(key);
+      chain.unshift({ source: link.source, cutAt: link.cutAt });
+      link = links[key];
+    }
+    if (chain.length === 0 && pendingSwitch.sourceSessionId) {
+      chain.push({
+        source: {
+          engine: pendingSwitch.sourceEngine,
+          sessionId: pendingSwitch.sourceSessionId,
+          workspacePath: pendingSwitch.workspacePath,
+        },
+        cutAt: null,
+      });
+    }
+    const segments: HandoffSegment[] = [];
+    for (const { source, cutAt } of chain) {
+      const messages = await wholeHistory(source);
+      segments.push({
+        engine: source.engine,
+        messages: cutAt === null ? messages : messagesBeforeCut(messages, cutAt),
+      });
+    }
+    return segments;
+  }
+
+  /** 换引擎接着聊的第一条消息：整理前面整段，写前文记录文件（只给本机工作区的 Claude Code /
+   *  Codex），返回隐藏背景。读不到、写不了都降级为只带背景，不挡发送。 */
+  async function prepareHandoff(
+    tab: ActiveSession,
+    pendingSwitch: NonNullable<ChatStore["pendingRuntimeSwitch"]>,
+  ): Promise<string> {
+    const segments = await collectHandoffSegments(tab, pendingSwitch);
+    if (!hasHandoffContent(segments)) return "";
+    let transcriptPath: string | null = null;
+    if (
+      HANDOFF_FILE_ENGINES.has(tab.engine) &&
+      !isRemoteWorkspace(get().workspaces, tab.workspacePath)
+    ) {
+      const transcript = buildHandoffTranscript(segments, {
+        workspacePath: tab.workspacePath,
+        generatedAt: new Date(),
+      });
+      const id = newId();
+      try {
+        transcriptPath = await ipc.writeHandoffTranscript(id, transcript);
+        // 记下文件 id：这个对话删除时一起删（sessions.ts 的 deleteSession）。
+        const key = sessionKey(tab.engine, tab.sessionId, tab.workspacePath);
+        set((s) => {
+          const current = s.sessionLinks?.[key];
+          if (!current) return {};
+          const sessionLinks = withSessionLink(s.sessionLinks, key, { ...current, handoffId: id });
+          persistSessionLinks(sessionLinks);
+          return { sessionLinks };
+        });
+      } catch {
+        transcriptPath = null;
+      }
+    }
+    return buildHandoffContext(segments, { targetEngine: tab.engine, transcriptPath });
+  }
 
   /**
    * Send a prompt to a specific tab. Unlike the public `send` action this is
@@ -400,10 +525,10 @@ export function createMessagingActions(
     );
     if (prepared.next) set({ sessionContributions: prepared.next });
     let promptContributions = prepared.promptContributions;
-    // 从别的引擎的对话切过来的第一条：带上原对话最近几轮当背景（见 engine-handoff.ts）。
+    // 换引擎接着聊的第一条：带上前面整段（见 engine-handoff.ts）。
     if (switchEvent && pendingSwitch) {
-      const sourceKey = sessionKey(pendingSwitch.sourceEngine, pendingSwitch.sourceSessionId, pendingSwitch.workspacePath);
-      const context = buildHandoffContext(get().bySession[sourceKey]?.messages ?? [], pendingSwitch.sourceEngine);
+      const context = await prepareHandoff(tab, pendingSwitch);
+      if (pendingSend.cancelled) return;
       if (context) promptContributions = [...promptContributions, handoffContribution(context)];
     }
     // Register the run lifecycle BEFORE the send: a fast engine's
@@ -591,12 +716,20 @@ export function createMessagingActions(
           // over to this session.
           const attachments =
             s.bySession[key] !== undefined ? moveComposerState(s, key, newKey) : {};
+          // 换引擎接着聊的关系跟着这个标签页改到原生键（只在这次认领了待发标签页时）。
+          const pendingKey = sessionKey(engine, null, tab.workspacePath);
+          const sessionLinks =
+            stamped && s.sessionLinks?.[pendingKey]
+              ? migrateSessionLink(s.sessionLinks, pendingKey, newKey)
+              : s.sessionLinks;
+          if (sessionLinks !== s.sessionLinks) persistSessionLinks(sessionLinks);
           return {
             bySession,
             openTabs,
             active,
             drafts,
             ...attachments,
+            ...(sessionLinks !== s.sessionLinks ? { sessionLinks } : {}),
             streamingByKey: moveStreamingFlag(s.streamingByKey, key, newKey),
             retryingByKey: moveRetryingFlag(s.retryingByKey, key, newKey),
           };

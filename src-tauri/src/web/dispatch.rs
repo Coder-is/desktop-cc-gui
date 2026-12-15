@@ -239,6 +239,17 @@ struct SavePastedImageArgs {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct WriteHandoffTranscriptArgs {
+    id: String,
+    content: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteHandoffTranscriptArgs {
+    id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PathsArgs {
     paths: Vec<String>,
 }
@@ -926,6 +937,17 @@ pub(super) async fn dispatch(
                 a.data_base64,
                 a.extension,
             ))
+        }
+        // 网页端换引擎接着聊同样要写前文记录：文件落在桌面主机上，CLI 也在那边跑。
+        "write_handoff_transcript" => {
+            let a: WriteHandoffTranscriptArgs = parse_args(&raw)?;
+            ser(crate::engine::handoff::write_handoff_transcript(
+                a.id, a.content,
+            ))
+        }
+        "delete_handoff_transcript" => {
+            let a: DeleteHandoffTranscriptArgs = parse_args(&raw)?;
+            ser(crate::engine::handoff::delete_handoff_transcript(a.id))
         }
         "import_attachments" => {
             let a: PathsArgs = parse_args(&raw)?;

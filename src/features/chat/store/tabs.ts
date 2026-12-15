@@ -15,6 +15,14 @@ import { sessionSelection } from "./selection";
 import { dispatchSessionClosed } from "@/features/plugins/runtime/hooks";
 import { clearScopedContributions, sessionLifecycleBase } from "./lifecycle";
 import { getConversationModeState } from "@/features/plugins/conversation/state";
+import i18n from "@/lib/i18n";
+import { engineName } from "./engine-handoff";
+import {
+  migrateSessionLink,
+  persistSessionLinks,
+  withSessionLink,
+  type SessionLink,
+} from "./session-links";
 import type { ChatStore } from "./types";
 import type { StoreGet, StoreSet } from "./context";
 
@@ -223,6 +231,156 @@ export function createTabActions(
     }
   }
 
+  /** 待发会话是否已经发过消息（有行、在跑或在读）：发过就不能再当作「没切」撤销。 */
+  function pendingTabStarted(pendingKey: string): boolean {
+    const s = get();
+    const session = s.bySession[pendingKey];
+    return (
+      !!s.streamingByKey[pendingKey] ||
+      !!session?.streaming ||
+      !!session?.loading ||
+      (session?.messages.length ?? 0) > 0
+    );
+  }
+
+  /**
+   * 有记录的对话换引擎：同一个窗口接着聊。原来的标签页原地换成新引擎的待发会话，记下它接在原会话
+   * 后面（session-links.ts）；上面照常显示原会话（只读、默认折叠），第一条消息带上前面整段记录
+   * （messaging.ts / engine-handoff.ts）。没发出去的草稿和图片跟过来。
+   *
+   * 原会话还在跑时不切：新引擎会拿不到这一轮最后的回答。
+   */
+  function continueInPlace(current: ActiveSession, engine: string) {
+    const sourceId = current.sessionId;
+    if (sourceId === null) return;
+    const workspacePath = current.workspacePath;
+    const sourceKey = sessionKey(current.engine, sourceId, workspacePath);
+    const state = get();
+    if (state.streamingByKey[sourceKey] || state.bySession[sourceKey]?.streaming) {
+      set({ actionError: i18n.t("chat.switchEngineWhileRunning") });
+      return;
+    }
+    const newKey = sessionKey(engine, null, workspacePath);
+    // 每个工作区每个引擎只有一个待发会话：同键的另一个待发标签页正在跑第一轮时不能占用它的键。
+    const otherPending = state.openTabs.find(
+      (t) =>
+        t.sessionId === null &&
+        t.engine === engine &&
+        t.workspacePath === workspacePath,
+    );
+    if (otherPending && pendingTabStarted(newKey)) {
+      set({ actionError: i18n.t("chat.switchEnginePendingBusy", { engine: engineName(engine) }) });
+      return;
+    }
+    writeStored(ENGINE_PREF_KEY, engine);
+    const link: SessionLink = {
+      source: { engine: current.engine, sessionId: sourceId, workspacePath },
+      cutAt: Date.now(),
+    };
+    // 离开原会话 = 原标签页关掉（插件看到的生命周期与关标签一致）；后台复盘补一次收尾。
+    dispatchSessionClosed(
+      sessionLifecycleBase(get, { engine: current.engine, sessionId: sourceId, workspacePath }),
+    );
+    clearScopedContributions(set, current.engine, sourceId, workspacePath);
+    deps.sessionEnded?.(current.engine, sourceId, workspacePath);
+    set((s) => {
+      const tab: ActiveSession = { engine, sessionId: null, workspacePath };
+      // 原标签页原地换成新的待发会话；同键的另一个（空的）待发标签页并进来，不留两个同键页签。
+      const openTabs: ActiveSession[] = [];
+      for (const t of s.openTabs) {
+        if (sameTab(t, current.engine, sourceId, workspacePath)) openTabs.push(tab);
+        else if (!(t.sessionId === null && t.engine === engine && t.workspacePath === workspacePath)) {
+          openTabs.push(t);
+        }
+      }
+      if (!openTabs.includes(tab)) openTabs.push(tab);
+      // 没发出去的字跟过来；新键上已经有字时不覆盖（原会话的草稿留在原会话上，不会丢）。
+      const draft = s.drafts[sourceKey];
+      let drafts = s.drafts;
+      if (draft && !s.drafts[newKey]) {
+        drafts = { ...s.drafts, [newKey]: draft };
+        delete drafts[sourceKey];
+      }
+      const sessionLinks = withSessionLink(s.sessionLinks, newKey, link);
+      persistSessionLinks(sessionLinks);
+      persistTabs(openTabs, tab);
+      return {
+        openTabs,
+        active: tab,
+        activeEngine: engine,
+        drafts,
+        ...moveComposerState(s, sourceKey, newKey),
+        sessionLinks,
+        pendingRuntimeSwitch: {
+          sourceEngine: current.engine,
+          targetEngine: engine,
+          sourceSessionId: sourceId,
+          targetSessionId: null,
+          workspacePath,
+        },
+        actionError: null,
+      };
+    });
+    // 原会话不再占标签页：进关闭缓存，内存吃紧时可以被清掉（上面那段需要时会重新读）。
+    rememberClosedTab(sourceKey);
+    emitSessionActivated(engine, null, sessionSelection(get(), engine, null, workspacePath));
+  }
+
+  /** 切过去还没发消息就切回原来的引擎：当作没切，回到原来那个会话（它的上下文全在）。 */
+  function undoContinuation(current: ActiveSession, link: SessionLink) {
+    const pendingKey = sessionKey(current.engine, null, current.workspacePath);
+    const source = link.source;
+    const sourceKey = sessionKey(source.engine, source.sessionId, source.workspacePath);
+    writeStored(ENGINE_PREF_KEY, source.engine);
+    set((s) => {
+      const sourceTab: ActiveSession = {
+        engine: source.engine,
+        sessionId: source.sessionId,
+        workspacePath: source.workspacePath,
+      };
+      const alreadyOpen = s.openTabs.some((t) =>
+        sameTab(t, source.engine, source.sessionId, source.workspacePath),
+      );
+      const openTabs = alreadyOpen
+        ? s.openTabs.filter((t) => !sameTab(t, current.engine, null, current.workspacePath))
+        : s.openTabs.map((t) =>
+            sameTab(t, current.engine, null, current.workspacePath) ? sourceTab : t,
+          );
+      const draft = s.drafts[pendingKey];
+      let drafts = s.drafts;
+      if (draft !== undefined) {
+        drafts = { ...s.drafts };
+        if (draft && !drafts[sourceKey]) drafts[sourceKey] = draft;
+        delete drafts[pendingKey];
+      }
+      const sessionLinks = withSessionLink(s.sessionLinks, pendingKey, null);
+      persistSessionLinks(sessionLinks);
+      const nextActive =
+        openTabs.find((t) => sameTab(t, source.engine, source.sessionId, source.workspacePath)) ??
+        sourceTab;
+      persistTabs(openTabs, nextActive);
+      const bySession = pendingKey in s.bySession ? { ...s.bySession } : s.bySession;
+      if (bySession !== s.bySession) delete bySession[pendingKey];
+      return {
+        openTabs,
+        active: nextActive,
+        activeEngine: source.engine,
+        drafts,
+        bySession,
+        ...moveComposerState(s, pendingKey, sourceKey),
+        sessionLinks,
+        pendingRuntimeSwitch:
+          s.pendingRuntimeSwitch?.targetSessionId === null &&
+          s.pendingRuntimeSwitch.targetEngine === current.engine &&
+          s.pendingRuntimeSwitch.workspacePath === current.workspacePath
+            ? null
+            : s.pendingRuntimeSwitch,
+      };
+    });
+    // selectSession 激活原会话、同步引擎选择并通知插件；页签已在原位，不会被追加到末尾。
+    void get().selectSession(source.engine, source.sessionId, source.workspacePath);
+  }
+
   return {
     activateTab,
     stampActiveTab,
@@ -373,6 +531,20 @@ export function createTabActions(
       if (current && getConversationModeState().isTabCloseBlocked(
         sessionKey(current.engine, current.sessionId, current.workspacePath), current.workspacePath,
       )) return;
+      // 有记录的对话换引擎：在同一个窗口里接着聊（见 store/session-links.ts）。
+      if (current && current.sessionId !== null && current.engine !== engine) {
+        continueInPlace(current, engine);
+        return;
+      }
+      // 刚切过去、还没发消息就切回原来的引擎：当作撤销，回到原来那个会话。
+      if (current && current.sessionId === null && current.engine !== engine) {
+        const pendingKey = sessionKey(current.engine, null, current.workspacePath);
+        const link = get().sessionLinks[pendingKey];
+        if (link && link.source.engine === engine && !pendingTabStarted(pendingKey)) {
+          undoContinuation(current, link);
+          return;
+        }
+      }
       writeStored(ENGINE_PREF_KEY, engine);
       // Plugins follow the active engine through `session://activated`; the
       // picker is one of the ways it changes. Only the retarget below actually
@@ -431,6 +603,14 @@ export function createTabActions(
         // Un-sent attachments belong to the tab being retargeted, exactly like
         // its draft: the pending tab keeps its pictures across the switch.
         const attachments = moveComposerState(s, oldKey, newKey);
+        // A tab that continues a conversation keeps continuing it on the
+        // engine picked next: the link (what shows above, what the first
+        // message hands over) follows the tab to its new key.
+        const link = s.sessionLinks[oldKey];
+        const sessionLinks = link
+          ? migrateSessionLink(s.sessionLinks, oldKey, newKey)
+          : s.sessionLinks;
+        if (sessionLinks !== s.sessionLinks) persistSessionLinks(sessionLinks);
         let openTabs: ActiveSession[];
         let nextActive: ActiveSession;
         if (existing) {
@@ -470,33 +650,26 @@ export function createTabActions(
           bySession,
           drafts,
           ...attachments,
+          sessionLinks,
           streamingByKey: moveStreamingFlag(s.streamingByKey, oldKey, newKey),
-          pendingRuntimeSwitch: {
-            sourceEngine: active.engine,
-            targetEngine: engine,
-            sourceSessionId: active.sessionId,
-            targetSessionId: null,
-            workspacePath: active.workspacePath,
-          },
+          pendingRuntimeSwitch: link
+            ? {
+                sourceEngine: link.source.engine,
+                targetEngine: engine,
+                sourceSessionId: link.source.sessionId,
+                targetSessionId: null,
+                workspacePath: active.workspacePath,
+              }
+            : {
+                sourceEngine: active.engine,
+                targetEngine: engine,
+                sourceSessionId: active.sessionId,
+                targetSessionId: null,
+                workspacePath: active.workspacePath,
+              },
           retryingByKey: moveRetryingFlag(s.retryingByKey, oldKey, newKey),
         };
       });
-      // 有记录的对话（已经有真实会话 id）换引擎：对话本身没法交给另一个 CLI，原来这里只换了底部的标签，
-      // 消息照样发给原来的引擎。现在在同一个工作区开一个新引擎的新对话，没发出去的草稿和图片跟过去；
-      // startNewChat 会记下这次切换，新对话第一条消息带上原对话最近几轮当背景（见 engine-handoff.ts）。
-      if (beforeActive && beforeActive.sessionId !== null && beforeActive.engine !== engine) {
-        const fromKey = sessionKey(beforeActive.engine, beforeActive.sessionId, beforeActive.workspacePath);
-        const toKey = sessionKey(engine, null, beforeActive.workspacePath);
-        get().startNewChat(beforeActive.workspacePath);
-        set((s) => {
-          const draft = s.drafts[fromKey];
-          if (!draft || s.drafts[toKey]) return moveComposerState(s, fromKey, toKey);
-          const drafts = { ...s.drafts, [toKey]: draft };
-          delete drafts[fromKey];
-          return { drafts, ...moveComposerState(s, fromKey, toKey) };
-        });
-        return;
-      }
       if (retargets) {
         const nextActive = get().active;
         emitSessionActivated(

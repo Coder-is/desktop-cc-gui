@@ -668,17 +668,21 @@ export function CliMenu({
   // Keep the menu open after a model pick so Fast / effort can be adjusted in
   // the same panel (Codex desktop behavior). A model on another installed
   // engine still switches the active CLI; the flyout stays on that engine.
+  // Switch first, then apply the pick: switching an established conversation
+  // continues it on a new tab state (store/tabs.ts continueInPlace), and the
+  // pick must land on that one. Applied before the switch it went to the old
+  // conversation, where another engine's model means nothing, and was lost.
   const pickModel = (engine: string, id: string) => {
-    onModelChange(engine, id);
     const target = options.find((o) => o.id === engine);
     if (engine !== value && target && !target.disabled) onChange(engine);
+    onModelChange(engine, id);
     if (!isMobile) setOpenEngine(engine);
   };
 
   const pickChannel = (engine: string, id: string) => {
-    onChannelChange?.(engine, id);
     const target = options.find((o) => o.id === engine);
     if (engine !== value && target && !target.disabled) onChange(engine);
+    onChannelChange?.(engine, id);
     if (!isMobile) setOpenEngine(engine);
   };
 

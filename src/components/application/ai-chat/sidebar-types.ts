@@ -19,6 +19,9 @@ export interface AiChatThread {
   /** Owning workspace's display name — set on 最近 rows, which list chats
    *  from every workspace (shown in the row tooltip). */
   workspaceLabel?: string;
+  /** 这个对话已在别的引擎接着聊（换引擎接着聊）：行尾显示箭头 + 那个引擎的图标，
+   *  `label` 是可读的说明（悬停与读屏用）。 */
+  continuedIn?: { engine: string; label: string };
 }
 
 export interface AiChatRepo {

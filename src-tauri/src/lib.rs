@@ -542,6 +542,9 @@ pub fn run() {
             engine::pi_family_auth::pi_family_models_config_write,
             engine::images::save_pasted_image,
             engine::images::import_attachments,
+            // 换引擎接着聊：前文记录写到 App 自己的目录（engine/handoff.rs）
+            engine::handoff::write_handoff_transcript,
+            engine::handoff::delete_handoff_transcript,
             // clipboard file lists (paste of Finder/Explorer copies, and the
             // file tree's Copy/Paste round trip)
             clipboard::clipboard_file_snapshot,

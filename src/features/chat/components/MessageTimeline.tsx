@@ -1,7 +1,7 @@
 import { parseTextReferenceLocation } from "@/features/files/text-reference";
 import { useChatViewMode } from "../view-mode";
 import { joinPath, useFilesStore } from "@/features/files/store";
-import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import Copy from "lucide-react/dist/esm/icons/copy";
@@ -168,7 +168,7 @@ function forkAnchorFor(
   return row.kind === "msg" ? (anchors.get(row.message) ?? null) : null;
 }
 
-const TimelineRowView = memo(function TimelineRowView({
+export const TimelineRowView = memo(function TimelineRowView({
   row,
   workspacePath,
   turnLive,
@@ -986,6 +986,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onLoadEarlier,
   workspacePath,
   visible = true,
+  prelude = null,
 }: {
   session: SessionState;
   streaming: boolean;
@@ -993,6 +994,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   workspacePath: string;
   /** Whether this timeline is the active visible tab inside a keep-alive stack. */
   visible?: boolean;
+  /** 列表上方、同一个滚动区里的内容（换引擎接着聊时上面那段前文，见 LinkedSourcePrelude）。
+   *  它的高度作为虚拟列表的 scrollMargin，行的位置照样对得上。 */
+  prelude?: ReactNode;
 }) {
   const { t } = useTranslation();
   const thinkingAutoCollapse = useChatStore((s) => s.thinkingAutoCollapse);
@@ -1097,11 +1101,29 @@ export const MessageTimeline = memo(function MessageTimeline({
   // blink out in the gap between the compact turn and the resume turn.
   const count = rows.length + (streaming || session.compaction ? 1 : 0);
 
+  // 上方前文区的高度：虚拟列表从它下面开始排，scrollMargin 让可见区判断和行位置都扣掉这一段。
+  const preludeRef = useRef<HTMLDivElement | null>(null);
+  const [preludeHeight, setPreludeHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = preludeRef.current;
+    if (!el) {
+      setPreludeHeight(0);
+      return;
+    }
+    const measure = () => setPreludeHeight(Math.round(el.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [prelude]);
+
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 160,
     overscan: 4,
+    scrollMargin: preludeHeight,
     // Start near the estimated tail on cold mounts so the first commit avoids
     // parsing the oldest rows only for useTailPin to discard them.
     initialOffset: () => (count > 0 ? Math.max(0, count * 160 - 800) : 0),
@@ -1284,6 +1306,11 @@ export const MessageTimeline = memo(function MessageTimeline({
           anchors.length > 0 && MESSAGE_ANCHOR_RAIL_BAND_CLASS,
         )}
       >
+        {prelude && (
+          <div ref={preludeRef} className={timelineColumnClass(wideLayout)}>
+            {prelude}
+          </div>
+        )}
         <div data-sentinel className="h-px" />
         {session.nextBefore && (
           <button
@@ -1311,7 +1338,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   top: 0,
                   left: 0,
                   width: "100%",
-                  transform: `translateY(${item.start}px)`,
+                  transform: `translateY(${item.start - preludeHeight}px)`,
                 }}
                 className="py-2"
               >

@@ -19,7 +19,7 @@ import {
   type QueuedMessage,
   type QueueMoveDirection,
 } from "../store";
-import type { SessionState } from "../store/stream";
+import { EMPTY_SESSION, type SessionState } from "../store/stream";
 
 import { MessageTimeline } from "./MessageTimeline";
 import { ConversationFooter } from "./ConversationFooter";
@@ -33,6 +33,7 @@ import { isWeb } from "@/lib/platform";
 import { CliOnboardingBanner } from "./CliOnboardingBanner";
 import { SessionErrorBanner } from "./SessionErrorBanner";
 import { PinnedChannelNotice } from "./PinnedChannelNotice";
+import { ContinuedElsewhereNotice, LinkedSourcePrelude } from "./LinkedSourcePrelude";
 import { useBranchSwitcher } from "./use-branch-switcher";
 import { useComposerImages } from "./use-composer-images";
 import { useEngineModels } from "./use-engine-models";
@@ -89,11 +90,18 @@ const KeptSessionTimeline = memo(function KeptSessionTimeline({
     }
     return frozenRef.current ?? live;
   });
+  // 换引擎接着聊：上面显示前面那段。还没发第一条的待发会话没有会话状态，照样显示时间线。
+  const link = useChatStore((s) => s.sessionLinks[entry.key]);
+  const prelude = useMemo(
+    () => (link ? <LinkedSourcePrelude link={link} targetEngine={entry.session.engine} /> : null),
+    [link, entry.session.engine],
+  );
   const handleLoadEarlier = useCallback(
     () => onLoadEarlier(entry.key),
     [onLoadEarlier, entry.key],
   );
-  if (!session) return null;
+  const shown = session ?? (link ? EMPTY_SESSION : undefined);
+  if (!shown) return null;
   return (
     <SessionScope session={entry.session}>
       <div
@@ -105,11 +113,12 @@ const KeptSessionTimeline = memo(function KeptSessionTimeline({
         }
       >
         <MessageTimeline
-          session={session}
-          streaming={session.streaming}
+          session={shown}
+          streaming={shown.streaming}
           onLoadEarlier={handleLoadEarlier}
           workspacePath={entry.session.workspacePath}
           visible={visible}
+          prelude={prelude}
         />
       </div>
     </SessionScope>
@@ -242,6 +251,9 @@ function ConversationBody({
       {!isWeb && <CliOnboardingBanner className="mx-4 mt-3" />}
       {showTimeline && active && (
         <PinnedChannelNotice engine={active.engine} sessionId={active.sessionId} workspacePath={active.workspacePath} />
+      )}
+      {showTimeline && active && (
+        <ContinuedElsewhereNotice engine={active.engine} sessionId={active.sessionId} />
       )}
       {showTimeline && active && sessionError && (
         <SessionErrorBanner
@@ -490,7 +502,8 @@ export const ChatConversation = memo(function ChatConversation({
   const sessionUsage = useChatStore((s) =>
     key ? s.bySession[key]?.usage : undefined,
   );
-  const hasSession = useChatStore((s) => key in s.bySession);
+  // 换引擎接着聊的待发会话还没有会话状态，也要显示时间线（上面是前面那段）。
+  const hasSession = useChatStore((s) => key in s.bySession || key in s.sessionLinks);
   const draft = useChatStore((s) => s.drafts[key] ?? "");
   const sendShortcut = useChatStore((s) => s.sendShortcut);
   // Engine/effort/model prefs: low-frequency, grouped into one shallow watch.

@@ -334,6 +334,26 @@ describe("useChatSidebar repo mapping", () => {
       retrying: true,
     });
   });
+
+  it("marks a conversation that continues in another engine (tree and 最近)", async () => {
+    await act(async () => {
+      useChatStore.setState({
+        sessionLinks: {
+          "claude/s-next": { source: { engine: "codex", sessionId: "s-1", workspacePath: "/ws/a" }, cutAt: 2 },
+          // 还没发出第一条的接续不算。
+          "new:omp:/ws/a": { source: { engine: "codex", sessionId: "s-1", workspacePath: "/ws/a" }, cutAt: 9 },
+        },
+      });
+    });
+    const expected = { engine: "claude", label: i18n.t("chat.threadContinuedIn", { engine: "Claude Code" }) };
+    expect(captured[0]?.threads[0]?.continuedIn).toEqual(expected);
+    expect(sidebar.recents[0]?.continuedIn).toEqual(expected);
+
+    await act(async () => {
+      useChatStore.setState({ sessionLinks: {} });
+    });
+    expect(captured[0]?.threads[0]?.continuedIn).toBeUndefined();
+  });
 });
 
 /**

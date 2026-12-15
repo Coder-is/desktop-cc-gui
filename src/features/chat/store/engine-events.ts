@@ -19,6 +19,7 @@ import {
 } from "@/lib/notifications";
 import { planRevisionStatus, turnAwaitsUser, turnReplyText } from "./turn-notice";
 import { migrateSessionContributions } from "./session-contributions";
+import { migrateSessionLink, persistSessionLinks } from "./session-links";
 import { moveComposerState } from "./attachments";
 import { migrateAutoCompactSettings } from "../auto-compact-context";
 import { migrateAgentBrowser } from "@/features/browser/agent-browser";
@@ -1167,6 +1168,13 @@ function onSession(
       }),
     );
     persistTabs(openTabs, s.active);
+    // 换引擎接着聊的关系跟着认领了原生 id 的待发标签页改到原生键。
+    const linkKey = sessionKey(event.engine, null, workspacePath);
+    if (stamped && s.sessionLinks?.[linkKey]) {
+      const sessionLinks = migrateSessionLink(s.sessionLinks, linkKey, newKey);
+      persistSessionLinks(sessionLinks);
+      return { openTabs, sessionLinks };
+    }
     return { openTabs };
   });
   if (activeAdoptsPending && deps.get().active?.sessionId === nativeId) {

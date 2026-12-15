@@ -26,6 +26,7 @@ pub mod fork;
 mod fork_dsh;
 pub mod grok;
 mod grok_acp;
+pub mod handoff;
 pub mod images;
 #[cfg(windows)]
 pub(crate) mod job;
@@ -1317,7 +1318,18 @@ async fn send_reserved(
             let additional_dirs = if no_tools {
                 Vec::new()
             } else {
-                db.granted_roots().unwrap_or_default()
+                let mut dirs = db.granted_roots().unwrap_or_default();
+                // 换引擎接着聊的前文记录（handoff.rs）在 App 自己的目录里：Claude 读
+                // 工作区外的文件要授权，跟授权目录一样每次启动带上，新引擎才能直接读到
+                // 完整前文（之后的轮次也可能回头再读）。只给 Claude：Codex 的沙箱本来就能
+                // 读，别的引擎不会拿到这个文件。远程（WSL）工作区的 CLI 在发行版里跑，
+                // 这个本机路径在那边不存在，不带。
+                if engine_for_launch == "claude" && wsl_tp.is_none() {
+                    if let Some(dir) = handoff::readable_dir() {
+                        dirs.push(dir);
+                    }
+                }
+                dirs
             };
             let launch = prepare_launch(
                 &engine_for_launch,

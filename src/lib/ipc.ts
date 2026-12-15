@@ -1852,6 +1852,12 @@ export const ipc = {
    * can flow through the same path-based image pipeline as picked files. */
   savePastedImage: (dataBase64: string, extension: string) =>
     invoke<string>("save_pasted_image", { dataBase64, extension }),
+  /** 换引擎接着聊：把前文记录（Markdown）写到 App 自己的目录，返回文件的绝对路径
+   *  （src-tauri engine/handoff.rs；`id` 只能是字母数字和 `-_`）。 */
+  writeHandoffTranscript: (id: string, content: string) =>
+    invoke<string>("write_handoff_transcript", { id, content }),
+  /** 对话删除时一起删掉它的前文记录（文件已不在也算成功）。 */
+  deleteHandoffTranscript: (id: string) => invoke<void>("delete_handoff_transcript", { id }),
   /** Copy explicitly user-picked files into the app sandbox and return the
    * new paths (same order). Picked paths live outside the sandbox, so the
    * engines' path-based image pipeline cannot read them in place. */

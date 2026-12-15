@@ -4,6 +4,7 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
+import ArrowRight from "lucide-react/dist/esm/icons/arrow-right";
 import Ellipsis from "lucide-react/dist/esm/icons/ellipsis";
 import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import FolderSymlink from "lucide-react/dist/esm/icons/folder-symlink";
@@ -156,6 +157,7 @@ function ThreadItem({
   unseen = false,
   isDraft = false,
   workspaceLabel,
+  continuedIn,
   indent = "tree",
   tabIndex,
   onSelect,
@@ -222,6 +224,18 @@ function ThreadItem({
           )}
           {label}
         </span>
+        {/* 已在别的引擎接着聊：标题照常截断，这个标记始终留着。 */}
+        {continuedIn && (
+          <span
+            role="img"
+            aria-label={continuedIn.label}
+            title={continuedIn.label}
+            className="flex shrink-0 items-center gap-0.5 text-foreground-icon-tertiary"
+          >
+            <ArrowRight aria-hidden className="size-3" />
+            <EngineIcon engine={continuedIn.engine} size={12} className="size-3" />
+          </span>
+        )}
       </button>
       {id && (
         <ThreadHoverActions id={id} pinned={pinned} isDraft={isDraft} onAction={onAction} />

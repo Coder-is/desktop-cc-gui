@@ -16,6 +16,7 @@ import type {
   ComposerAttachmentsByKey,
 } from "./attachments";
 import type { SessionContributions } from "./session-contributions";
+import type { SessionLink, SessionLinks } from "./session-links";
 import type { QueueMoveDirection, SessionState } from "./stream";
 
 /** Result of a plan-decision submit. `applied`/`conflict` come from the
@@ -136,6 +137,9 @@ export interface ChatStore {
     targetSessionId: string | null;
     workspacePath: string;
   } | null;
+  /** 换引擎接着聊：会话键 → 它前面那段（同一个窗口里上面显示的原会话）。待发键在拿到原生 id
+   *  时改到原生键；存 localStorage（见 store/session-links.ts）。 */
+  sessionLinks: SessionLinks;
 
   init: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -253,6 +257,9 @@ export interface ChatStore {
    *  computer-use command); the composer keeps the user's draft. */
   setSessionError: (key: string, message: string) => void;
   loadEarlier: (key?: string) => Promise<void>;
+  /** 换引擎接着聊：把上面那段（原会话）的历史读进 bySession，不激活、不开标签页。`more` 时再往前
+   *  读一页。读不到（已删除 / 已归档 / 引擎停用）时把错误记在那段的会话状态上。 */
+  loadLinkedSource: (source: SessionLink["source"], more?: boolean) => Promise<void>;
   /** Refresh hidden delegation status deliveries from the latest history page. */
   refreshSubagentStatus: (key: string) => Promise<void>;
   /** Cancel retries and discard an in-flight subagent-status result. */

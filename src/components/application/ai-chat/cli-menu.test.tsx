@@ -288,6 +288,38 @@ describe("CliMenu flyout switching", () => {
     expect(onShowModels).toHaveBeenCalledTimes(2);
   });
 
+  it("picking another engine's model switches engines first, then applies the model", async () => {
+    // 在已有对话里点另一个引擎的模型 = 换引擎接着聊：先切过去，模型要落在切过去之后的会话上
+    // （先设模型会设到原对话上，那里另一个引擎的模型没意义，选择就丢了）。
+    const calls: string[] = [];
+    act(() =>
+      root.render(
+        <CliMenu
+          options={OPTIONS}
+          value="claude"
+          onChange={(engine) => calls.push(`engine:${engine}`)}
+          modelsByEngine={MODELS}
+          models={{}}
+          onModelChange={(engine, id) => calls.push(`model:${engine}:${id}`)}
+          efforts={{}}
+          onEffortChange={() => {}}
+          ompServiceTier={null}
+          onOmpServiceTierChange={async () => {}}
+          codexServiceTier={null}
+          onCodexServiceTierChange={async () => {}}
+        />,
+      ),
+    );
+    await openMenu();
+    await click(engineRow("Codex")!);
+    const model = [...document.querySelectorAll<HTMLElement>('[role="dialog"] [role="option"], [role="dialog"] button')].find(
+      (element) => element.textContent?.trim() === "gpt-6-astra",
+    );
+    expect(model).toBeTruthy();
+    await click(model!);
+    expect(calls).toEqual(["engine:codex", "model:codex:gpt-6-astra"]);
+  });
+
   describe("install / update prompts", () => {
     const LIFECYCLE_OPTIONS = [
       { id: "codex", label: "Codex", available: true, lifecycle: { kind: "update" as const, version: "0.177.4", attention: true } },

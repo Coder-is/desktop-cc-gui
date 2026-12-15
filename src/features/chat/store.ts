@@ -24,6 +24,7 @@ import { createPreferenceActions } from "./store/preferences";
 import { createComposerActions } from "./store/composer";
 import { NO_ATTACHMENT_MOVES, NO_COMPOSER_ATTACHMENTS } from "./store/attachments";
 import { watchSessionSelection } from "./store/selection";
+import { readPersistedSessionLinks } from "./store/session-links";
 import type { ChatStore } from "./store/types";
 
 // Facade re-exports: callers keep importing everything from "../store".
@@ -208,6 +209,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     createdSessionKeys: {},
     sessionContributions: {},
     pendingRuntimeSwitch: null,
+    sessionLinks: readPersistedSessionLinks(),
 
     ...sessionActions,
     ...workspaceActions,
