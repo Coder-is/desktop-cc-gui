@@ -54,6 +54,22 @@ export function fallbackModel(modelIds: readonly string[], failing: string): str
 }
 
 /**
+ * The provider has no capacity for the model right now. OpenAI (Codex) says
+ * "Selected model is at capacity. Please try a different model." — on 12-15,
+ * the day gpt-6.3-astra launched, about half of one user's requests through
+ * ccpl got it for an hour, and switching accounts does not help (capacity is
+ * per model on OpenAI's side). Antigravity reports MODEL_CAPACITY_EXHAUSTED.
+ * Nothing in the user's setup causes it: another model, or the same one
+ * later, is the way out.
+ */
+const MODEL_AT_CAPACITY =
+  /selected model is at capacity|model[_ ]?(?:is[_ ]?)?at[_ ]?capacity|model[_ ]?capacity[_ ]?exhausted/i;
+
+export function isModelAtCapacity(message: string): boolean {
+  return MODEL_AT_CAPACITY.test(message);
+}
+
+/**
  * Antigravity (agy) ran 帮我批准 as `--mode auto`, but Google does not offer
  * Auto to the signed-in account — measured on a Gemini API key channel such as
  * ccpl: "warning: --mode auto is not available for this account; continuing in

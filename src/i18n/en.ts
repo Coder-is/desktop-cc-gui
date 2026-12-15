@@ -348,6 +348,8 @@ export const en: Messages = {
     cliErrorResend: "Resend",
     cliErrorDetails: "Details",
     cliErrorHideDetails: "Hide details",
+    modelAtCapacity: "{{model}} is at capacity right now. This is a limit on the provider's side, not a problem with your setup. Switch to another model and send \"continue\" to pick up where it stopped, or try again later.",
+    modelAtCapacityGeneric: "The selected model is at capacity right now. This is a limit on the provider's side, not a problem with your setup. Switch to another model and send \"continue\" to pick up where it stopped, or try again later.",
     agyEffortUnavailable: "Antigravity's {{model}} has no \"{{effort}}\" reasoning level. Available: {{available}}.",
     agyEffortSwitch: "Use {{effort}}",
     agyAutoModeUnavailable: "Antigravity's Auto mode is not available for this account, so \"Approve for me\" ran as \"Auto\" this time: edits go through, commands are refused. To run commands, pick \"Bypass all\". Auto mode is offered only to some Google accounts (not to API-key channels such as ccpl).",

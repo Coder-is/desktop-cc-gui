@@ -12,6 +12,7 @@ import {
   classifyCliError,
   fallbackModel,
   isAgyAutoModeUnavailable,
+  isModelAtCapacity,
   versionNumber,
 } from "../cli-error-hint";
 import { useChatStore } from "../store";
@@ -114,6 +115,8 @@ export function SessionErrorBanner({
   const setModel = useChatStore((s) => s.setModel);
   const setEffort = useChatStore((s) => s.setEffort);
   const resendLastUser = useChatStore((s) => s.resendLastUser);
+  // The model this session runs: the one a capacity error is about.
+  const activeModel = useChatStore((s) => s.bySession?.[sessionKey]?.activeModel ?? null);
   const [showDetails, setShowDetails] = useState(false);
   // The CLI version the error was raised under. Once the CLI changes (updated
   // from this banner or anywhere else), the next send runs the new one.
@@ -164,6 +167,35 @@ export function SessionErrorBanner({
           >
             {t("chat.agyEffortSwitch", { effort: top })}
           </Button>
+        </HintAlert>
+      );
+    }
+    // The provider has no capacity for this model right now: not the user's
+    // setup. Say so, and offer another model of the same engine.
+    if (isModelAtCapacity(message)) {
+      const capacityFallback = activeModel ? fallbackModel(modelIds, activeModel) : null;
+      return (
+        <HintAlert
+          className={className}
+          text={
+            activeModel
+              ? t("chat.modelAtCapacity", { model: activeModel })
+              : t("chat.modelAtCapacityGeneric")
+          }
+          details={message}
+          onDismiss={onDismiss}
+        >
+          {capacityFallback && (
+            <Button
+              size="xs"
+              onClick={() => {
+                void setModel(engine, capacityFallback);
+                onDismiss();
+              }}
+            >
+              {t("chat.cliErrorSwitchModel", { model: capacityFallback })}
+            </Button>
+          )}
         </HintAlert>
       );
     }

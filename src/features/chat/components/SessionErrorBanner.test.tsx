@@ -17,9 +17,11 @@ vi.mock("@/features/settings/CliLifecycleDialogHost", () => ({
 const setModel = vi.fn(async () => {});
 const setEffort = vi.fn(async (_engine: string, _effort: string) => {});
 const resendLastUser = vi.fn(async () => {});
+// The session the banner belongs to ("k1"), as the store holds it.
+let bySession: Record<string, { activeModel?: string | null }> = {};
 vi.mock("../store", () => ({
   useChatStore: (select: (s: unknown) => unknown) =>
-    select({ setModel, setEffort, resendLastUser }),
+    select({ setModel, setEffort, resendLastUser, bySession }),
 }));
 // Desktop: the banner may offer to install / update the CLI.
 vi.mock("@/lib/transport", () => ({ isWeb: false }));
@@ -72,6 +74,7 @@ beforeEach(() => {
   requestCliLifecycle.mockClear();
   setModel.mockClear();
   setEffort.mockClear();
+  bySession = {};
   resendLastUser.mockClear();
   onDismiss.mockClear();
 });
@@ -82,6 +85,31 @@ afterEach(() => {
 });
 
 describe("SessionErrorBanner", () => {
+  it("explains a model at capacity and offers another model of the engine", async () => {
+    // What OpenAI sent through ccpl for gpt-6.3-astra on 12-15 (about half the
+    // requests for an hour); switching accounts does not help.
+    const capacity = "Selected model is at capacity. Please try a different model.";
+    bySession = { k1: { activeModel: "gpt-6.3-astra" } };
+    await render(capacity);
+    expect(container.textContent).toContain(i18n.t("chat.modelAtCapacity", { model: "gpt-6.3-astra" }));
+    // Not a CLI version problem: no probe, no update button.
+    expect(refreshCliVersion).not.toHaveBeenCalled();
+    expect(button(i18n.t("chat.cliErrorUpdate", { engine: "Codex CLI" }))).toBeUndefined();
+    // The CLI's own words stay one click away.
+    expect(container.querySelector("pre")).toBeNull();
+    await act(async () => button(i18n.t("chat.cliErrorDetails"))!.click());
+    expect(container.querySelector("pre")?.textContent).toBe(capacity);
+    await act(async () => button(i18n.t("chat.cliErrorSwitchModel", { model: "gpt-6.2-sol" }))!.click());
+    expect(setModel).toHaveBeenCalledWith("codex", "gpt-6.2-sol");
+    expect(onDismiss).toHaveBeenCalled();
+  });
+
+  it("without a known model, explains the capacity error and offers no switch", async () => {
+    await render("upstream error: MODEL_CAPACITY_EXHAUSTED (code 503)", "agy");
+    expect(container.textContent).toContain(i18n.t("chat.modelAtCapacityGeneric"));
+    expect(container.textContent).not.toContain(i18n.t("chat.cliErrorSwitchModel", { model: "gpt-6.3-astra" }));
+  });
+
   it("offers the model's top reasoning level when agy refuses the chosen one", async () => {
     // The exact line agy 1.5.30 prints (measured): a model newer than the
     // send path's table can still land here.

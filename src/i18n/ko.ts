@@ -316,6 +316,8 @@ export const ko: Messages = {
     cliErrorResend: "다시 보내기",
     cliErrorDetails: "자세히",
     cliErrorHideDetails: "자세히 닫기",
+    modelAtCapacity: "{{model}} 모델이 지금 용량이 가득 찼습니다. 제공업체 측 한도이며 설정 문제가 아닙니다. 다른 모델로 바꾼 뒤 \"계속\"을 보내 이어서 진행하거나 잠시 후 다시 시도하세요.",
+    modelAtCapacityGeneric: "선택한 모델이 지금 용량이 가득 찼습니다. 제공업체 측 한도이며 설정 문제가 아닙니다. 다른 모델로 바꾼 뒤 \"계속\"을 보내 이어서 진행하거나 잠시 후 다시 시도하세요.",
     agyEffortUnavailable: "Antigravity의 {{model}}에는 \"{{effort}}\" 추론 단계가 없습니다. 사용 가능: {{available}}.",
     agyEffortSwitch: "{{effort}}(으)로 변경",
     agyAutoModeUnavailable: "현재 Antigravity 계정에서는 Auto 모드를 쓸 수 없어 \"대신 승인\"이 이번에는 \"자동\"으로 실행되었습니다. 파일 수정은 진행되지만 명령은 거부됩니다. 명령을 실행하려면 \"모두 우회\"를 선택하세요. Auto 모드는 일부 Google 계정에서만 제공됩니다(ccpl 같은 API 키 채널은 제외).",
