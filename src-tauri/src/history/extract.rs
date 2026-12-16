@@ -1654,6 +1654,18 @@ fn extract_claude_line(value: &Value, images: ImageMode) -> LineRows {
             }
         }
     }
+    // An Edit / Write result line also carries `toolUseResult` with the
+    // structured patch; the tool row keeps that (slimmed, see
+    // `claude_edit_result`) so a reopened session's turn-changes card shows
+    // and reverts the same lines as the live one. Claude writes one
+    // tool_result per line, so the envelope belongs to that row.
+    if line_type == "user" {
+        if let Some(edit) = crate::engine::claude::claude_edit_result(value.get("toolUseResult")) {
+            if let Some(row) = out.iter_mut().find(|row| row.role == "__tool_result__") {
+                row.result = Some(edit);
+            }
+        }
+    }
     out
 }
 
@@ -2958,6 +2970,56 @@ mod tests {
         assert_eq!(todos.items.len(), 1);
         assert_eq!(todos.items[0].content, "Task 1");
         assert_eq!(todos.items[0].status, "complete");
+    }
+
+    /// A reopened session's Edit row carries the same slim structured result
+    /// as the live one (turn-changes card), not the plain tool_result text.
+    #[test]
+    fn claude_edit_result_lines_keep_the_structured_patch() {
+        let patch = serde_json::json!([{
+            "oldStart": 2, "oldLines": 1, "newStart": 2, "newLines": 1, "lines": ["-a", "+b"]
+        }]);
+        let line: Value = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-12-16T03:00:00.000Z",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "toolu_1", "content": "The file has been updated." }
+            ]},
+            "toolUseResult": {
+                "filePath": "/w/a.txt",
+                "oldString": "a",
+                "newString": "b",
+                "originalFile": "x\na\n",
+                "structuredPatch": patch,
+                "userModified": false,
+                "replaceAll": false
+            }
+        });
+        let rows = extract_claude_line(&line, ImageMode::Collect);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].role, "__tool_result__");
+        assert_eq!(rows[0].tool_call_id.as_deref(), Some("toolu_1"));
+        assert_eq!(
+            rows[0].result,
+            Some(serde_json::json!({
+                "filePath": "/w/a.txt",
+                "structuredPatch": patch,
+                "userModified": false,
+                "replaceAll": false,
+                "oldString": "a",
+                "newString": "b"
+            }))
+        );
+        // Other tools' result lines keep the tool_result content.
+        let read: Value = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "toolu_2", "content": "file text" }
+            ]},
+            "toolUseResult": { "type": "text", "file": { "filePath": "/w/a.txt", "content": "file text" } }
+        });
+        let rows = extract_claude_line(&read, ImageMode::Collect);
+        assert_eq!(rows[0].result, Some(Value::String("file text".into())));
     }
 
     #[test]

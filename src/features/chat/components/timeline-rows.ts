@@ -26,7 +26,7 @@ export type TimelineRow =
  * should be a single folded tool run into alternating chips. */
 const CONTENT_RE = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
 
-function isPlaceholderMessage(message: Message): boolean {
+export function isPlaceholderMessage(message: Message): boolean {
   return message.role === "assistant" && !CONTENT_RE.test(message.text);
 }
 

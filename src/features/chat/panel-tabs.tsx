@@ -1,4 +1,5 @@
 import FolderSymlink from "lucide-react/dist/esm/icons/folder-symlink";
+import FileDiff from "lucide-react/dist/esm/icons/file-diff";
 import GitBranch from "lucide-react/dist/esm/icons/git-branch";
 import Globe from "lucide-react/dist/esm/icons/globe";
 import MessagesSquare from "lucide-react/dist/esm/icons/messages-square";
@@ -12,6 +13,8 @@ import { isWeb } from "@/lib/platform";
 import { SideChatPanel } from "@/features/side-chat/SideChatPanel";
 import { SIDE_CHAT_FOCUS_EVENT, SIDE_CHAT_PANEL_TAB } from "@/features/side-chat/side-chat";
 import { registerShortcutHandler } from "@/features/shortcuts/runtime";
+import { TurnChangesPanel } from "./turn-changes/TurnChangesPanel";
+import { TURN_CHANGES_PANEL_TAB } from "./turn-changes/store";
 import { requestPanelTab } from "./use-layout-panels";
 
 /**
@@ -40,6 +43,16 @@ panelTabRegistry.register({
   icon: GitBranch,
   order: 1,
   component: ChangesTab,
+});
+
+/** 每一轮改了哪些文件（对话里「已编辑 N 个文件」卡片的「查看变更」打开这里）。
+ *  Order 1.5: right after the workspace's git changes it complements. */
+panelTabRegistry.register({
+  id: TURN_CHANGES_PANEL_TAB,
+  label: () => i18n.t("turnChanges.tab"),
+  icon: FileDiff,
+  order: 1.5,
+  component: TurnChangesPanel,
 });
 
 /** 让 Agent 使用浏览器: the active conversation's agent browser. Desktop only

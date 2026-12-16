@@ -6,6 +6,59 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+/// The structured result of a Claude Code Edit / Write / MultiEdit call, slim
+/// enough to keep on the tool row: what the turn-changes card needs to show
+/// and revert the edit (src/features/chat/turn-changes/ops.ts), never the
+/// whole file before it (`originalFile`, up to the full file size).
+///
+/// Claude Code reports it beside the `tool_result` block — `tool_use_result`
+/// on the live stream-json wire (CLI 2.1.329, captured), `toolUseResult` in
+/// the transcript — with `filePath` and either `structuredPatch` (line hunks
+/// with real line numbers) or, for a created file, `type: "create"` and the
+/// new `content`. Other tools (Read, Bash, Task…) return None and keep the
+/// result they always had.
+pub(crate) fn claude_edit_result(envelope: Option<&Value>) -> Option<Value> {
+    let envelope = envelope?.as_object()?;
+    let file_path = envelope.get("filePath")?.as_str()?;
+    let patch = envelope.get("structuredPatch").filter(|p| p.is_array());
+    let created = envelope.get("type").and_then(Value::as_str) == Some("create");
+    let content = envelope.get("content").filter(|c| c.is_string());
+    if patch.is_none() && !(created && content.is_some()) {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    out.insert("filePath".into(), Value::String(file_path.to_string()));
+    if let Some(kind) = envelope.get("type").filter(|t| t.is_string()) {
+        out.insert("type".into(), kind.clone());
+    }
+    if let Some(patch) = patch {
+        out.insert("structuredPatch".into(), patch.clone());
+    }
+    if created {
+        if let Some(content) = content {
+            out.insert("content".into(), content.clone());
+        }
+    }
+    for key in ["userModified", "replaceAll"] {
+        if let Some(flag) = envelope.get(key).filter(|v| v.is_boolean()) {
+            out.insert(key.into(), flag.clone());
+        }
+    }
+    // The strings the tool really replaced (tabs intact — structuredPatch
+    // shows each tab as two spaces — and after Claude Code's own quote
+    // normalization), the exact fallback for undoing a hunk that no longer
+    // matches as displayed. Only the edited region: small next to the file.
+    for key in ["oldString", "newString"] {
+        if let Some(text) = envelope.get(key).filter(|v| v.is_string()) {
+            out.insert(key.into(), text.clone());
+        }
+    }
+    if let Some(edits) = envelope.get("edits").filter(|v| v.is_array()) {
+        out.insert("edits".into(), edits.clone());
+    }
+    Some(Value::Object(out))
+}
+
 pub struct ClaudeEngine {
     /// Per-block partial JSON for tool_use inputs. Streamed as
     /// `input_json_delta` after a name-only `content_block_start`.
@@ -669,7 +722,17 @@ impl Engine for ClaudeEngine {
                             {
                                 continue;
                             }
-                            let res = value.get("toolUseResult").or_else(|| block.get("content"));
+                            // An Edit / Write keeps its structured result (the
+                            // line hunks the turn-changes card shows and
+                            // reverts); everything else keeps the envelope or
+                            // the block content as before.
+                            let edit = claude_edit_result(
+                                value.get("tool_use_result").or_else(|| value.get("toolUseResult")),
+                            );
+                            let res = edit
+                                .as_ref()
+                                .or_else(|| value.get("toolUseResult"))
+                                .or_else(|| block.get("content"));
                             let tool_call_id = block.get("tool_use_id").and_then(Value::as_str);
                             let name = tool_call_id
                                 .and_then(|id| {
@@ -1877,6 +1940,84 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// An Edit result keeps the structured patch the turn-changes card shows
+    /// and reverts (wire shape captured from CLI 2.1.329 stream-json), and
+    /// drops the whole-file `originalFile`; other tools keep their envelope.
+    #[test]
+    fn edit_results_keep_the_patch_but_not_the_original_file() {
+        let engine = ClaudeEngine::new();
+        let mut out = Vec::new();
+        engine.parse_line(
+            &serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": { "type": "tool_use", "id": "toolu_e", "name": "Edit", "input": {} }
+                }
+            })
+            .to_string(),
+            &mut out,
+        );
+        out.clear();
+        let patch = serde_json::json!([{
+            "oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3,
+            "lines": [" line one", "-I like apple pie", "+I like banana pie", " line three"]
+        }]);
+        engine.parse_line(
+            &serde_json::json!({
+                "type": "user",
+                "message": { "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_e", "content": "The file a.txt has been updated." }
+                ]},
+                "tool_use_result": {
+                    "filePath": "C:\\tmp\\a.txt",
+                    "oldString": "apple",
+                    "newString": "banana",
+                    "originalFile": "line one\nI like apple pie\nline three\n",
+                    "structuredPatch": patch,
+                    "userModified": false,
+                    "replaceAll": false
+                }
+            })
+            .to_string(),
+            &mut out,
+        );
+        let result = out
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::Message { patch: true, result: Some(result), .. } => Some(result.clone()),
+                _ => None,
+            })
+            .expect("expected a tool result patch");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "filePath": "C:\\tmp\\a.txt",
+                "structuredPatch": patch,
+                "userModified": false,
+                "replaceAll": false,
+                "oldString": "apple",
+                "newString": "banana"
+            })
+        );
+
+        // A created file keeps its content (that is the whole change).
+        let created = claude_edit_result(Some(&serde_json::json!({
+            "type": "create", "filePath": "/w/n.ts", "content": "a\n", "structuredPatch": [], "originalFile": null
+        })))
+        .unwrap();
+        assert_eq!(
+            created,
+            serde_json::json!({ "filePath": "/w/n.ts", "type": "create", "structuredPatch": [], "content": "a\n" })
+        );
+        // Not an edit: the old behaviour (envelope / block content) applies.
+        assert!(claude_edit_result(Some(&serde_json::json!({ "task": { "id": "1" } }))).is_none());
+        assert!(claude_edit_result(Some(&serde_json::json!({ "filePath": "/w/a", "file": {} }))).is_none());
+        assert!(claude_edit_result(Some(&serde_json::json!("Error: not found"))).is_none());
+        assert!(claude_edit_result(None).is_none());
     }
 
     /// Live wire: TaskCreate and TaskGet both answer with a `toolUseResult`

@@ -37,6 +37,10 @@ import { ResponseCheckBadge } from "./response-check-badge";
 import { LiveOutputMeter } from "./live-output-meter";
 import { turnAwaitsUser } from "../store/turn-notice";
 import { CollapsibleMessage } from "./CollapsibleMessage";
+import { TurnEditsContext, type TurnEditsContextValue } from "../turn-changes/context";
+import { turnsSignature } from "../turn-changes/store";
+import { TurnChangesCard } from "../turn-changes/TurnChangesCard";
+import { createTurnEditsBuilder, type TurnEdits } from "../turn-changes/turns";
 import { useScrollFollow, useTailPin } from "./use-scroll-follow";
 import { ScrollControl } from "./ScrollControl";
 import { pluginIdFromRegistryKey, timelineRowRegistry, useRegistry } from "@ccgui/plugin-sdk";
@@ -168,6 +172,12 @@ function forkAnchorFor(
   return row.kind === "msg" ? (anchors.get(row.message) ?? null) : null;
 }
 
+/** The turn whose changes card hangs on this row (its final assistant
+ *  segment), or null. */
+function turnEditsFor(row: TimelineRow, byFinal: ReadonlyMap<number, TurnEdits>): TurnEdits | null {
+  return row.kind === "msg" && row.turnFinal ? (byFinal.get(row.message.seq) ?? null) : null;
+}
+
 export const TimelineRowView = memo(function TimelineRowView({
   row,
   workspacePath,
@@ -181,6 +191,7 @@ export const TimelineRowView = memo(function TimelineRowView({
   forkAnchor,
   sessionRemote,
   forkPending,
+  turnEdits = null,
 }: {
   row: TimelineRow;
   workspacePath: string;
@@ -205,6 +216,8 @@ export const TimelineRowView = memo(function TimelineRowView({
   /** 远程会话（不分叉）与该来源会话的分叉在飞标记，透传给消息行。 */
   sessionRemote: boolean;
   forkPending: boolean;
+  /** 这一行是某一轮的最后一个助手分段、且那一轮改过文件时：那一轮的改动（卡片）。 */
+  turnEdits?: TurnEdits | null;
 }) {
   // Plugin-defined row kinds (plan §4.2 #5) dispatch to the registered
   // renderer before the builtin switch below; builtin kinds never hit this
@@ -256,6 +269,13 @@ export const TimelineRowView = memo(function TimelineRowView({
       // 只在 `turnFinal`（该轮最后一个助手分段）上给入口。流式期间 `row.turnFinal`
       // 仍为真（`!turnLive` 只抑制元信息），入口保留为禁用占位。
       forkAnchor={row.turnFinal ? forkAnchor : null}
+      // The changes card waits for its own turn to settle (like the footer);
+      // earlier turns keep theirs while a new turn runs.
+      turnEdits={
+        row.turnFinal && !(turnLive && turnStartSeq !== null && row.message.seq >= turnStartSeq)
+          ? turnEdits
+          : null
+      }
     />
   );
 });
@@ -628,6 +648,7 @@ export const MessageRow = memo(function MessageRow({
   turnStartSeq = null,
   sessionRemote = false,
   forkPending = false,
+  turnEdits = null,
 }: {
   message: Message;
   workspacePath: string;
@@ -644,6 +665,8 @@ export const MessageRow = memo(function MessageRow({
   sessionRemote?: boolean;
   /** 这个来源会话有一次分叉在飞（防重入）；同样由时间线取一次。 */
   forkPending?: boolean;
+  /** 这一轮改过的文件（只在该轮最后一个助手分段、且该轮已结束时给）。 */
+  turnEdits?: TurnEdits | null;
 }) {
   // A live row's text grows per store flush; a full markdown reparse per
   // flush scales linearly with reply length (~30ms at 32KB) and starves the
@@ -717,6 +740,8 @@ export const MessageRow = memo(function MessageRow({
   return (
     <div className="group flex flex-col text-left">
       <Markdown text={text} workspacePath={workspacePath} streaming={message.live} />
+      {/* 这一轮改过文件：「已编辑 N 个文件」卡片在回复正文之下、页脚之上。 */}
+      {turnEdits && <TurnChangesCard turn={turnEdits} />}
       {/* 复制常驻、分叉悬停显形（design §4.3.1）。分叉入口由 `TimelineRowView`
           只发给本轮最后一个分段——同轮各分段解析出来的是同一个锚点。 */}
       <div className="mt-1 flex items-center gap-2">
@@ -1032,6 +1057,30 @@ export const MessageTimeline = memo(function MessageTimeline({
   // 每行拿到的是自己的 `{text, seq}`——行级 memo 因此仍然有效。详见
   // `resolveForkAnchors` 的注释。
   const forkAnchors = useMemo(() => resolveForkAnchors(items), [items]);
+  // 每一轮改了哪些文件：卡片挂在该轮最后一个助手分段（和页脚同一行）。行只拿
+  // 自己那一轮（对象身份在没变时保持不变，行级 memo 仍然有效），完整列表走
+  // context——卡片要看后面的轮次有没有再改同一个文件。
+  const buildTurnEdits = useMemo(createTurnEditsBuilder, []);
+  const turnEdits = useMemo(() => buildTurnEdits(items, workspacePath), [buildTurnEdits, items, workspacePath]);
+  const turnEditsByFinal = useMemo(() => {
+    const map = new Map<number, TurnEdits>();
+    for (const turn of turnEdits) if (turn.finalSeq !== null) map.set(turn.finalSeq, turn);
+    return map;
+  }, [turnEdits]);
+  const turnEditsSignature = turnsSignature(turnEdits);
+  const turnEditsSessionKey = scoped ? sessionKey(scoped.engine, scoped.sessionId, scoped.workspacePath) : "";
+  const turnEditsContext = useMemo<TurnEditsContextValue>(
+    () => ({
+      turns: turnEdits,
+      signature: turnEditsSignature,
+      sessionKey: turnEditsSessionKey,
+      workspacePath,
+      streaming,
+    }),
+    // `turnEdits` follows `turnEditsSignature` (turn objects keep identity).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [turnEditsSignature, turnEditsSessionKey, workspacePath, streaming],
+  );
   // Anchor rail: one dash per user message (reference: messageAnchors).
   const buildAnchorRows = useMemo(createAnchorRowsBuilder, []);
   const anchors = useMemo(() => buildAnchorRows(rows), [buildAnchorRows, rows]);
@@ -1261,6 +1310,7 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   return (
     <TimelineVisibleContext.Provider value={visible}>
+    <TurnEditsContext.Provider value={turnEditsContext}>
     <div className="relative flex min-h-0 flex-1 flex-col">
       {session.historyReloadId !== undefined && (
         <div role="status" className="flex shrink-0 items-center justify-center gap-2 py-2 text-caption-1-regular text-text-tertiary">
@@ -1402,6 +1452,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     forkAnchor={forkAnchorFor(rows[item.index], forkAnchors)}
                     sessionRemote={sessionRemote}
                     forkPending={forkPending}
+                    turnEdits={turnEditsFor(rows[item.index], turnEditsByFinal)}
                   />
                 )}
               </div>
@@ -1410,6 +1461,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         </div>
       </div>
     </div>
+    </TurnEditsContext.Provider>
     </TimelineVisibleContext.Provider>
   );
 });
