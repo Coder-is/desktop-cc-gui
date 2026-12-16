@@ -195,7 +195,11 @@ fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand,
         .filter(|m| !m.is_empty())
     {
         cmd.arg("--model");
-        cmd.arg(model);
+        if gemini_api {
+            cmd.arg(gemini_api_model_arg(model));
+        } else {
+            cmd.arg(model);
+        }
         if let Some(effort) = effort_flag(req.effort.as_deref(), model) {
             cmd.arg("--effort");
             cmd.arg(effort);
@@ -259,6 +263,26 @@ fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand,
     })
 }
 
+/// `--model` for a Gemini API key channel. agy only resolves its own Gemini
+/// catalog there (1.5.31: `agy models` lists gemini-4-* and gemini-3.x only;
+/// `--model claude-opus-5-5` fails with "is not recognized as a known model or
+/// custom model in settings", and `customModels` cannot travel in
+/// `--settings`). Any other model the channel lists — ccpl 反重力分组的 Claude —
+/// goes as agy's custom model URL `gemini-api://models/<id>`: with no base URL
+/// in it agy uses this session's Gemini endpoint (the channel's
+/// GOOGLE_GEMINI_BASE_URL + GEMINI_API_KEY), sends a plain
+/// `/v1beta/models/<id>:streamGenerateContent`, and still takes `--effort`.
+/// Gemini ids, and anything already carrying a scheme or a path (a model URL
+/// the user wrote), go through unchanged.
+fn gemini_api_model_arg(model: &str) -> String {
+    let gemini = model.to_ascii_lowercase().starts_with("gemini");
+    if gemini || model.contains(':') || model.contains('/') {
+        model.to_string()
+    } else {
+        format!("gemini-api://models/{model}")
+    }
+}
+
 /// `--effort` only when the request names one and the model slug does not
 /// already encode it (`gemini-3.8-flash-high`), translated to a level the
 /// model accepts (see [`supported_effort`]).
@@ -278,6 +302,8 @@ const EFFORT_ORDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra
 /// selection) and as it enforces them: `gemini-4-carbon --effort max` fails
 /// with `has no "max" effort (available: low, medium, high)`, and no model
 /// accepts the app's `ultra` (`valid: none, low, medium, high, xhigh, max`).
+/// Claude 5.5 on Antigravity is "Claude Opus 5.5 (Low)" … "(Max)" in agy
+/// 1.5.31's catalog: no xhigh.
 const MODEL_EFFORTS: &[(&str, &[&str])] = &[
     ("gemini-4-neon", &["low", "medium", "high", "xhigh"]),
     ("gemini-4-hydrogen", &["low", "medium", "high", "xhigh"]),
@@ -287,6 +313,8 @@ const MODEL_EFFORTS: &[(&str, &[&str])] = &[
     ("gemini-3.7-flash", &["low", "medium", "high"]),
     ("gemini-3.6-flash", &["low", "medium", "high"]),
     ("gemini-3.1-pro", &["low", "high"]),
+    ("claude-opus-5-5", &["low", "medium", "high", "max"]),
+    ("claude-sonnet-5-5", &["low", "medium", "high", "max"]),
 ];
 
 /// The level to send for `requested` on `model`: a listed model gets its
@@ -321,9 +349,15 @@ fn supported_effort(requested: &str, model: &str) -> String {
         .unwrap_or_else(|| requested.to_string())
 }
 
+/// A slug that already names its level — every level agy appends
+/// (`gemini-3.8-flash-high`, `gemini-4-neon-xhigh`, `claude-opus-5-5-max`).
+/// agy refuses a second one: `--model gemini-4-neon-xhigh conflicts with
+/// --effort=high` (1.5.31).
 fn model_encodes_effort(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
-    lower.ends_with("-high") || lower.ends_with("-medium") || lower.ends_with("-low")
+    ["-low", "-medium", "-high", "-xhigh", "-max"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
 }
 
 fn event_name(value: &Value) -> &str {
@@ -615,6 +649,63 @@ mod tests {
         assert_eq!(envs, expected);
     }
 
+    /// ccpl 反重力分组的 Claude：agy 的 Gemini API 目录里没有它（1.5.31 直接报
+    /// "is not recognized as a known model"），改成自定义模型地址后请求照样发到渠道，
+    /// 型号名干净（`/v1beta/models/claude-opus-5-5:…`），推理档也照常带。
+    #[test]
+    fn gemini_api_channel_sends_other_models_as_custom_model_urls() {
+        let model_and_effort = |gemini_api: bool, model: &str, effort: Option<&str>| {
+            let mut request = req(Some("auto"));
+            request.model = Some(model.into());
+            request.effort = effort.map(str::to_string);
+            let built = if gemini_api {
+                build_gemini_api_command(&request, "agy").unwrap()
+            } else {
+                AgyEngine.build_command(&request, "agy").unwrap()
+            };
+            let args: Vec<String> = built
+                .command
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            let at = |flag: &str| {
+                args.iter()
+                    .position(|a| a == flag)
+                    .map(|i| args[i + 1].clone())
+            };
+            (at("--model"), at("--effort"))
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            model_and_effort(true, "claude-opus-5-5", Some("ultra")),
+            (some("gemini-api://models/claude-opus-5-5"), some("max"))
+        );
+        assert_eq!(
+            model_and_effort(true, " claude-sonnet-5-5 ", Some("xhigh")),
+            (some("gemini-api://models/claude-sonnet-5-5"), some("high"))
+        );
+        // Gemini stays agy's own model, with its own levels.
+        assert_eq!(
+            model_and_effort(true, "gemini-4-carbon", Some("ultra")),
+            (some("gemini-4-carbon"), some("high"))
+        );
+        assert_eq!(
+            model_and_effort(true, "Gemini-4-Neon", None),
+            (some("Gemini-4-Neon"), None)
+        );
+        // A model URL the user wrote is not wrapped again.
+        assert_eq!(
+            model_and_effort(true, "gemini-api://models/claude-opus-5-5", None),
+            (some("gemini-api://models/claude-opus-5-5"), None)
+        );
+        // Official sign-in: Claude is in the account's own catalog.
+        assert_eq!(
+            model_and_effort(false, "claude-opus-5-5", Some("medium")),
+            (some("claude-opus-5-5"), some("medium"))
+        );
+    }
+
     #[test]
     fn resume_and_model_and_extra_dirs() {
         let mut request = req(Some("auto"));
@@ -683,6 +774,14 @@ mod tests {
         assert_eq!(effort_for("gemini-4-neon", "turbo"), some("turbo"));
         // An effort-suffixed slug still carries no flag.
         assert_eq!(effort_for("gemini-3.8-flash-high", "ultra"), None);
+        // Claude 5.5 has low / medium / high / max, no xhigh.
+        assert_eq!(effort_for("claude-opus-5-5", "ultra"), some("max"));
+        assert_eq!(effort_for("claude-opus-5-5", "xhigh"), some("high"));
+        assert_eq!(effort_for("claude-sonnet-5-5", "medium"), some("medium"));
+        // Every level agy appends counts as encoded: a second one is refused
+        // ("--model gemini-4-neon-xhigh conflicts with --effort=high").
+        assert_eq!(effort_for("gemini-4-neon-xhigh", "high"), None);
+        assert_eq!(effort_for("claude-opus-5-5-max", "ultra"), None);
     }
 
     #[test]

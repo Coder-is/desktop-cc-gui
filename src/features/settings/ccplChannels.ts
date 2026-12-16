@@ -58,9 +58,23 @@ export function ccplEnginesFor(provider: CcplProvider | ""): readonly CcplEngine
   }
 }
 
-/** ccpl 反重力分组默认提供的 Gemini 模型（和服务端给这类分组的兜底模型列表一致）。
- *  第一个是反重力渠道的模型，其余写进渠道的 extraModels，反重力引擎的模型列表里都能选到。 */
-export const CCPL_GEMINI_MODELS = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"] as const;
+/** ccpl 反重力分组能用的模型：号池里的号（Ultra）开 agy 会话时实际提供的那几个（36 线上
+ *  2026-12-16 核对，agy 报的可用列表为 gemini-4-neon / carbon / hydrogen、claude-opus-5-5 /
+ *  claude-sonnet-5-5，外加 orchestrator）。gemini-4-argon 12-01 起号上已不提供（Google 并入
+ *  Carbon），反重力上也没有 GPT——ccpl 的 GPT 型号在 Codex 号池，走 Codex 引擎。
+ *  第一个是反重力渠道的模型，其余写进渠道的 extraModels，反重力引擎的模型列表里都能选到。
+ *  Claude 不在 agy 的 Gemini API 目录里，发送时 src-tauri 的 engine/agy.rs 把它写成 agy 的
+ *  自定义模型地址（gemini-api://models/<id>），请求照样发到这个渠道。 */
+export const CCPL_AGY_MODELS = [
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-4-hydrogen",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+] as const;
+
+/** 旧版写进反重力 ccpl 渠道的模型（只有 Gemini）。 */
+const LEGACY_CCPL_AGY_MODELS: readonly string[] = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"];
 
 const isGeminiModel = (model: string) => model.trim().toLowerCase().startsWith("gemini");
 
@@ -87,7 +101,7 @@ export function buildCcplChannels(
   // CLI's own model list and default apply.
   const codexModel = ccplPreset("codex")?.model ?? "";
   const grokModel = ccplPreset("grok")?.model || "grok-build";
-  const [geminiModel, ...geminiExtra] = CCPL_GEMINI_MODELS;
+  const [agyModel, ...agyExtra] = CCPL_AGY_MODELS;
   return {
     claude: {
       name: "ccpl",
@@ -117,14 +131,14 @@ export function buildCcplChannels(
       model: grokModel,
     },
     // 服务器根地址（agy 自己拼 /v1beta）+ 令牌：发送时映射成 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY
-    // （provider_files::env_mapping）。其余 Gemini 模型放 extraModels，模型列表里跟在 model 后面。
+    // （provider_files::env_mapping）。其余模型放 extraModels，模型列表里跟在 model 后面。
     agy: {
       name: "ccpl",
       remark,
       baseUrl: root,
       apiKey: token,
-      model: geminiModel,
-      extraModels: geminiExtra,
+      model: agyModel,
+      extraModels: agyExtra,
     },
   };
 }
@@ -256,11 +270,32 @@ export function withoutLegacyCcplCodexModel(
   return changed ? next : null;
 }
 
+/** The ccpl Antigravity channel with today's model list (adds the Claude models,
+ *  drops gemini-4-argon, which the pool no longer serves) when it still lists
+ *  exactly what earlier versions wrote — the four Gemini 4 models, in any
+ *  order. The channel's own `model` (its default) stays unless it is the
+ *  dropped argon; the rest of CCPL_AGY_MODELS becomes `extraModels`. A list
+ *  the user edited is left alone. Returns null when there is nothing to
+ *  change. */
+export function withCurrentCcplAgyModels(
+  channel: Record<string, unknown> | undefined,
+): Record<string, unknown> | null {
+  if (!channel) return null;
+  const model = typeof channel.model === "string" ? channel.model.trim() : "";
+  const listed = [...new Set([model, ...providerExtraModels(channel)].filter(Boolean))];
+  const legacy = listed.length === LEGACY_CCPL_AGY_MODELS.length && listed.every((m) => LEGACY_CCPL_AGY_MODELS.includes(m));
+  if (!legacy) return null;
+  // 默认模型照旧；默认的若是 argon（号池已不提供）换成列表第一个。
+  const current: readonly string[] = CCPL_AGY_MODELS;
+  const keep = current.includes(model) ? model : CCPL_AGY_MODELS[0];
+  return { ...channel, model: keep, extraModels: current.filter((m) => m !== keep) };
+}
+
 /** Once per app session: rewrite existing ccpl channels that still carry what
- *  earlier versions wrote — the Claude channel's legacy model mapping and the
- *  Codex channel's retired gpt-5.1-codex pin — so a re-login is not needed to
- *  get the CLI's own models. Token, endpoint and anything user-edited stay as
- *  they are. */
+ *  earlier versions wrote — the Claude channel's legacy model mapping, the
+ *  Codex channel's retired gpt-5.1-codex pin and the Antigravity channel's
+ *  Gemini-only list — so a re-login is not needed to get the current models.
+ *  Token, endpoint and anything user-edited stay as they are. */
 export async function migrateCcplChannels(): Promise<boolean> {
   if (migrated) return false;
   migrated = true;
@@ -280,6 +315,11 @@ export async function migrateCcplChannels(): Promise<boolean> {
     );
     if (codex) {
       await ipc.upsertProvider("codex", CCPL_CHANNEL_ID, codex);
+      changed = true;
+    }
+    const agy = withCurrentCcplAgyModels(config.agy?.providers?.[CCPL_CHANNEL_ID] as Record<string, unknown> | undefined);
+    if (agy) {
+      await ipc.upsertProvider("agy", CCPL_CHANNEL_ID, agy);
       changed = true;
     }
     if (changed) notifyCliConfigChanged();

@@ -3,8 +3,9 @@ use serde_json::Value;
 
 /// 反重力引擎当前渠道是 Gemini API Key 渠道（比如 ccpl 账号写的）时，渠道写明的模型：
 /// `model` 在前、`extraModels` 随后；不是这类渠道返回 None。这时 agy 用的是渠道的令牌，
-/// `agy models` 列的是本机 Google 账号的目录（没登录时还要再拉起一次 CLI），ccpl 也没有
-/// 列模型的接口——模型以渠道写的为准，不跑探测。
+/// `agy models` 列的是 agy 自带的 Gemini 目录（不含渠道能给的 Claude），ccpl 的 `/v1/models`
+/// 又按令牌的主分组列、多分组令牌会混进别的分组——模型以渠道写的为准，不跑探测。
+/// 非 Gemini 的型号发送时改写成 agy 的自定义模型地址（engine/agy.rs 的 gemini_api_model_arg）。
 pub(super) fn gemini_api_channel_models() -> Option<Vec<EngineModel>> {
     let provider = crate::config::resolve_provider("agy", None).ok().flatten()?;
     let env = crate::provider_files::channel_env("agy", &provider).ok()?;
@@ -43,16 +44,19 @@ fn channel_model_ids(provider: &Value) -> Vec<String> {
 }
 
 /// Offline fallback when the probe cannot run (binary missing, not signed in,
-/// network, timeout): the built-in list agy 1.5.x itself prints when it cannot
-/// fetch the account catalog, so every row still resolves under `--model`.
-/// The live probe always wins when it returns rows.
+/// network, timeout). agy 1.5.31 no longer prints a built-in list then ("Please
+/// sign in to view available models"), so this is the Antigravity line-up an
+/// Ultra account is offered (checked 2026-12-16 against the models agy's ACP
+/// sessions offer on ccpl's pool): Gemini 4 Neon / Carbon / Hydrogen and Claude
+/// Opus / Sonnet 5.5 — no Argon (folded into Carbon), no GPT. Bare ids, so the
+/// effort slider applies (agy resolves `gemini-4-neon` to `gemini-4-neon-medium`
+/// and the like). The live probe always wins when it returns rows.
 const FALLBACK: &[(&str, &str)] = &[
-    ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
-    ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
-    ("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"),
-    ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"),
-    ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
-    ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+    ("gemini-4-neon", "Gemini 4 Neon"),
+    ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
 ];
 
 pub(super) async fn agy_catalog(bin: &str) -> super::EngineCatalog {

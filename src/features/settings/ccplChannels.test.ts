@@ -20,14 +20,19 @@ import {
   buildCcplChannels,
   ccplEnginesFor,
   CCPL_CHANNEL_ID,
-  CCPL_GEMINI_MODELS,
   migrateCcplChannels,
   resetCcplMigrationForTests,
   syncCcplChannels,
+  withCurrentCcplAgyModels,
   withoutLegacyCcplCodexModel,
   withoutLegacyCcplModels,
 } from "./ccplChannels";
 import { parseCcplError, usd } from "./CcplAccountSection";
+
+/** 反重力号池的号实际提供的（36 线上 agy 会话报的可用列表）：没有 argon，也没有 GPT。 */
+const AGY_EXTRA = ["gemini-4-carbon", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"];
+/** 旧版写进反重力渠道（更早写进 Codex 渠道）的 Gemini 列表。 */
+const LEGACY_GEMINI = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"];
 
 describe("buildCcplChannels", () => {
   const token = "sk-ccpl-abc123";
@@ -59,7 +64,7 @@ describe("buildCcplChannels", () => {
     expect(channels.grok).toMatchObject({ baseUrl: "https://cc.example.com:9443/v1", apiKey: token, name: "ccpl" });
   });
 
-  it("gives Antigravity the server root, the token and the Gemini models", () => {
+  it("gives Antigravity the server root, the token and the pool's Gemini and Claude models", () => {
     // 根地址：agy 自己拼 /v1beta；baseUrl / apiKey 发送时映射成 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY。
     expect(channels.agy).toEqual({
       name: "ccpl",
@@ -67,7 +72,7 @@ describe("buildCcplChannels", () => {
       baseUrl: "https://cc.example.com:9443",
       apiKey: token,
       model: "gemini-4-neon",
-      extraModels: CCPL_GEMINI_MODELS.filter((m) => m !== "gemini-4-neon"),
+      extraModels: AGY_EXTRA,
     });
   });
 });
@@ -125,7 +130,7 @@ describe("applyCcplChannels", () => {
     const [engine, , json] = upsertProvider.mock.calls[0] as [string, string, { model: string; extraModels: string[]; baseUrl: string; apiKey: string }];
     expect(engine).toBe("agy");
     expect(json).toMatchObject({ baseUrl: "https://cc.example.com", apiKey: "sk-ccpl-g", model: "gemini-4-neon" });
-    expect(json.extraModels).toEqual(CCPL_GEMINI_MODELS.filter((m) => m !== "gemini-4-neon"));
+    expect(json.extraModels).toEqual(AGY_EXTRA);
   });
 
   it("keeps GPT in Codex and puts Gemini in Antigravity when the token has both groups", async () => {
@@ -268,6 +273,43 @@ describe("legacy ccpl model mapping", () => {
     expect(withoutLegacyCcplCodexModel(mine)).toBeNull();
     expect(withoutLegacyCcplCodexModel(undefined)).toBeNull();
   });
+
+  it("brings the Gemini-only Antigravity list earlier versions wrote up to the pool's models", () => {
+    const old = { name: "ccpl", apiKey: "sk-ccpl-x", baseUrl: "https://cc.example.com", model: "gemini-4-neon", extraModels: LEGACY_GEMINI.slice(1) };
+    expect(withCurrentCcplAgyModels(old)).toEqual({ ...old, model: "gemini-4-neon", extraModels: AGY_EXTRA });
+    // 默认模型照旧（顺序不同也算旧版写的）；默认是号池已不提供的 argon 时换成第一个。
+    const carbon = { model: "gemini-4-carbon", extraModels: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon"] };
+    expect(withCurrentCcplAgyModels(carbon)).toEqual({
+      model: "gemini-4-carbon",
+      extraModels: ["gemini-4-neon", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"],
+    });
+    const argon = { model: "gemini-4-argon", extraModels: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"] };
+    expect(withCurrentCcplAgyModels(argon)).toMatchObject({ model: "gemini-4-neon", extraModels: AGY_EXTRA });
+  });
+
+  it("leaves an Antigravity list the user edited, or one already current, alone", () => {
+    expect(withCurrentCcplAgyModels({ model: "gemini-4-neon", extraModels: ["gemini-4-carbon"] })).toBeNull();
+    expect(withCurrentCcplAgyModels({ model: "gemini-4-neon", extraModels: [...LEGACY_GEMINI.slice(1), "gemini-3.8-flash"] })).toBeNull();
+    expect(withCurrentCcplAgyModels({ model: "gemini-4-neon", extraModels: AGY_EXTRA })).toBeNull();
+    expect(withCurrentCcplAgyModels(undefined)).toBeNull();
+  });
+
+  it("updates an existing ccpl Antigravity channel once, without re-login", async () => {
+    resetCcplMigrationForTests();
+    upsertProvider.mockClear();
+    getCliConfig.mockResolvedValueOnce({
+      agy: {
+        current: CCPL_CHANNEL_ID,
+        providers: { [CCPL_CHANNEL_ID]: { name: "ccpl", apiKey: "sk-ccpl-x", model: "gemini-4-neon", extraModels: LEGACY_GEMINI.slice(1) } },
+      },
+    });
+    expect(await migrateCcplChannels()).toBe(true);
+    expect(upsertProvider.mock.calls).toEqual([
+      ["agy", CCPL_CHANNEL_ID, { name: "ccpl", apiKey: "sk-ccpl-x", model: "gemini-4-neon", extraModels: AGY_EXTRA }],
+    ]);
+    expect(await migrateCcplChannels()).toBe(false);
+    expect(upsertProvider).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("syncCcplChannels", () => {
@@ -287,7 +329,7 @@ describe("syncCcplChannels", () => {
       claude: { current: CCPL_CHANNEL_ID, providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-old" } } },
       codex: {
         current: CCPL_CHANNEL_ID,
-        providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-old", model: "gpt-5.1-codex", extraModels: [...CCPL_GEMINI_MODELS] } },
+        providers: { [CCPL_CHANNEL_ID]: { apiKey: "sk-ccpl-old", model: "gpt-5.1-codex", extraModels: LEGACY_GEMINI } },
       },
     });
     expect(await syncCcplChannels(status)).toBe(true);
