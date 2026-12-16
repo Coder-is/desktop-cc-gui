@@ -13,15 +13,17 @@ import {
  * click: which engines need one, whether it still deserves a red dot, and the
  * once-per-session version check after startup.
  *
- * Nothing here downloads anything: the prompts only open the install / update
- * dialog, which runs when the user confirms there. The startup check reads
- * versions only (one `<bin> --version` plus a registry request per installed
- * engine, results cached for {@link CLI_VERSION_RECHECK_MS}).
+ * Nothing here downloads anything by itself: a prompt starts the one-click
+ * install / update only when the user clicks it (CliLifecycleDialogHost). The
+ * startup check reads versions only (one `<bin> --version` plus a registry
+ * request per installed engine, results cached for
+ * {@link CLI_VERSION_RECHECK_MS}).
  */
 
 /** Engines with a one-click install / update channel — mirrors the backend's
- *  `cli_lifecycle::update_kind` (Claude Code and Codex: the app's own download,
- *  the official installer or npm; the rest: npm). */
+ *  `cli_lifecycle::update_kind`: the app's own download (Claude Code, Codex,
+ *  Grok, Antigravity, Qoder, CodeBuddy), the official installer (MiniMax, and
+ *  Claude Code / Codex installs made with it) or npm (the rest). */
 export const CLI_LIFECYCLE_ENGINES: readonly EngineId[] = [
   "claude",
   "codex",
@@ -30,6 +32,12 @@ export const CLI_LIFECYCLE_ENGINES: readonly EngineId[] = [
   "omp",
   "dsh",
   "opencode",
+  "grok",
+  "agy",
+  "qoder",
+  "qoder-cn",
+  "minimax",
+  "codebuddy",
 ];
 
 /** Missing installs worth prompting for: the two CLIs nearly everyone starts
@@ -43,6 +51,8 @@ export interface CliLifecycleState {
   version: string | null;
   /** Show the red dot: not dismissed for this install / this version. */
   attention: boolean;
+  /** The install / update is running right now. */
+  running: boolean;
 }
 
 // ---- dismissals ("以后再说" / 「这个版本先不提醒」) ------------------------
@@ -121,19 +131,21 @@ export function useCliOnboardingDismissed(): boolean {
  */
 export function cliLifecycleStates(
   engines: readonly EngineInfo[],
-  statuses: ReadonlyMap<string, { status: CliVersionStatus | null }>,
+  statuses: ReadonlyMap<string, { status: CliVersionStatus | null; updating?: boolean }>,
   dismissedMap: Readonly<Record<string, string>>,
 ): Record<string, CliLifecycleState> {
   const out: Record<string, CliLifecycleState> = {};
   for (const engine of engines) {
     if (!engine.enabled) continue;
     if (!(CLI_LIFECYCLE_ENGINES as readonly string[]).includes(engine.id)) continue;
+    const running = statuses.get(engine.id)?.updating === true;
     if (!engine.available) {
       if ((INSTALL_PROMPT_ENGINES as readonly string[]).includes(engine.id)) {
         out[engine.id] = {
           kind: "install",
           version: null,
           attention: dismissedMap[engine.id] !== DISMISSED_INSTALL,
+          running,
         };
       }
       continue;
@@ -150,6 +162,7 @@ export function cliLifecycleStates(
         kind: "update",
         version: status.latestVersion,
         attention: dismissedMap[engine.id] !== status.latestVersion,
+        running,
       };
     }
   }

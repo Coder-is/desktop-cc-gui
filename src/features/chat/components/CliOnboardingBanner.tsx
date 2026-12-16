@@ -8,19 +8,26 @@ import {
   INSTALL_PROMPT_ENGINES,
   useCliOnboardingDismissed,
 } from "@/features/settings/cliLifecycle";
+import type { EngineId } from "@/features/settings/providers";
+import {
+  cliProgressPercent,
+  useCliRunProgress,
+  useCliVersionStatuses,
+} from "@/features/settings/useCliVersionStatus";
 import { cx } from "@/utils/cx";
 import { useChatStore } from "../store";
 
 /**
  * First run: none of the CLIs most users start with (Claude Code, Codex) is
- * installed. One line with a 安装 button per missing CLI — the button opens
- * the install dialog, nothing downloads before the user confirms there — and
- * 以后再说, which hides this line for good (the composer's engine menu keeps
- * its 安装 rows). With one of them installed the menu row is enough.
+ * installed. One line with a 下载 button per missing CLI — one click starts
+ * the download, the button then shows its progress — and 以后再说, which
+ * hides this line for good (the composer's engine menu keeps its 安装 rows).
+ * With one of them installed the menu row is enough.
  */
 export function CliOnboardingBanner({ className }: { className?: string }) {
   const { t } = useTranslation();
   const engines = useChatStore((s) => s.engines);
+  const statuses = useCliVersionStatuses();
   const dismissed = useCliOnboardingDismissed();
   const { missing, enabled } = useMemo(() => {
     const enabledIds = INSTALL_PROMPT_ENGINES.filter((id) =>
@@ -47,13 +54,31 @@ export function CliOnboardingBanner({ className }: { className?: string }) {
         {t("chat.cliOnboardingText", { engines: names })}
       </span>
       {missing.map((id) => (
-        <Button key={id} size="xs" onClick={() => requestCliLifecycle(id)}>
-          {t("chat.cliOnboardingInstall", { engine: CLI_DISPLAY_NAMES[id] ?? id })}
-        </Button>
+        <InstallButton
+          key={id}
+          engine={id}
+          name={CLI_DISPLAY_NAMES[id] ?? id}
+          running={statuses.get(id)?.updating === true}
+        />
       ))}
       <Button size="xs" variant="ghost" onClick={() => dismissCliOnboarding(missing)}>
         {t("chat.cliOnboardingLater")}
       </Button>
     </div>
+  );
+}
+
+/** 下载 <CLI>; while its download runs, the percentage (when known). */
+function InstallButton({ engine, name, running }: { engine: EngineId; name: string; running: boolean }) {
+  const { t } = useTranslation();
+  const percent = cliProgressPercent(useCliRunProgress(engine));
+  return (
+    <Button size="xs" disabled={running} onClick={() => requestCliLifecycle(engine)}>
+      {!running
+        ? t("chat.cliOnboardingInstall", { engine: name })
+        : percent === null
+          ? t("chat.cliOnboardingDownloading", { engine: name })
+          : t("chat.cliOnboardingDownloadingPercent", { engine: name, percent })}
+    </Button>
   );
 }

@@ -10,9 +10,8 @@ import type { CliVersionStatus } from "@/lib/ipc";
 import { openExternal } from "@/lib/platform";
 import { cx } from "@/utils/cx";
 import { ENGINE_DOCS_URLS, type EngineId } from "./providers";
-import { CliUpdateDialog } from "./CliUpdateDialog";
-import { useCliUpdateFlow } from "./useCliUpdateFlow";
-import { useCliVersionStatus } from "./useCliVersionStatus";
+import { requestCliLifecycle } from "./CliLifecycleDialogHost";
+import { cliProgressPercent, useCliRunProgress, useCliVersionStatus } from "./useCliVersionStatus";
 import { dismissCliLifecycle, useCliLifecycle } from "./cliLifecycle";
 import { useChatStore } from "@/features/chat/store";
 
@@ -20,11 +19,15 @@ import { useChatStore } from "@/features/chat/store";
  * CLI 管理 page-header cluster: icon-only docs and refresh buttons flanking
  * a single segmented pill — the left segment carries the version status
  * (checking / not installed / local version + ✓ or ↑), the right segment is
- * the install/update CTA naming the target version. One piece of information
- * (current → target) reads as one control, and every element shares the
- * small-button 32px height. While that install / update still carries a red
- * dot elsewhere (composer menu, account menu, settings rail), 先不提醒 next to
- * the pill dismisses it — an update until a newer version than this one.
+ * the one-click download/update button naming the target version (↓ 下载
+ * x.y.z / ↑ 更新至 x.y.z). One click starts it; while it runs, the same
+ * segment shows 下载中 / 更新中 with the percentage and a fill when the
+ * download reports its size. A failure opens the install dialog with the
+ * reason and the log. One piece of information (current → target) reads as
+ * one control, and every element shares the small-button 32px height. While
+ * that install / update still carries a red dot elsewhere (composer menu,
+ * account menu, settings rail), 先不提醒 next to the pill dismisses it — an
+ * update until a newer version than this one.
  *
  * Version data comes from the shared store (useCliVersionStatus) — probes run
  * on mount and the refresh button only, so opening settings never blocks on
@@ -33,7 +36,7 @@ import { useChatStore } from "@/features/chat/store";
 export function CliHeaderActions({ engine }: { engine: EngineId }) {
   const { t } = useTranslation();
   const { status, loading, error, updating, refresh } = useCliVersionStatus(engine);
-  const updateFlow = useCliUpdateFlow(engine);
+  const progress = useCliRunProgress(engine);
   const engines = useChatStore((s) => s.engines);
   const lifecycleState = useCliLifecycle(engines)[engine];
   // Store-driven: the probe also runs on mount, and the button should read as
@@ -71,7 +74,8 @@ export function CliHeaderActions({ engine }: { engine: EngineId }) {
           status={status}
           loading={loading}
           updating={updating}
-          onBegin={() => void updateFlow.begin()}
+          percent={cliProgressPercent(progress)}
+          onBegin={() => requestCliLifecycle(engine)}
         />
       </span>
       {lifecycleState?.attention && !updating && (
@@ -88,7 +92,6 @@ export function CliHeaderActions({ engine }: { engine: EngineId }) {
           {t("settings.cliDismissAttention")}
         </Button>
       )}
-      <CliUpdateDialog engine={engine} flow={updateFlow} />
     </div>
   );
 }
@@ -153,51 +156,94 @@ function VersionStatusIcon({ status }: { status: CliVersionStatus }) {
   return null;
 }
 
-/** Right pill segment: the install/update CTA naming the target version. */
+/** Right pill segment: the one-click download/update button naming the target
+ *  version; while a run is going, its progress. */
 function LifecycleButton({
   status,
   loading,
   updating,
+  percent,
   onBegin,
 }: {
   status: CliVersionStatus | null;
   loading: boolean;
   updating: boolean;
+  /** Download percentage of the running install, when its size is known. */
+  percent: number | null;
   onBegin: () => void;
 }) {
-  // No lifecycle action when the engine has no install channel (grok), and
-  // no segment while the status is still unknown or nothing needs doing.
+  // No lifecycle action when the engine has no install channel (an install
+  // of it the user made), and no segment while the status is still unknown
+  // or nothing needs doing — unless a run is going.
   if (status === null || status.updateKind === null) return null;
-  if (status.installed && !status.updateAvailable) return null;
+  if (!updating && status.installed && !status.updateAvailable) return null;
+  const fill = updating && percent !== null;
   return (
     <button
       type="button"
       className={cx(
-        "inline-flex cursor-pointer items-center gap-1 px-2.5 text-[13px] font-medium",
+        "relative inline-flex items-center px-2.5 text-[13px] font-medium",
         "bg-button-primary text-text-white",
+        updating ? "cursor-default" : "cursor-pointer",
         "disabled:cursor-not-allowed disabled:text-button-primary-disabled-foreground",
       )}
-      disabled={updating || loading}
-      onClick={onBegin}
+      // A probe in flight may still change what the button would do; a run
+      // in flight ignores clicks but keeps its progress readable.
+      disabled={loading && !updating}
+      aria-busy={updating || undefined}
+      onClick={updating ? undefined : onBegin}
     >
-      <LifecycleContent status={status} updating={updating} />
+      {fill && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 left-0 bg-white/20 transition-[width] duration-150 ease-out"
+          style={{ width: `${percent}%` }}
+        />
+      )}
+      <span className="relative inline-flex items-center gap-1 tabular-nums">
+        <LifecycleContent status={status} updating={updating} percent={percent} />
+      </span>
     </button>
   );
 }
 
-function LifecycleContent({ status, updating }: { status: CliVersionStatus; updating: boolean }) {
+function LifecycleContent({
+  status,
+  updating,
+  percent,
+}: {
+  status: CliVersionStatus;
+  updating: boolean;
+  percent: number | null;
+}) {
   const { t } = useTranslation();
-  if (updating) return <>{t("settings.cliUpdating")}</>;
+  const install = !status.installed;
+  if (updating) {
+    if (percent !== null) {
+      return (
+        <>
+          {t(install ? "settings.cliDownloadingPercent" : "settings.cliUpdatingPercent", {
+            percent,
+          })}
+        </>
+      );
+    }
+    return <>{t(install ? "settings.cliDownloading" : "settings.cliUpdating")}</>;
+  }
+  if (install) {
+    return (
+      <>
+        <Download className="size-3.5" aria-hidden />
+        {status.latestVersion
+          ? t("settings.cliDownloadVersion", { version: status.latestVersion })
+          : t("settings.cliDownload")}
+      </>
+    );
+  }
   return (
     <>
-      {status.installed ? (
-        <ArrowUp className="size-3.5" aria-hidden />
-      ) : (
-        <Download className="size-3.5" aria-hidden />
-      )}
-      {status.installed
-        ? t("settings.cliUpdateTo", { version: status.latestVersion ?? "" })
-        : t("settings.cliInstall")}
+      <ArrowUp className="size-3.5" aria-hidden />
+      {t("settings.cliUpdateTo", { version: status.latestVersion ?? "" })}
     </>
   );
 }

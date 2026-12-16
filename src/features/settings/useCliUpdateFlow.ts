@@ -1,38 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { subscribeTauriEvent } from "@/hooks/use-tauri-event";
-import { listenCliUpdateProgress } from "@/lib/events";
+import { listenCliUpdateProgress, type CliUpdateProgress } from "@/lib/events";
 import { ipc, type CliUpdatePlan } from "@/lib/ipc";
 import { launchCliInstallInTerminal } from "./cliInstallTerminal";
 import type { EngineId } from "./providers";
-import { useCliVersionStatus } from "./useCliVersionStatus";
+import {
+  claimCliRun,
+  releaseCliRun,
+  setCliRunProgress,
+  useCliVersionStatus,
+  type CliDownloadProgress,
+} from "./useCliVersionStatus";
+
+export type { CliDownloadProgress } from "./useCliVersionStatus";
 
 /**
- * One-click CLI install/update flow behind the confirm dialog:
- * idle → planning → ready → running → done | error. `begin` asks the
- * backend for the exact execution plan (command preview + manual
- * fallback); `confirm` stamps a runId, subscribes to the streamed
- * `cli://update-progress` events for that run, and drives the shared
- * version store's update (which keeps the header pill on 更新中… and
- * re-probes the version afterwards).
+ * One-click CLI install/update: a click plans and runs right away —
+ * idle → planning → running → idle — with the progress on the button that was
+ * clicked (the shared version store carries `updating` and the download
+ * bytes to every entry point). The dialog only comes up when there is
+ * something to read: the run could not start or failed (error, with the plan,
+ * the log and a retry), or the CLI's official installer was handed to the
+ * built-in terminal (terminal). A retry started from that dialog keeps it
+ * open with the live log; closing it never stops a run.
  *
- * Official installer scripts (`plan.terminalCommand`) take the other
- * branch: ready → terminal. The line is typed into the built-in terminal and
- * the version store follows that tab to completion, so the dialog may close
- * while the installer keeps running where the user can see it.
+ * Official installer scripts (`plan.terminalCommand`) are never run by the
+ * app: the line is typed into the built-in terminal (launching → terminal),
+ * and the version store follows that tab to completion.
  *
- * The listener only exists while a run is active — idle settings pages
- * pay nothing.
+ * The progress listener only exists while a run is active, and is in place
+ * before the backend starts, so idle pages pay nothing and no early line is
+ * lost.
  */
 
 export type CliUpdateFlowStatus =
   | "idle"
   | "planning"
-  | "ready"
-  /** Opening the terminal tab (up to ~7s): the confirm button stays off. */
+  /** Opening the terminal tab (up to ~7s). */
   | "launching"
   | "running"
   | "terminal"
-  | "done"
   | "error";
 
 /** Why a terminal launch did not start (rendered from i18n by the dialog). */
@@ -48,6 +54,9 @@ const MAX_LOG_LINES = 200;
 
 export interface CliUpdateFlowState {
   status: CliUpdateFlowStatus;
+  /** The dialog is up: the run failed or could not start, the installer went
+   *  to the terminal, or a retry was started from the dialog. */
+  visible: boolean;
   plan: CliUpdatePlan | null;
   error: string | null;
   notice: CliUpdateNotice | null;
@@ -58,14 +67,9 @@ export interface CliUpdateFlowState {
   progress: CliDownloadProgress | null;
 }
 
-export interface CliDownloadProgress {
-  done: number;
-  /** Null when the server sent no length. */
-  total: number | null;
-}
-
 const IDLE: CliUpdateFlowState = {
   status: "idle",
+  visible: false,
   plan: null,
   error: null,
   notice: null,
@@ -76,13 +80,15 @@ const IDLE: CliUpdateFlowState = {
 
 export interface CliUpdateFlow {
   state: CliUpdateFlowState;
-  /** Open the dialog and fetch the execution plan. */
-  begin: () => Promise<void>;
-  /** Run the planned command, streaming output into the dialog. */
-  confirm: () => Promise<void>;
-  /** Close the dialog (a no-op while a run is active). */
+  /** Plan and run the install / update now. `fromDialog`: a retry from the
+   *  open dialog, which then stays up with the live log. Resolves false when
+   *  a run of this CLI is already going (from any entry point). */
+  begin: (options?: { fromDialog?: boolean }) => Promise<boolean>;
+  /** Hide the dialog. A run in progress keeps going. */
   close: () => void;
 }
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function useCliUpdateFlow(
   engine: EngineId,
@@ -91,102 +97,122 @@ export function useCliUpdateFlow(
   const { update, watchTerminal } = useCliVersionStatus(engine);
   const [state, setState] = useState<CliUpdateFlowState>(IDLE);
   const callbacksRef = useRef(callbacks);
-  /** One terminal launch at a time: a second click must not type the
-   *  installer into a second tab. A ref, not state: the click handler's
-   *  closure would still see the old status. */
-  const launchingRef = useRef(false);
-  /** Bumped by close/begin: a launch that settles afterwards must not
-   *  reopen a dialog the user dismissed. */
+  /** Bumped by begin/close: a step that settles after the dialog was closed
+   *  must not bring it back. */
   const generationRef = useRef(0);
   useEffect(() => {
     callbacksRef.current = callbacks;
   });
 
-  // Subscribe only for the duration of a run; events carry the runId, so a
-  // stale/other-engine run can never leak lines into this dialog.
-  const running = state.status === "running";
-  useEffect(() => {
-    if (!running) return;
-    // subscribeTauriEvent also covers the race where this teardown runs
-    // before the listen promise resolves (late unlistener fires at once).
-    return subscribeTauriEvent(() =>
-      listenCliUpdateProgress((events) => {
-        setState((cur) => {
-          if (cur.runId === null) return cur;
-          let logs = cur.logs;
-          let progress = cur.progress;
-          for (const event of events) {
-            if (event.runId !== cur.runId) continue;
-            if (event.phase === "stdout" || event.phase === "stderr") {
-              logs = [...logs, { stream: event.phase, text: event.line ?? "" }];
-            } else if (event.phase === "progress" && typeof event.done === "number") {
-              progress = { done: event.done, total: typeof event.total === "number" ? event.total : null };
-            }
-          }
-          if (logs === cur.logs && progress === cur.progress) return cur;
-          if (logs.length > MAX_LOG_LINES) logs = logs.slice(-MAX_LOG_LINES);
-          return { ...cur, logs, progress };
-        });
-      }),
-    );
-  }, [running]);
-
-  const begin = useCallback(async () => {
-    generationRef.current += 1;
-    setState({ ...IDLE, status: "planning" });
-    try {
-      const plan = await ipc.cliUpdatePlan(engine);
-      setState({ ...IDLE, status: "ready", plan });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setState({ ...IDLE, status: "error", error: message });
-      callbacksRef.current?.onError?.(message);
-    }
-  }, [engine]);
-
-  const confirm = useCallback(async () => {
-    const terminalCommand = state.plan?.terminalCommand;
-    if (terminalCommand) {
-      if (launchingRef.current) return;
-      launchingRef.current = true;
-      const generation = generationRef.current;
-      setState((cur) => ({ ...cur, status: "launching", error: null, notice: null }));
-      try {
+  const run = useCallback(
+    async (plan: CliUpdatePlan, visible: boolean, generation: number) => {
+      const terminalCommand = plan.terminalCommand;
+      if (terminalCommand) {
+        setState({ ...IDLE, status: "launching", visible, plan });
         const launch = await launchCliInstallInTerminal(terminalCommand);
         // The installer runs in its tab either way: follow it to completion
         // even if the dialog was closed meanwhile.
         if (launch.ok) watchTerminal(launch.terminalId);
-        if (generation !== generationRef.current) return;
-        if (!launch.ok) {
-          setState((cur) => ({ ...cur, status: "error", notice: launch.reason }));
+        else releaseCliRun(engine);
+        if (generation !== generationRef.current) {
+          setState(IDLE);
           return;
         }
-        setState((cur) => ({ ...cur, status: "terminal" }));
-      } finally {
-        launchingRef.current = false;
+        setState((cur) =>
+          launch.ok
+            ? { ...cur, status: "terminal", visible: true }
+            : { ...cur, status: "error", visible: true, notice: launch.reason },
+        );
+        return;
       }
-      return;
-    }
-    const runId = `${engine}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setState((cur) => ({ ...cur, status: "running", runId, logs: [], progress: null, error: null, notice: null }));
-    try {
-      await update(runId);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setState((cur) => (cur.runId === runId ? { ...cur, status: "error", error: message } : cur));
-      callbacksRef.current?.onError?.(message);
-      return;
-    }
-    setState((cur) => (cur.runId === runId ? { ...cur, status: "done" } : cur));
-    callbacksRef.current?.onSuccess?.();
-  }, [engine, update, watchTerminal, state.plan]);
+
+      const runId = `${engine}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setState({ ...IDLE, status: "running", visible, plan, runId });
+      const onEvents = (events: CliUpdateProgress[]) => {
+        const lines: CliUpdateLogLine[] = [];
+        let progress: CliDownloadProgress | null = null;
+        for (const event of events) {
+          if (event.runId !== runId) continue;
+          if (event.phase === "stdout" || event.phase === "stderr") {
+            lines.push({ stream: event.phase, text: event.line ?? "" });
+          } else if (event.phase === "progress" && typeof event.done === "number") {
+            progress = {
+              done: event.done,
+              total: typeof event.total === "number" ? event.total : null,
+            };
+          }
+        }
+        if (progress) setCliRunProgress(engine, progress);
+        if (lines.length === 0 && !progress) return;
+        setState((cur) => {
+          if (cur.runId !== runId) return cur;
+          let logs = lines.length > 0 ? [...cur.logs, ...lines] : cur.logs;
+          if (logs.length > MAX_LOG_LINES) logs = logs.slice(-MAX_LOG_LINES);
+          return { ...cur, logs, progress: progress ?? cur.progress };
+        });
+      };
+      let unlisten: (() => void) | null = null;
+      try {
+        unlisten = await listenCliUpdateProgress(onEvents);
+      } catch {
+        // No event bridge: the run still completes, just without a live log.
+      }
+      try {
+        await update(runId);
+      } catch (e) {
+        const message = errorText(e);
+        setState((cur) =>
+          cur.runId === runId ? { ...cur, status: "error", visible: true, error: message } : cur,
+        );
+        callbacksRef.current?.onError?.(message);
+        return;
+      } finally {
+        unlisten?.();
+      }
+      setState((cur) => (cur.runId === runId ? IDLE : cur));
+      callbacksRef.current?.onSuccess?.();
+    },
+    [engine, update, watchTerminal],
+  );
+
+  const begin = useCallback(
+    async (options?: { fromDialog?: boolean }): Promise<boolean> => {
+      if (!claimCliRun(engine)) return false;
+      generationRef.current += 1;
+      const generation = generationRef.current;
+      const visible = options?.fromDialog === true;
+      setState({ ...IDLE, status: "planning", visible });
+      let plan: CliUpdatePlan;
+      try {
+        plan = await ipc.cliUpdatePlan(engine);
+      } catch (e) {
+        const message = errorText(e);
+        releaseCliRun(engine, message);
+        setState({ ...IDLE, status: "error", visible: true, error: message });
+        callbacksRef.current?.onError?.(message);
+        return true;
+      }
+      if (!plan.canRun) {
+        releaseCliRun(engine);
+        setState({ ...IDLE, status: "error", visible: true, plan });
+        callbacksRef.current?.onError?.(plan.blockers.join("\n"));
+        return true;
+      }
+      // Closed while planning: the run goes on without the dialog.
+      await run(plan, visible && generation === generationRef.current, generation);
+      return true;
+    },
+    [engine, run],
+  );
 
   const close = useCallback(() => {
-    // Only terminal launches read the generation; an in-app npm run keeps
-    // its dialog (closing is a no-op while it runs).
     generationRef.current += 1;
-    setState((cur) => (cur.status === "running" ? cur : IDLE));
+    setState((cur) =>
+      cur.status === "planning" || cur.status === "launching" || cur.status === "running"
+        ? { ...cur, visible: false }
+        : IDLE,
+    );
   }, []);
 
-  return { state, begin, confirm, close };
+  return { state, begin, close };
 }

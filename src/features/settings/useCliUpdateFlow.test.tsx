@@ -26,6 +26,7 @@ import type { CliUpdatePlan, CliVersionStatus } from "@/lib/ipc";
 import type { CliUpdateProgress } from "@/lib/events";
 import type { EngineId } from "./providers";
 import { useCliUpdateFlow, type CliUpdateFlow } from "./useCliUpdateFlow";
+import { cliVersionEntry, resetCliVersionStoreForTests } from "./useCliVersionStatus";
 
 // React 18's act() requires this flag to be set by the test environment.
 declare global {
@@ -68,8 +69,6 @@ function Probe({ engine, capture }: { engine: EngineId; capture: (v: CliUpdateFl
   return null;
 }
 
-// The version store behind the flow is module-level session state keyed by
-// engine: each test uses its own engine so it starts cold.
 describe("useCliUpdateFlow", () => {
   let container: HTMLDivElement;
   let root: Root | null;
@@ -79,16 +78,20 @@ describe("useCliUpdateFlow", () => {
   };
   /** The progress listener registered while a run is active. */
   let progressListener: ((events: CliUpdateProgress[]) => void) | null;
+  const unlisten = vi.fn();
 
   beforeEach(() => {
+    resetCliVersionStoreForTests();
     for (const mock of Object.values(mocks)) mock.mockReset();
+    unlisten.mockReset();
     mocks.listenCliUpdateProgress.mockImplementation(
       (cb: (events: CliUpdateProgress[]) => void) => {
         progressListener = cb;
-        return Promise.resolve(() => {});
+        return Promise.resolve(unlisten);
       },
     );
     progressListener = null;
+    terminalMocks.launchCliInstallInTerminal.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = null;
@@ -111,37 +114,26 @@ describe("useCliUpdateFlow", () => {
     });
   }
 
-  it("begin fetches the execution plan and waits for confirmation", async () => {
-    mocks.cliUpdatePlan.mockResolvedValue(plan("kimi"));
-    await render("kimi");
-    expect(latest.state.status).toBe("idle");
-
-    await act(async () => {
-      await latest.begin();
-    });
-    expect(latest.state.status).toBe("ready");
-    expect(latest.state.plan?.command).toEqual(["npm", "install", "-g", "pkg@latest"]);
-    // No run yet: no runId, no listener, no invoke.
-    expect(mocks.cliUpdate).not.toHaveBeenCalled();
-    expect(mocks.listenCliUpdateProgress).not.toHaveBeenCalled();
-  });
-
-  it("confirm streams only the current run's lines, then finishes done", async () => {
+  it("one click plans and runs right away, without a dialog", async () => {
     mocks.cliUpdatePlan.mockResolvedValue(plan("pi"));
     const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
     mocks.cliUpdate.mockReturnValue(run.promise);
     await render("pi");
-    await act(async () => {
-      await latest.begin();
-    });
+    expect(latest.state.status).toBe("idle");
 
     await act(async () => {
-      void latest.confirm();
+      void latest.begin();
     });
     expect(latest.state.status).toBe("running");
+    expect(latest.state.visible).toBe(false);
     expect(mocks.cliUpdate).toHaveBeenCalledTimes(1);
+    // The listener is in place before the backend starts emitting.
+    expect(mocks.listenCliUpdateProgress.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.cliUpdate.mock.invocationCallOrder[0],
+    );
+    // Every entry point sees the run through the shared store.
+    expect(cliVersionEntry("pi").updating).toBe(true);
     const runId = mocks.cliUpdate.mock.calls[0][1] as string;
-    expect(progressListener).not.toBeNull();
 
     await act(async () => {
       progressListener?.([
@@ -162,12 +154,15 @@ describe("useCliUpdateFlow", () => {
       run.resolve({ ok: true, version: "1.1.0" });
       await run.promise;
     });
-    expect(latest.state.status).toBe("done");
+    expect(latest.state.status).toBe("idle");
+    expect(latest.state.visible).toBe(false);
+    expect(cliVersionEntry("pi").updating).toBe(false);
+    expect(unlisten).toHaveBeenCalledTimes(1);
     // Success re-probes the version through the shared store.
-    expect(mocks.cliVersionStatus.mock.calls.length).toBeGreaterThan(1);
+    expect(mocks.cliVersionStatus).toHaveBeenCalled();
   });
 
-  it("an in-app download tracks its byte progress beside the log", async () => {
+  it("an in-app download publishes its byte progress for the clicked button", async () => {
     mocks.cliUpdatePlan.mockResolvedValue({
       ...plan("minimax"),
       kind: "download",
@@ -179,12 +174,9 @@ describe("useCliUpdateFlow", () => {
     mocks.cliUpdate.mockReturnValue(run.promise);
     await render("minimax");
     await act(async () => {
-      await latest.begin();
+      void latest.begin();
     });
     // The download runs in the app, not in a terminal tab.
-    await act(async () => {
-      void latest.confirm();
-    });
     expect(terminalMocks.launchCliInstallInTerminal).not.toHaveBeenCalled();
     expect(latest.state.status).toBe("running");
     expect(latest.state.progress).toBeNull();
@@ -213,49 +205,98 @@ describe("useCliUpdateFlow", () => {
       run.resolve({ ok: true, version: "2.1.337" });
       await run.promise;
     });
-    expect(latest.state.status).toBe("done");
+    expect(latest.state.status).toBe("idle");
   });
 
-  it("a failed run surfaces the error and offers retry", async () => {
+  it("a failed run opens the dialog with the error, and a retry re-plans", async () => {
     mocks.cliUpdatePlan.mockResolvedValue(plan("omp"));
-    mocks.cliUpdate.mockRejectedValue(new Error("npm boom"));
+    mocks.cliUpdate.mockRejectedValueOnce(new Error("npm boom"));
     await render("omp");
     await act(async () => {
       await latest.begin();
     });
-
-    await act(async () => {
-      await latest.confirm();
-    });
     expect(latest.state.status).toBe("error");
+    expect(latest.state.visible).toBe(true);
     expect(latest.state.error).toBe("npm boom");
-    // The plan stays so retry can re-run without re-planning.
     expect(latest.state.plan).not.toBeNull();
+    expect(cliVersionEntry("omp").updating).toBe(false);
+
+    // A retry from the dialog keeps it up with the live log.
+    const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
+    mocks.cliUpdate.mockReturnValue(run.promise);
+    await act(async () => {
+      void latest.begin({ fromDialog: true });
+    });
+    expect(mocks.cliUpdatePlan).toHaveBeenCalledTimes(2);
+    expect(latest.state.status).toBe("running");
+    expect(latest.state.visible).toBe(true);
+    await act(async () => {
+      run.resolve({ ok: true, version: "1.1.0" });
+      await run.promise;
+    });
+    expect(latest.state.status).toBe("idle");
+    expect(latest.state.visible).toBe(false);
   });
 
-  it("close is a no-op while a run is active", async () => {
+  it("a plan that cannot run explains why instead of running", async () => {
+    mocks.cliUpdatePlan.mockResolvedValue({
+      ...plan("grok"),
+      kind: "none",
+      canRun: false,
+      blockers: ["grok 不支持一键安装/更新。"],
+    });
+    await render("grok");
+    await act(async () => {
+      await latest.begin();
+    });
+    expect(mocks.cliUpdate).not.toHaveBeenCalled();
+    expect(latest.state.status).toBe("error");
+    expect(latest.state.visible).toBe(true);
+    expect(latest.state.plan?.blockers).toEqual(["grok 不支持一键安装/更新。"]);
+    expect(cliVersionEntry("grok").updating).toBe(false);
+  });
+
+  it("a second click while the CLI is installing does not start another run", async () => {
     mocks.cliUpdatePlan.mockResolvedValue(plan("claude"));
     const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
     mocks.cliUpdate.mockReturnValue(run.promise);
     await render("claude");
     await act(async () => {
-      await latest.begin();
+      void latest.begin();
     });
+    let second: boolean | undefined;
     await act(async () => {
-      void latest.confirm();
+      second = await latest.begin();
     });
+    expect(second).toBe(false);
+    expect(mocks.cliUpdatePlan).toHaveBeenCalledTimes(1);
+    expect(mocks.cliUpdate).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      run.resolve({ ok: true, version: "1.1.0" });
+      await run.promise;
+    });
+  });
+
+  it("closing hides the dialog but never stops the run", async () => {
+    mocks.cliUpdatePlan.mockResolvedValue(plan("kimi"));
+    const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
+    mocks.cliUpdate.mockReturnValue(run.promise);
+    await render("kimi");
+    await act(async () => {
+      void latest.begin({ fromDialog: true });
+    });
+    expect(latest.state.visible).toBe(true);
 
     await act(async () => {
       latest.close();
     });
     expect(latest.state.status).toBe("running");
+    expect(latest.state.visible).toBe(false);
+    expect(cliVersionEntry("kimi").updating).toBe(true);
 
     await act(async () => {
       run.resolve({ ok: true, version: "1.1.0" });
       await run.promise;
-    });
-    await act(async () => {
-      latest.close();
     });
     expect(latest.state.status).toBe("idle");
   });
@@ -263,91 +304,59 @@ describe("useCliUpdateFlow", () => {
   it("an official installer is typed into the terminal, never run by the app", async () => {
     const line = 'curl -fsSL https://claude.ai/install.sh | bash; echo "__CCGUI_CLI_DONE__$?"';
     mocks.cliUpdatePlan.mockResolvedValue({ ...plan("codex"), kind: "native", command: [line], terminalCommand: line });
-    terminalMocks.launchCliInstallInTerminal.mockReset().mockResolvedValue({ ok: true, terminalId: "tab-1" });
+    terminalMocks.launchCliInstallInTerminal.mockResolvedValue({ ok: true, terminalId: "tab-1" });
     await render("codex");
     await act(async () => {
       await latest.begin();
     });
-
-    await act(async () => {
-      await latest.confirm();
-    });
     expect(terminalMocks.launchCliInstallInTerminal).toHaveBeenCalledWith(line);
     expect(mocks.cliUpdate).not.toHaveBeenCalled();
     expect(mocks.listenCliUpdateProgress).not.toHaveBeenCalled();
+    // The dialog points the user at the terminal the installer runs in.
     expect(latest.state.status).toBe("terminal");
-    // The dialog may close while the installer keeps running in its tab.
+    expect(latest.state.visible).toBe(true);
+    // The installer's tab is followed until it finishes.
+    expect(cliVersionEntry("codex").updating).toBe(true);
     await act(async () => {
       latest.close();
     });
     expect(latest.state.status).toBe("idle");
-  });
-
-  it("a second click while the terminal opens does not start a second install", async () => {
-    const line = 'curl -fsSL https://x/install.sh | bash; echo "__CCGUI_CLI_DONE__$?"';
-    mocks.cliUpdatePlan.mockResolvedValue({ ...plan("omp"), kind: "native", command: [line], terminalCommand: line });
-    const opening = Promise.withResolvers<{ ok: true; terminalId: string }>();
-    terminalMocks.launchCliInstallInTerminal.mockReset().mockReturnValue(opening.promise);
-    await render("omp");
-    await act(async () => {
-      await latest.begin();
-    });
-
-    await act(async () => {
-      void latest.confirm();
-    });
-    expect(latest.state.status).toBe("launching");
-    await act(async () => {
-      void latest.confirm();
-    });
-    expect(terminalMocks.launchCliInstallInTerminal).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      opening.resolve({ ok: true, terminalId: "tab-omp" });
-    });
-    expect(latest.state.status).toBe("terminal");
   });
 
   it("closing while the terminal opens does not bring the dialog back", async () => {
     const line = 'curl -fsSL https://x/install.sh | bash; echo "__CCGUI_CLI_DONE__$?"';
     mocks.cliUpdatePlan.mockResolvedValue({ ...plan("opencode"), kind: "native", command: [line], terminalCommand: line });
     const opening = Promise.withResolvers<{ ok: false; reason: "terminal-unavailable" }>();
-    terminalMocks.launchCliInstallInTerminal.mockReset().mockReturnValue(opening.promise);
+    terminalMocks.launchCliInstallInTerminal.mockReturnValue(opening.promise);
     await render("opencode");
     await act(async () => {
-      await latest.begin();
+      void latest.begin();
     });
-    await act(async () => {
-      void latest.confirm();
-    });
+    expect(latest.state.status).toBe("launching");
     await act(async () => {
       latest.close();
     });
-    expect(latest.state.status).toBe("idle");
-
     await act(async () => {
       opening.resolve({ ok: false, reason: "terminal-unavailable" });
     });
     expect(latest.state.status).toBe("idle");
+    expect(latest.state.visible).toBe(false);
+    expect(cliVersionEntry("opencode").updating).toBe(false);
   });
 
   it("explains a missing workspace instead of running anything", async () => {
     const line = "irm https://claude.ai/install.ps1 | iex";
-    mocks.cliUpdatePlan.mockResolvedValue({ ...plan("claude"), kind: "native", command: [line], terminalCommand: line });
-    terminalMocks.launchCliInstallInTerminal
-      .mockReset()
-      .mockResolvedValue({ ok: false, reason: "no-workspace" });
-    await render("claude");
+    mocks.cliUpdatePlan.mockResolvedValue({ ...plan("qoder"), kind: "native", command: [line], terminalCommand: line });
+    terminalMocks.launchCliInstallInTerminal.mockResolvedValue({ ok: false, reason: "no-workspace" });
+    await render("qoder");
     await act(async () => {
       await latest.begin();
     });
-
-    await act(async () => {
-      await latest.confirm();
-    });
     expect(latest.state.status).toBe("error");
+    expect(latest.state.visible).toBe(true);
     expect(latest.state.notice).toBe("no-workspace");
     expect(mocks.cliUpdate).not.toHaveBeenCalled();
+    expect(cliVersionEntry("qoder").updating).toBe(false);
     // The plan stays so the user can retry after opening a project.
     expect(latest.state.plan?.terminalCommand).toBe(line);
   });

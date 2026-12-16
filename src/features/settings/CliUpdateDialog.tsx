@@ -9,34 +9,28 @@ import type { EngineId } from "./providers";
 import type { CliDownloadProgress, CliUpdateFlow, CliUpdateFlowState } from "./useCliUpdateFlow";
 
 /**
- * One-click CLI install/update dialog (CLI 一键安装): shows the exact
- * execution plan (将执行 + 手动命令) for confirmation, then streams the
- * installer output live while the run is active. All state lives in
- * useCliUpdateFlow; this component is pure rendering.
- *
- * While a run is active the dialog can't be dismissed (no X, Escape and
- * outside-press are swallowed by flow.close) — closing mid-run would
- * suggest the install stopped when it didn't.
- *
- * Official installer scripts (`plan.terminalCommand`) are not run by the
- * app: confirming types the line into the built-in terminal, after which the
- * dialog can close freely — the installer keeps running, visibly, in its tab.
+ * The CLI install / update dialog. A one-click run shows its progress on the
+ * button that started it; this dialog only comes up when there is something
+ * to read: the run could not start or failed (reason, plan, log, 重试), or the
+ * CLI's official installer was typed into the built-in terminal. A retry
+ * started here keeps the dialog up with the live log. Closing it never stops
+ * a run. All state lives in useCliUpdateFlow; this component is pure
+ * rendering.
  */
 export function CliUpdateDialog({ engine, flow }: { engine: EngineId; flow: CliUpdateFlow }) {
   const { t } = useTranslation();
   const { state } = flow;
 
-  if (state.status === "idle") return null;
+  if (!state.visible) return null;
 
   return (
     <ModalShell
       onClose={flow.close}
+      label={t("settings.cliUpdateTitle")}
       className="max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] overflow-y-auto p-6"
     >
-      <DialogHeader running={state.status === "running"} onClose={flow.close} />
-      <p className="mt-1.5 text-body-2-regular text-text-secondary">
-        {t("settings.cliUpdateDialogDesc")}
-      </p>
+      <DialogHeader onClose={flow.close} />
+      <p className="mt-1.5 text-body-2-regular text-text-secondary">{t(describe(state))}</p>
 
       <div className="mt-4 flex flex-col gap-3">
         {state.status === "planning" && (
@@ -54,21 +48,25 @@ export function CliUpdateDialog({ engine, flow }: { engine: EngineId; flow: CliU
   );
 }
 
-function DialogHeader({ running, onClose }: { running: boolean; onClose: () => void }) {
+function describe(state: CliUpdateFlowState): string {
+  if (state.status === "error") return "settings.cliUpdateFailedDesc";
+  if (state.status === "terminal") return "settings.cliUpdateTerminalDesc";
+  return "settings.cliUpdateRunningDesc";
+}
+
+function DialogHeader({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   return (
     <div className="flex items-start justify-between gap-4">
       <p className="text-title-3-medium text-text-primary">{t("settings.cliUpdateTitle")}</p>
-      {!running && (
-        <button
-          type="button"
-          aria-label={t("common.cancel")}
-          onClick={onClose}
-          className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-foreground-icon-primary"
-        >
-          <X className="size-4" aria-hidden />
-        </button>
-      )}
+      <button
+        type="button"
+        aria-label={t("settings.cliUpdateClose")}
+        onClick={onClose}
+        className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-foreground-icon-primary"
+      >
+        <X className="size-4" aria-hidden />
+      </button>
     </div>
   );
 }
@@ -158,12 +156,11 @@ function LiveLog({ state }: { state: CliUpdateFlowState }) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [state.logs]);
 
-  // Terminal installs print in their terminal tab, not here.
+  // Terminal installs print in their terminal tab, not here; a run that
+  // never started has nothing to show.
   const showLog =
     !state.plan?.terminalCommand &&
-    (state.status === "running" ||
-      state.status === "done" ||
-      (state.status === "error" && state.plan));
+    (state.status === "running" || (state.status === "error" && state.runId !== null));
   if (!showLog) return null;
 
   return (
@@ -184,16 +181,9 @@ function LiveLog({ state }: { state: CliUpdateFlowState }) {
   );
 }
 
-/** Terminal-state notice under the log: success line or the error message. */
+/** What happened: the installer went to the terminal, or why the run failed. */
 function StatusNotice({ state }: { state: CliUpdateFlowState }) {
   const { t } = useTranslation();
-  if (state.status === "done") {
-    return (
-      <p className="text-body-2-medium text-state-success-text">
-        {t("settings.cliUpdateSucceeded")}
-      </p>
-    );
-  }
   if (state.status === "terminal") {
     return (
       <p role="status" className="text-body-2-medium text-text-primary">
@@ -224,78 +214,36 @@ function StatusNotice({ state }: { state: CliUpdateFlowState }) {
 
 function DialogFooter({ state, flow }: { state: CliUpdateFlowState; flow: CliUpdateFlow }) {
   const { t } = useTranslation();
-  if (state.status === "running") {
-    return (
-      <div className="mt-5 flex justify-end gap-2">
-        <Button size="small" disabled>
-          {t("settings.cliUpdateRunning")}
-        </Button>
-      </div>
-    );
-  }
-  if (state.status === "done") {
-    return (
-      <div className="mt-5 flex justify-end gap-2">
-        <Button size="small" autoFocus onClick={flow.close}>
-          {t("settings.cliUpdateClose")}
-        </Button>
-      </div>
-    );
-  }
+  const closeButton = (
+    <Button variant="secondary" size="small" onClick={flow.close}>
+      {t("settings.cliUpdateClose")}
+    </Button>
+  );
   if (state.status === "terminal") {
     return (
       <div className="mt-5 flex justify-end gap-2">
-        <Button variant="secondary" size="small" onClick={flow.close}>
-          {t("settings.cliUpdateClose")}
-        </Button>
+        {closeButton}
         <GoToTerminalButton onDone={flow.close} />
+      </div>
+    );
+  }
+  if (state.status === "error") {
+    return (
+      <div className="mt-5 flex justify-end gap-2">
+        {closeButton}
+        <Button size="small" autoFocus onClick={() => void flow.begin({ fromDialog: true })}>
+          {t("settings.cliUpdateRetry")}
+        </Button>
       </div>
     );
   }
   return (
     <div className="mt-5 flex justify-end gap-2">
-      <Button variant="secondary" size="small" onClick={flow.close}>
-        {t("common.cancel")}
+      {closeButton}
+      <Button size="small" disabled>
+        {t("settings.cliUpdateRunning")}
       </Button>
-      <FooterPrimaryButton state={state} flow={flow} />
     </div>
-  );
-}
-
-/** Retry after a failed run; otherwise confirm the planned command. */
-function FooterPrimaryButton({
-  state,
-  flow,
-}: {
-  state: CliUpdateFlowState;
-  flow: CliUpdateFlow;
-}) {
-  const { t } = useTranslation();
-  const plan = state.plan;
-  if (state.status === "error") {
-    return (
-      <Button
-        size="small"
-        autoFocus
-        onClick={() => void (plan ? flow.confirm() : flow.begin())}
-      >
-        {t("settings.cliUpdateRetry")}
-      </Button>
-    );
-  }
-  return (
-    <Button
-      size="small"
-      autoFocus
-      disabled={state.status !== "ready" || !plan?.canRun}
-      onClick={() => void flow.confirm()}
-    >
-      {plan?.download
-        ? t("settings.cliUpdateStartDownload")
-        : plan?.terminalCommand
-          ? t("settings.cliUpdateRunInTerminal")
-          : t("settings.cliUpdateConfirm")}
-    </Button>
   );
 }
 

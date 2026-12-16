@@ -60,14 +60,36 @@ describe("cliLifecycleStates", () => {
       {},
     );
     expect(states).toEqual({
-      claude: { kind: "install", version: null, attention: true },
-      codex: { kind: "install", version: null, attention: true },
+      claude: { kind: "install", version: null, attention: true, running: false },
+      codex: { kind: "install", version: null, attention: true, running: false },
     });
   });
 
   it("offers an update once the probe says a newer version is out", () => {
     const states = cliLifecycleStates([engine("codex"), engine("kimi")], statuses({ codex: status() }), {});
-    expect(states).toEqual({ codex: { kind: "update", version: "0.177.4", attention: true } });
+    expect(states).toEqual({
+      codex: { kind: "update", version: "0.177.4", attention: true, running: false },
+    });
+  });
+
+  it("marks an install that is running, from whichever entry point started it", () => {
+    const states = cliLifecycleStates(
+      [engine("claude", { available: false })],
+      new Map([["claude", { status: null, updating: true }]]),
+      {},
+    );
+    expect(states.claude).toEqual({ kind: "install", version: null, attention: true, running: true });
+  });
+
+  it("knows every CLI the app can download or install", () => {
+    for (const id of ["grok", "agy", "qoder", "qoder-cn", "minimax", "codebuddy"]) {
+      const states = cliLifecycleStates(
+        [engine(id)],
+        statuses({ [id]: status({ engine: id, updateKind: "download" }) }),
+        {},
+      );
+      expect(states[id]?.kind).toBe("update");
+    }
   });
 
   it("stays quiet for disabled engines, engines without a channel and up-to-date ones", () => {
@@ -91,13 +113,13 @@ describe("cliLifecycleStates", () => {
   it("dismissals persist and only the red dot goes, never the prompt itself", () => {
     const engines = [engine("claude", { available: false }), engine("codex")];
     const map = statuses({ codex: status() });
-    dismissCliLifecycle("codex", { kind: "update", version: "0.177.4", attention: true });
+    dismissCliLifecycle("codex", { kind: "update", version: "0.177.4", attention: true, running: false });
     dismissCliOnboarding(["claude"]);
     const stored = JSON.parse(localStorage.getItem("ccgui.cliLifecycleDismissed.v1") ?? "{}");
     expect(stored).toEqual({ codex: "0.177.4", claude: "install", __onboarding__: "1" });
     const states = cliLifecycleStates(engines, map, stored);
-    expect(states.claude).toEqual({ kind: "install", version: null, attention: false });
-    expect(states.codex).toEqual({ kind: "update", version: "0.177.4", attention: false });
+    expect(states.claude).toEqual({ kind: "install", version: null, attention: false, running: false });
+    expect(states.codex).toEqual({ kind: "update", version: "0.177.4", attention: false, running: false });
     expect(attentionEngines(engines, states)).toEqual([]);
   });
 });
@@ -119,13 +141,15 @@ describe("after-startup version check", () => {
       engine("kimi", { available: false }),
       engine("omp", { enabled: false }),
       engine("grok"),
+      // An engine without a one-click channel is never probed here.
+      engine("future-cli"),
     ];
     await checkCliVersionsAfterStartup(engines);
-    expect(cliVersionStatus.mock.calls.map((call) => call[0])).toEqual(["claude", "codex"]);
+    expect(cliVersionStatus.mock.calls.map((call) => call[0])).toEqual(["claude", "codex", "grok"]);
     expect(maxInflight).toBe(1);
     // Once per session.
     await checkCliVersionsAfterStartup(engines);
-    expect(cliVersionStatus).toHaveBeenCalledTimes(2);
+    expect(cliVersionStatus).toHaveBeenCalledTimes(3);
   });
 
   it("keeps a probed status for hours and re-checks it after that", async () => {

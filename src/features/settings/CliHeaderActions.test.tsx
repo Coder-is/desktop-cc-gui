@@ -6,12 +6,15 @@ const mocks = vi.hoisted(() => ({
   cliVersionStatus: vi.fn(),
   cliUpdate: vi.fn(),
 }));
+const host = vi.hoisted(() => ({ requestCliLifecycle: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({ ipc: mocks }));
+vi.mock("./CliLifecycleDialogHost", () => ({ requestCliLifecycle: host.requestCliLifecycle }));
 
 import "@/lib/i18n";
 import type { CliVersionStatus } from "@/lib/ipc";
 import { CliHeaderActions } from "./CliHeaderActions";
 import type { EngineId } from "./providers";
+import { claimCliRun, releaseCliRun, setCliRunProgress } from "./useCliVersionStatus";
 
 // React 18's act() requires this flag to be set by the test environment.
 declare global {
@@ -41,6 +44,7 @@ describe("CliHeaderActions", () => {
   beforeEach(() => {
     mocks.cliVersionStatus.mockReset();
     mocks.cliUpdate.mockReset();
+    host.requestCliLifecycle.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = null;
@@ -93,19 +97,96 @@ describe("CliHeaderActions", () => {
     expect(text).not.toContain("更新至");
   });
 
-  it("not installed: badge plus install CTA", async () => {
+  it("not installed: badge plus a download button naming the version", async () => {
     mocks.cliVersionStatus.mockResolvedValue(
       versionStatus("pi", {
         installed: false,
         localVersion: null,
-        latestVersion: null,
+        latestVersion: "0.9.1",
         updateAvailable: false,
+        updateKind: "npm",
       }),
     );
     await render("pi");
     const text = container.textContent ?? "";
     expect(text).toContain("未安装");
-    expect(text).toContain("安装");
+    expect(text).toContain("下载 0.9.1");
+  });
+
+  it("not installed, latest unknown: a plain download button", async () => {
+    mocks.cliVersionStatus.mockResolvedValue(
+      versionStatus("kimi", {
+        installed: false,
+        localVersion: null,
+        latestVersion: null,
+        updateAvailable: false,
+        updateKind: "npm",
+      }),
+    );
+    await render("kimi");
+    const button = [...container.querySelectorAll("button")].find((b) => b.textContent === "下载");
+    expect(button).toBeDefined();
+  });
+
+  it("one click starts the download, and the button then shows its progress", async () => {
+    mocks.cliVersionStatus.mockResolvedValue(
+      versionStatus("agy", {
+        installed: false,
+        localVersion: null,
+        latestVersion: "1.5.32",
+        updateAvailable: false,
+        updateKind: "download",
+      }),
+    );
+    await render("agy");
+    const button = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("下载 1.5.32"),
+    );
+    await act(async () => button!.click());
+    expect(host.requestCliLifecycle).toHaveBeenCalledWith("agy");
+
+    // The run (started by the host) shows on the same segment.
+    await act(async () => {
+      claimCliRun("agy");
+    });
+    expect(container.textContent).toContain("下载中…");
+    await act(async () => {
+      setCliRunProgress("agy", { done: 37, total: 100 });
+    });
+    expect(container.textContent).toContain("下载中 37%");
+    // Clicking the running segment does not start a second run.
+    const running = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("下载中"),
+    );
+    await act(async () => running!.click());
+    expect(host.requestCliLifecycle).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      releaseCliRun("agy");
+    });
+    expect(container.textContent).toContain("下载 1.5.32");
+  });
+
+  it("an update in progress reads 更新中 with its percentage", async () => {
+    mocks.cliVersionStatus.mockResolvedValue(versionStatus("grok", { updateKind: "download" }));
+    await render("grok");
+    await act(async () => {
+      claimCliRun("grok");
+      setCliRunProgress("grok", { done: 1, total: 4 });
+    });
+    expect(container.textContent).toContain("更新中 25%");
+    await act(async () => {
+      releaseCliRun("grok");
+    });
+  });
+
+  it("an install of a CLI the app cannot manage shows its version only", async () => {
+    mocks.cliVersionStatus.mockResolvedValue(
+      versionStatus("qoder", { updateKind: null, latestVersion: null, updateAvailable: false }),
+    );
+    await render("qoder");
+    expect(container.textContent).toContain("v2.1.228 (Claude Code)");
+    expect(container.textContent).not.toContain("下载");
+    expect(container.textContent).not.toContain("更新至");
   });
 
   it("refresh button spins while a probe is in flight", async () => {

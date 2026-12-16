@@ -40,6 +40,7 @@ export interface DshHostSectionState {
   refreshStatus: (manual?: boolean) => Promise<void>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  /** One click: install the missing DSH CLI right away (see useCliUpdateFlow). */
   updateCli: () => Promise<void>;
   updateFlow: CliUpdateFlow;
   save: (patch: Partial<AppSettings>) => Promise<void>;
@@ -231,9 +232,9 @@ export function useDshHost(): DshHostSectionState {
   const { t } = useTranslation();
   const probe = useDshHostProbe();
   const { settings, saveError, save } = useDshSettings();
-  // Install CTA for the "CLI missing" host state; the version display lives
-  // in the CLI 管理 page header, both backed by the same session store. The
-  // CTA opens the confirm-plan dialog and streams the install log there.
+  // Install button for the "CLI missing" host state; the version display
+  // lives in the CLI 管理 page header, both backed by the same session store.
+  // One click installs right away; a failure opens the dialog with the log.
   const { updating } = useCliVersionStatus("dsh");
   const [cliError, setCliError] = useState<string | null>(null);
   const updateFlow = useCliUpdateFlow("dsh", {
@@ -243,7 +244,9 @@ export function useDshHost(): DshHostSectionState {
     },
     onError: setCliError,
   });
-  const updateCli = updateFlow.begin;
+  const updateCli = async () => {
+    await updateFlow.begin();
+  };
   const view = deriveDshView(probe.status, settings, probe.probeError, {
     checking: probe.checking,
     starting: probe.starting,

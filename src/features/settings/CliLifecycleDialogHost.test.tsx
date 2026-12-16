@@ -2,22 +2,31 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Flow stand-in: the host must ask for the plan on open, show the dialog
-// while the flow is busy, and forget the request once the flow is idle again.
-let flowStatus = "idle";
-const begin = vi.fn(async () => {
-  flowStatus = "ready";
-});
-const flows: string[] = [];
+// Flow stand-in: the host must start each requested engine's run right away,
+// keep it mounted while the run is going, and forget the request once the run
+// is back at idle. Status is per engine.
+const flowStatus = new Map<string, string>();
+const began = new Map<string, boolean>();
+const begin = vi.fn();
 vi.mock("./useCliUpdateFlow", () => ({
-  useCliUpdateFlow: (engine: string) => {
-    flows.push(engine);
-    return { state: { status: flowStatus }, begin, confirm: vi.fn(), close: vi.fn() };
-  },
+  useCliUpdateFlow: (engine: string) => ({
+    state: { status: flowStatus.get(engine) ?? "idle" },
+    begin: async () => {
+      begin(engine);
+      const ok = began.get(engine) ?? true;
+      if (ok) flowStatus.set(engine, "running");
+      return ok;
+    },
+    close: vi.fn(),
+  }),
 }));
 vi.mock("./CliUpdateDialog", () => ({
   CliUpdateDialog: ({ engine, flow }: { engine: string; flow: { state: { status: string } } }) =>
-    flow.state.status === "idle" ? null : <div data-testid="dialog">{`${engine}:${flow.state.status}`}</div>,
+    flow.state.status === "idle" ? null : <div data-testid="run">{`${engine}:${flow.state.status}`}</div>,
+}));
+const updating = new Set<string>();
+vi.mock("./useCliVersionStatus", () => ({
+  cliVersionEntry: (engine: string) => ({ updating: updating.has(engine) }),
 }));
 
 import {
@@ -32,8 +41,9 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  flowStatus = "idle";
-  flows.length = 0;
+  flowStatus.clear();
+  began.clear();
+  updating.clear();
   begin.mockClear();
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -46,40 +56,63 @@ afterEach(() => {
   act(() => resetCliLifecycleDialogForTests());
 });
 
-const dialog = () => container.querySelector('[data-testid="dialog"]')?.textContent ?? null;
+const runs = () =>
+  [...container.querySelectorAll('[data-testid="run"]')].map((el) => el.textContent ?? "");
+
+const rerender = () => act(async () => root.render(<CliLifecycleDialogHost />));
 
 describe("CliLifecycleDialogHost", () => {
-  it("opens the engine's dialog on request and fetches its plan", async () => {
-    await act(async () => root.render(<CliLifecycleDialogHost />));
-    expect(dialog()).toBeNull();
+  it("starts the engine's install as soon as it is requested — no confirm step", async () => {
+    await rerender();
+    expect(runs()).toEqual([]);
     await act(async () => requestCliLifecycle("codex"));
-    // begin() moved the stand-in flow to ready; re-render to show it.
-    await act(async () => root.render(<CliLifecycleDialogHost />));
+    await rerender();
     expect(begin).toHaveBeenCalledTimes(1);
-    expect(dialog()).toBe("codex:ready");
+    expect(begin).toHaveBeenCalledWith("codex");
+    expect(runs()).toEqual(["codex:running"]);
   });
 
-  it("forgets the request when the dialog closes, so the next request reopens it", async () => {
-    await act(async () => root.render(<CliLifecycleDialogHost />));
+  it("forgets the request when the run ends, so the next request starts a new one", async () => {
+    await rerender();
     await act(async () => requestCliLifecycle("codex"));
-    await act(async () => root.render(<CliLifecycleDialogHost />));
-    flowStatus = "idle";
-    await act(async () => root.render(<CliLifecycleDialogHost />));
-    expect(dialog()).toBeNull();
+    await rerender();
+    flowStatus.set("codex", "idle");
+    await rerender();
+    expect(runs()).toEqual([]);
     await act(async () => requestCliLifecycle("codex"));
-    await act(async () => root.render(<CliLifecycleDialogHost />));
+    await rerender();
     expect(begin).toHaveBeenCalledTimes(2);
-    expect(dialog()).toBe("codex:ready");
+    expect(runs()).toEqual(["codex:running"]);
   });
 
-  it("a running install keeps its dialog: another engine's request waits", async () => {
-    await act(async () => root.render(<CliLifecycleDialogHost />));
+  it("two CLIs can install at the same time", async () => {
+    await rerender();
     await act(async () => requestCliLifecycle("claude"));
-    flowStatus = "running";
-    await act(async () => root.render(<CliLifecycleDialogHost />));
-    expect(dialog()).toBe("claude:running");
     await act(async () => requestCliLifecycle("codex"));
-    await act(async () => root.render(<CliLifecycleDialogHost />));
-    expect(dialog()).toBe("claude:running");
+    await rerender();
+    expect(runs()).toEqual(["claude:running", "codex:running"]);
+  });
+
+  it("ignores a request while that CLI is already installing from elsewhere", async () => {
+    updating.add("claude");
+    await rerender();
+    await act(async () => requestCliLifecycle("claude"));
+    await rerender();
+    expect(begin).not.toHaveBeenCalled();
+    expect(runs()).toEqual([]);
+  });
+
+  it("drops a request whose run could not start", async () => {
+    began.set("grok", false);
+    await rerender();
+    await act(async () => requestCliLifecycle("grok"));
+    await rerender();
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(runs()).toEqual([]);
+    // A later click asks again.
+    began.set("grok", true);
+    await act(async () => requestCliLifecycle("grok"));
+    await rerender();
+    expect(begin).toHaveBeenCalledTimes(2);
   });
 });

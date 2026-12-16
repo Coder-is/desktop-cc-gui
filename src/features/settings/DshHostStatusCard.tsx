@@ -103,7 +103,7 @@ function HostActions({
       return (
         <>
           <Button size="small" disabled={actionBusy} onClick={() => void updateCli()}>
-            {updating ? t("settings.cliUpdating") : t("settings.cliInstall")}
+            {updating ? t("settings.cliDownloading") : t("settings.cliDownload")}
           </Button>
           {recheck}
         </>

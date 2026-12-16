@@ -234,6 +234,9 @@ export function SessionErrorBanner({
         void resendLastUser(sessionKey);
       },
     };
+  } else if (entry?.updating) {
+    // The one-click update runs (started here or anywhere else).
+    text = t("chat.cliErrorUpdating", { engine: name });
   } else if (checking) {
     text = t("chat.cliErrorChecking", { engine: name, model: hint.model });
   } else if (hint.kind === "needs-update") {
@@ -253,10 +256,11 @@ export function SessionErrorBanner({
     text = t("chat.cliErrorNotInPlan", { engine: name, model: hint.model, local: hint.localVersion });
   } else {
     text = t("chat.cliErrorUnknownVersion", { engine: name, model: hint.model });
+    // Check, not install: a newer version turns this into 更新 above.
     primary = canManageCli
       ? {
           label: t("chat.cliErrorCheckUpdate", { engine: name }),
-          onPress: () => requestCliLifecycle(engine as EngineId),
+          onPress: () => void refreshCliVersion(engine as EngineId),
         }
       : null;
   }

@@ -2,19 +2,19 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { CliUpdateDialog } from "./CliUpdateDialog";
 import type { EngineId } from "./providers";
 import { useCliUpdateFlow } from "./useCliUpdateFlow";
+import { cliVersionEntry } from "./useCliVersionStatus";
 
 /**
- * The install / update dialog of the CLI 管理 header, reachable from outside
- * settings: the composer's engine menu, the first-run banner and the session
- * error banner open it through {@link requestCliLifecycle}. Mounted once at the
- * app root. Opening it only fetches the plan; nothing downloads or runs until
- * the user confirms in the dialog — the same flow as the settings page.
+ * One-click install / update, started from anywhere: the CLI 管理 header, the
+ * composer's engine menu, the first-run banner and the session error banner
+ * call {@link requestCliLifecycle}. Mounted once at the app root, it runs each
+ * requested engine's install right away — the clicked control shows the
+ * progress from the shared version store — and shows the dialog only when the
+ * run fails or hands the official installer to the terminal. An engine's
+ * request ends when its run does (and its dialog, if any, is closed).
  */
 
-let requested: EngineId | null = null;
-/** An install / update is running in the open dialog: a request for another
- *  engine must not tear that dialog down mid-run. */
-let busy = false;
+let requested: readonly EngineId[] = [];
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -28,59 +28,62 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** Open the install / update dialog for `engine`. Ignored while another
- *  engine's run is in progress (its dialog stays up until it ends). */
-export function requestCliLifecycle(engine: EngineId) {
-  if (requested === engine) return;
-  if (requested !== null && busy) return;
-  requested = engine;
+function release(engine: EngineId) {
+  if (!requested.includes(engine)) return;
+  requested = requested.filter((id) => id !== engine);
   emit();
 }
 
-/** Test hook: close whatever was requested. */
+/** Install / update `engine` now. Ignored while that engine's run (from any
+ *  entry point) is still going or its dialog is still up. */
+export function requestCliLifecycle(engine: EngineId) {
+  if (requested.includes(engine)) return;
+  if (cliVersionEntry(engine).updating) return;
+  requested = [...requested, engine];
+  emit();
+}
+
+/** Test hook: drop every request. */
 export function resetCliLifecycleDialogForTests() {
-  requested = null;
-  busy = false;
+  requested = [];
   emit();
 }
 
 export function CliLifecycleDialogHost() {
-  const engine = useSyncExternalStore(subscribe, () => requested);
-  if (!engine) return null;
-  // Keyed: a different engine gets a fresh flow (and plan).
-  return <EngineLifecycleDialog key={engine} engine={engine} />;
+  const engines = useSyncExternalStore(subscribe, () => requested);
+  return (
+    <>
+      {engines.map((engine) => (
+        <EngineLifecycleRun key={engine} engine={engine} />
+      ))}
+    </>
+  );
 }
 
-function EngineLifecycleDialog({ engine }: { engine: EngineId }) {
+function EngineLifecycleRun({ engine }: { engine: EngineId }) {
   const flow = useCliUpdateFlow(engine);
   const { begin } = flow;
   const status = flow.state.status;
-  /** The dialog has been open: going back to idle afterwards means closed. */
-  const opened = useRef(false);
+  /** Started once, even when effects run twice (StrictMode). */
+  const started = useRef(false);
+  /** The run has left idle: back at idle means it ended (or was closed). */
+  const active = useRef(false);
 
   useEffect(() => {
-    void begin();
-  }, [begin]);
+    if (started.current) return;
+    started.current = true;
+    void begin().then((began) => {
+      if (!began) release(engine);
+    });
+  }, [begin, engine]);
 
   useEffect(() => {
-    busy = status === "running" || status === "launching";
     if (status !== "idle") {
-      opened.current = true;
+      active.current = true;
       return;
     }
-    if (opened.current && requested === engine) {
-      busy = false;
-      requested = null;
-      emit();
-    }
+    if (active.current) release(engine);
   }, [status, engine]);
-
-  useEffect(
-    () => () => {
-      busy = false;
-    },
-    [],
-  );
 
   return <CliUpdateDialog engine={engine} flow={flow} />;
 }

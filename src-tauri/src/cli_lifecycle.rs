@@ -1,11 +1,14 @@
 //! Managed-CLI lifecycle behind the CLI 管理 settings header: local version
-//! probe (`<bin> --version`), npm registry latest probe, and one-click
+//! probe (`<bin> --version`), latest-version probe, and one-click
 //! install/update. Generalizes the retired dsh-only dsh_cli_version /
 //! dsh_cli_update pair to every engine.
 //!
+//! Where the app can fetch a CLI itself (cli_download.rs: Claude Code, Codex,
+//! Grok, Antigravity, Qoder, CodeBuddy on Windows / macOS / Linux) a missing
+//! or app-installed copy goes through that download, with streamed progress.
 //! npm installs run inside the app with streamed output. Official installer
-//! scripts (claude / codex native channel) are never run as a hidden child:
-//! the plan carries the exact line the dialog types into the built-in
+//! scripts (claude / codex native installs, MiniMax) are never run as a hidden
+//! child: the plan carries the exact line the app types into the built-in
 //! terminal, where the user watches it and can interrupt it.
 //!
 //! Probes run on request only — the settings page opening, its refresh
@@ -43,9 +46,11 @@ const PROGRESS_LINE_CAP: usize = 1000;
 /// stuck installer buffered unboundedly for up to INSTALL_TIMEOUT.
 const CAPTURE_CAP_BYTES: usize = 1024 * 1024;
 
-/// npm-distributed engines → registry package. Grok / agy ship via their own
-/// installer scripts (no npm distribution), so they get a local-version probe
-/// only — no latest probe and no install/update action.
+/// npm-distributed engines → registry package, for npm installs and their
+/// latest-version probe. Grok / Antigravity / Qoder / CodeBuddy are installed
+/// by the app's own download (cli_download.rs) and MiniMax by its official
+/// installer; an install of theirs the user made gets a local-version probe
+/// only — no update action.
 fn npm_package(engine: &str) -> Option<&'static str> {
     match engine {
         "claude" => Some("@anthropic-ai/claude-code"),
@@ -55,6 +60,16 @@ fn npm_package(engine: &str) -> Option<&'static str> {
         "omp" => Some("@oh-my-pi/pi-coding-agent"),
         "dsh" => Some("@deepseek-ai/dsh"),
         "opencode" => Some("opencode-ai"),
+        _ => None,
+    }
+}
+
+/// The npm package whose `latest` version an official installer installs,
+/// for engines that are not npm-installed by the app: MiniMax's installer
+/// sets up `@minimax-ai/code` (with a Node.js of its own).
+fn installer_package(engine: &str) -> Option<&'static str> {
+    match engine {
+        "minimax" => Some("@minimax-ai/code"),
         _ => None,
     }
 }
@@ -160,17 +175,22 @@ fn beside_npm_package(engine: &str, bin: &str) -> bool {
 }
 
 fn update_kind(engine: &str, bin: &str) -> Option<&'static str> {
+    // Nothing installed (the resolver hands back the bare name) or the app's
+    // own copy: where the app can install it, it does — no installer command
+    // for the user to paste anywhere. An install the user made keeps its own
+    // channel, so no second binary shadows it.
+    if crate::cli_download::supported(engine)
+        && (is_bare_name(bin) || crate::cli_download::is_managed(engine, bin))
+    {
+        return Some("download");
+    }
     if engine == "claude" || engine == "codex" {
-        // Nothing installed (the resolver hands back the bare name) or the
-        // app's own copy: where the app can install it, it does — no
-        // installer command for the user to paste anywhere. An install the
-        // user made keeps its own channel, so no second binary shadows it.
-        if crate::cli_download::supported(engine)
-            && (is_bare_name(bin) || crate::cli_download::is_managed(engine, bin))
-        {
-            return Some("download");
-        }
         return Some(native_or_npm_kind(engine, bin));
+    }
+    // Installed only by its official installer script (MiniMax brings its own
+    // Node.js): offered when missing; an existing install updates itself.
+    if installer_urls(engine).is_some() {
+        return is_bare_name(bin).then_some("native");
     }
     npm_package(engine).map(|_| "npm")
 }
@@ -180,10 +200,10 @@ fn is_bare_name(bin: &str) -> bool {
     !bin.is_empty() && !bin.contains(['/', '\\'])
 }
 
-/// Where a planned install runs: npm installs stream inside the app's
-/// dialog; the official installer scripts are typed into the built-in
-/// terminal, where the user sees the command and its output and can Ctrl+C;
-/// the app's own download streams its progress inside the dialog.
+/// Where a planned install runs: npm installs stream inside the app; the
+/// official installer scripts are typed into the built-in terminal, where the
+/// user sees the command and its output and can Ctrl+C; the app's own
+/// download streams its progress inside the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunLocation {
     App,
@@ -254,11 +274,13 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
     let engine = checked_engine(&engine)?;
     let settings = crate::settings::read_settings().unwrap_or_default();
     let bin = crate::engine::engine_bin(&settings, &engine);
-    let package = npm_package(&engine);
     let kind = update_kind(&engine, &bin);
+    // An engine with no install / update action shows its local version only:
+    // an "update available" it could not act on would just nag.
+    let package = kind.and(npm_package(&engine).or_else(|| installer_package(&engine)));
     // Local probe and registry probe are independent — run them concurrently
     // so the header waits on the slower of the two, not the sum. Both
-    // channels ask the registries directly (no `npm view` process).
+    // channels ask the release servers directly (no `npm view` process).
     let (local, latest) = tokio::join!(probe_local_version(&bin), async {
         if kind == Some("download") {
             return crate::cli_download::latest_version(&engine).await;
@@ -285,8 +307,9 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
     })
 }
 
-/// Execution plan for the confirm dialog: same argv the run uses, so the
-/// preview can never drift from what actually executes.
+/// Execution plan of a one-click install / update: same argv the run uses, so
+/// what the app shows (when the run cannot start, fails, or goes to the
+/// terminal) can never drift from what actually executes.
 #[tauri::command]
 pub async fn cli_update_plan(engine: String) -> Result<CliUpdatePlan, String> {
     let engine = checked_engine(&engine)?;
@@ -295,6 +318,7 @@ pub async fn cli_update_plan(engine: String) -> Result<CliUpdatePlan, String> {
     let installed = probe_local_version(&bin).await.installed;
     let kind = update_kind(&engine, &bin);
     let mut download = None;
+    let unsupported = || vec![format!("{engine} 不支持一键安装/更新。")];
     let (command, manual_command, terminal_command, blockers) = match kind {
         Some("npm") => {
             let package = npm_package(&engine).expect("npm kind implies package");
@@ -303,34 +327,29 @@ pub async fn cli_update_plan(engine: String) -> Result<CliUpdatePlan, String> {
             let manual = command.join(" ");
             (command, manual, None, Vec::new())
         }
-        Some("native") => {
-            let shell = shell_kind(&crate::terminal::resolve_shell_path());
-            let line = native_terminal_line(&engine, shell, cfg!(windows));
-            (
-                vec![line.clone()],
-                native_manual_command(&engine, cfg!(windows)),
-                Some(line),
-                Vec::new(),
-            )
-        }
+        Some("native") => match installer_urls(&engine) {
+            Some(urls) => {
+                let shell = shell_kind(&crate::terminal::resolve_shell_path());
+                let line = native_terminal_line(urls, shell, cfg!(windows));
+                (
+                    vec![line.clone()],
+                    native_manual_command(urls, cfg!(windows)),
+                    Some(line),
+                    Vec::new(),
+                )
+            }
+            None => (Vec::new(), String::new(), None, unsupported()),
+        },
         Some("download") => {
             download = Some(DownloadPlan {
-                sources: crate::cli_download::REGISTRIES
-                    .iter()
-                    .map(|registry| registry.trim_start_matches("https://").to_string())
-                    .collect(),
+                sources: crate::cli_download::source_hosts(&engine),
                 install_dir: crate::cli_download::managed_root(&engine)
                     .to_string_lossy()
                     .into_owned(),
             });
             (Vec::new(), String::new(), None, Vec::new())
         }
-        _ => (
-            Vec::new(),
-            String::new(),
-            None,
-            vec![format!("{engine} 不支持一键安装/更新。")],
-        ),
+        _ => (Vec::new(), String::new(), None, unsupported()),
     };
     Ok(CliUpdatePlan {
         action: if installed { "update" } else { "install" },
@@ -489,23 +508,28 @@ fn shell_kind(shell_path: &str) -> ShellKind {
     }
 }
 
-/// Official installer script URLs: (POSIX `.sh`, Windows `.ps1`). Both
-/// handle fresh installs and in-place updates; Codex's updates
-/// `~/.local/bin/codex` (or `$CODEX_INSTALL_DIR`) instead of an npm copy.
-fn installer_urls(engine: &str) -> (&'static str, &'static str) {
-    if engine == "codex" {
-        (
+/// Official installer script URLs: (POSIX `.sh`, Windows `.ps1`). Each
+/// handles fresh installs and in-place updates; Codex's updates
+/// `~/.local/bin/codex` (or `$CODEX_INSTALL_DIR`) instead of an npm copy, and
+/// MiniMax's sets up a compatible Node.js before `@minimax-ai/code` when the
+/// machine has none.
+fn installer_urls(engine: &str) -> Option<(&'static str, &'static str)> {
+    match engine {
+        "claude" => Some(("https://claude.ai/install.sh", "https://claude.ai/install.ps1")),
+        "codex" => Some((
             "https://chatgpt.com/codex/install.sh",
             "https://chatgpt.com/codex/install.ps1",
-        )
-    } else {
-        ("https://claude.ai/install.sh", "https://claude.ai/install.ps1")
+        )),
+        "minimax" => Some((
+            "https://filecdn.minimax.chat/public/install.sh",
+            "https://filecdn.minimax.chat/public/install.ps1",
+        )),
+        _ => None,
     }
 }
 
 /// The official one-liner for copy-paste (no completion marker).
-fn native_manual_command(engine: &str, windows: bool) -> String {
-    let (sh, ps1) = installer_urls(engine);
+fn native_manual_command((sh, ps1): (&str, &str), windows: bool) -> String {
     if windows {
         format!("irm {ps1} | iex")
     } else {
@@ -528,8 +552,7 @@ fn windows_powershell_path() -> String {
 /// carrying the exit code. Visible and interruptible on purpose — the old
 /// hidden `powershell -ExecutionPolicy Bypass -Command "irm … | iex"` child
 /// of the GUI is a download-and-execute pattern endpoint security flags.
-fn native_terminal_line(engine: &str, shell: ShellKind, windows: bool) -> String {
-    let (sh, ps1) = installer_urls(engine);
+fn native_terminal_line((sh, ps1): (&str, &str), shell: ShellKind, windows: bool) -> String {
     let marker = CLI_DONE_MARKER;
     let ps_status = format!("\"{marker}$(if ($?) {{ 0 }} else {{ 1 }})\"");
     if windows {
@@ -874,10 +897,14 @@ mod tests {
         }
         assert_eq!(npm_package("grok"), None);
         assert_eq!(npm_package("agy"), None);
-        // qodercli/qoderclicn ship via their own installer (like grok/agy):
-        // no npm lifecycle.
+        // qodercli/qoderclicn are installed by the app's own download (like
+        // grok/agy), never by npm.
         assert_eq!(npm_package("qoder"), None);
         assert_eq!(npm_package("qoder-cn"), None);
+        // MiniMax's installer brings its own Node.js; npm is only where its
+        // latest version is read.
+        assert_eq!(npm_package("minimax"), None);
+        assert_eq!(installer_package("minimax"), Some("@minimax-ai/code"));
     }
 
     #[cfg(unix)]
@@ -986,8 +1013,15 @@ mod tests {
     /// endpoint security flags).
     #[test]
     fn native_installs_are_typed_into_the_terminal_without_bypass() {
+        let native_terminal_line = |engine: &str, kind: ShellKind, windows: bool| {
+            super::native_terminal_line(installer_urls(engine).unwrap(), kind, windows)
+        };
         let done = regex::Regex::new(r"__CCGUI_CLI_DONE__\d").unwrap();
-        for engine in ["claude", "codex"] {
+        for (engine, host) in [
+            ("claude", "claude.ai"),
+            ("codex", "chatgpt.com/codex"),
+            ("minimax", "filecdn.minimax.chat"),
+        ] {
             for (kind, windows) in [
                 (ShellKind::Posix, false),
                 (ShellKind::Fish, false),
@@ -1003,10 +1037,10 @@ mod tests {
                 assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
                 // The typed line itself must never look like a finished run.
                 assert!(!done.is_match(&line), "{line}");
-                let host = if engine == "codex" { "chatgpt.com/codex" } else { "claude.ai" };
                 assert!(line.contains(host), "{line}");
             }
         }
+        assert_eq!(installer_urls("grok"), None);
         // pipefail inside an explicit bash: a failed download must not read
         // as success (the pipe's status is the last command's), and the
         // user's own interactive shell options stay untouched.
@@ -1066,10 +1100,10 @@ mod tests {
         assert_eq!(run_location("none"), None);
     }
 
-    /// Where the app installs Claude Code / Codex itself (Windows), a CLI
-    /// that is missing — the resolver returns the bare name — or that the
-    /// app installed goes through the download channel; one the user
-    /// installed keeps its own channel (see update_kind_matches_distribution_channel).
+    /// Where the app installs a CLI itself (cli_download.rs), one that is
+    /// missing — the resolver returns the bare name — or that the app
+    /// installed goes through the download channel; one the user installed
+    /// keeps its own channel (see update_kind_matches_distribution_channel).
     #[test]
     fn missing_or_app_installed_clis_use_the_download_channel() {
         assert_eq!(run_location("download"), Some(RunLocation::Download));
@@ -1087,13 +1121,25 @@ mod tests {
             assert_eq!(update_kind("claude", "claude"), Some("download"));
             assert_eq!(update_kind("codex", "codex"), Some("download"));
             assert_eq!(update_kind("codex", &managed), Some("download"));
+            for (engine, bin) in [
+                ("grok", "grok"),
+                ("agy", "agy"),
+                ("qoder", "qodercli"),
+                ("qoder-cn", "qoderclicn"),
+                ("codebuddy", "codebuddy"),
+            ] {
+                assert_eq!(update_kind(engine, bin), Some("download"), "{engine}");
+            }
         } else {
             assert_eq!(update_kind("claude", "claude"), Some("native"));
             assert_eq!(update_kind("codex", "codex"), Some("native"));
+            assert_eq!(update_kind("grok", "grok"), None);
         }
-        // Other engines never download through the app.
+        // MiniMax installs through its official installer; npm engines
+        // through npm.
+        assert_eq!(update_kind("minimax", "mcode"), Some("native"));
         assert_eq!(update_kind("dsh", "dsh"), Some("npm"));
-        assert_eq!(update_kind("grok", "grok"), None);
+        assert_eq!(update_kind("kimi", "kimi"), Some("npm"));
     }
 
     #[test]
@@ -1109,9 +1155,11 @@ mod tests {
         };
         // npm engines always update through npm, regardless of binary path.
         assert_eq!(update_kind("dsh", "/usr/local/bin/dsh"), Some("npm"));
-        // grok has no lifecycle action.
-        assert_eq!(update_kind("grok", "/usr/local/bin/grok"), None);
-        assert_eq!(update_kind("agy", "/usr/local/bin/agy"), None);
+        // An install of these the user made has no lifecycle action: the app
+        // only installs (and then updates) its own copy.
+        for engine in ["grok", "agy", "qoder", "qoder-cn", "codebuddy", "minimax"] {
+            assert_eq!(update_kind(engine, "/usr/local/bin/cli"), None, "{engine}");
+        }
         // claude / codex: a node_modules path means the npm distribution;
         // anything else uses the official standalone installer.
         assert_eq!(

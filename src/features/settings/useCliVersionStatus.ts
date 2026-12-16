@@ -25,8 +25,17 @@ interface Entry {
   /** A probe is in flight; a cached status stays visible meanwhile. */
   loading: boolean;
   error: string | null;
+  /** An install / update of this CLI is running, from whichever entry point
+   *  started it (settings header, composer menu, banners, DSH card). */
   updating: boolean;
   inflight: Promise<void> | null;
+}
+
+/** Bytes downloaded so far by the app's own install of a CLI. */
+export interface CliDownloadProgress {
+  done: number;
+  /** Null when the server sent no length. */
+  total: number | null;
 }
 
 const EMPTY: Entry = {
@@ -144,12 +153,66 @@ export function useCliVersionStatuses(): ReadonlyMap<string, Readonly<Entry>> {
 export function resetCliVersionStoreForTests() {
   entries.clear();
   snapshot = new Map();
+  progressByEngine.clear();
   try {
     globalThis.localStorage?.removeItem(STORAGE_KEY);
   } catch {
     // ignore
   }
   for (const listener of listeners) listener();
+  for (const listener of progressListeners) listener();
+}
+
+// ---- one-click runs --------------------------------------------------------
+
+/** Start a one-click install / update of `engine` unless one is already
+ *  running, whoever started it. Returns whether this call started it; the
+ *  caller then ends it through {@link update}, {@link watchTerminal} or
+ *  {@link releaseCliRun}. */
+export function claimCliRun(engine: EngineId): boolean {
+  if ((entries.get(engine) ?? EMPTY).updating) return false;
+  setCliRunProgress(engine, null);
+  patch(engine, { updating: true, error: null });
+  return true;
+}
+
+/** End a claimed run that never got to install anything (no plan, blocked,
+ *  terminal unavailable). */
+export function releaseCliRun(engine: EngineId, error: string | null = null) {
+  setCliRunProgress(engine, null);
+  patch(engine, { updating: false, error });
+}
+
+/** Download progress lives apart from the entries: it changes several times
+ *  a second during a download, and the entry snapshot feeds whole-app
+ *  consumers (the chat composer, the account menu, the settings rail). Only
+ *  the controls that print a percentage subscribe to it. */
+const progressByEngine = new Map<string, CliDownloadProgress>();
+const progressListeners = new Set<() => void>();
+
+function subscribeProgress(listener: () => void) {
+  progressListeners.add(listener);
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
+export function setCliRunProgress(engine: string, progress: CliDownloadProgress | null) {
+  if (progress === null && !progressByEngine.has(engine)) return;
+  if (progress === null) progressByEngine.delete(engine);
+  else progressByEngine.set(engine, progress);
+  for (const listener of progressListeners) listener();
+}
+
+/** Download progress of `engine`'s running install, if it reports bytes. */
+export function useCliRunProgress(engine: string): CliDownloadProgress | null {
+  return useSyncExternalStore(subscribeProgress, () => progressByEngine.get(engine) ?? null);
+}
+
+/** Whole percent of a download, when its size is known. */
+export function cliProgressPercent(progress: CliDownloadProgress | null): number | null {
+  if (!progress || progress.total === null || progress.total <= 0) return null;
+  return Math.min(100, Math.floor((progress.done / progress.total) * 100));
 }
 
 /** Install/update an engine, then re-probe so badges reflect the result.
@@ -160,9 +223,11 @@ async function update(engine: EngineId, runId: string): Promise<void> {
     await ipc.cliUpdate(engine, runId);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    setCliRunProgress(engine, null);
     patch(engine, { updating: false, error: message });
     throw e;
   }
+  setCliRunProgress(engine, null);
   patch(engine, { updating: false });
   // A first install makes the engine available: let the chat re-list
   // engines and models instead of waiting for a restart.
@@ -212,6 +277,7 @@ export interface CliVersionStatusView {
   status: CliVersionStatus | null;
   loading: boolean;
   error: string | null;
+  /** An install / update is running (see {@link claimCliRun}). */
   updating: boolean;
   refresh: () => void;
   update: (runId: string) => Promise<void>;

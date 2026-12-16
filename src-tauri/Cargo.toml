@@ -61,6 +61,13 @@ zstd = "0.13"
 # png / tiff), so this adds no new crate to the lockfile.
 flate2 = "1"
 tar = "0.4"
+# The app-installed CLIs' Windows builds of Qoder and CodeBuddy are zip
+# archives, and Grok's npm builds carry a Brotli-compressed program
+# (cli_download.rs). zip is already in the tree through tauri-plugin-updater
+# and brotli-decompressor through tauri-utils, so neither adds a crate to the
+# lockfile; zip's deflate goes through the flate2 above.
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+brotli-decompressor = "6"
 # Local wall-clock time for Codex fork rollout names (engine/fork/landing.rs);
 # already in the tree via schemars, so this adds no new crate.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

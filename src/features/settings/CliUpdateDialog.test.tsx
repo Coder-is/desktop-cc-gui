@@ -30,7 +30,8 @@ let root: Root | null;
 function flow(state: Partial<CliUpdateFlowState>): CliUpdateFlow {
   return {
     state: {
-      status: "ready",
+      status: "terminal",
+      visible: true,
       plan: terminalPlan,
       error: null,
       notice: null,
@@ -39,8 +40,7 @@ function flow(state: Partial<CliUpdateFlowState>): CliUpdateFlow {
       progress: null,
       ...state,
     },
-    begin: vi.fn(),
-    confirm: vi.fn(),
+    begin: vi.fn(async () => true),
     close: vi.fn(),
   };
 }
@@ -57,6 +57,8 @@ async function render(value: CliUpdateFlow) {
 }
 
 const text = () => document.body.textContent ?? "";
+const button = (label: string) =>
+  [...document.body.querySelectorAll("button")].find((b) => b.textContent === label);
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -69,16 +71,19 @@ afterEach(async () => {
   container.remove();
 });
 
+describe("CliUpdateDialog", () => {
+  it("stays out of the way while a one-click run is going", async () => {
+    await render(flow({ status: "running", visible: false, runId: "claude-1" }));
+    expect(text()).toBe("");
+  });
+});
+
 describe("CliUpdateDialog terminal installs", () => {
-  it("previews the exact terminal line and confirms with Run in Terminal", async () => {
+  it("says the installer is running in the terminal and offers the way there", async () => {
     await render(flow({}));
+    expect(text()).toContain(i18n.t("settings.cliUpdateTerminalDesc"));
     expect(text()).toContain(i18n.t("settings.cliUpdateTerminalHint"));
     expect(text()).toContain(LINE);
-    expect(text()).toContain(i18n.t("settings.cliUpdateRunInTerminal"));
-  });
-
-  it("once started, says so and offers the way to the terminal", async () => {
-    await render(flow({ status: "terminal" }));
     expect(text()).toContain(i18n.t("settings.cliUpdateInTerminal"));
     expect(text()).toContain(i18n.t("settings.cliUpdateGoToTerminal"));
     // Output lives in the terminal tab: no in-app log box.
@@ -86,9 +91,13 @@ describe("CliUpdateDialog terminal installs", () => {
     expect(text()).not.toContain(i18n.t("settings.cliUpdateWaitingOutput"));
   });
 
-  it("renders the no-workspace notice from i18n", async () => {
-    await render(flow({ status: "error", notice: "no-workspace" }));
+  it("renders the no-workspace notice from i18n, with a retry", async () => {
+    const value = flow({ status: "error", notice: "no-workspace" });
+    await render(value);
+    expect(text()).toContain(i18n.t("settings.cliUpdateFailedDesc"));
     expect(text()).toContain(i18n.t("settings.cliUpdateNoWorkspace"));
+    await act(async () => button(i18n.t("settings.cliUpdateRetry"))!.click());
+    expect(value.begin).toHaveBeenCalledWith({ fromDialog: true });
   });
 });
 
@@ -109,19 +118,28 @@ const downloadPlan: CliUpdatePlan = {
 };
 
 describe("CliUpdateDialog in-app download installs", () => {
-  it("describes the download instead of a command to paste", async () => {
-    await render(flow({ plan: downloadPlan }));
+  it("on failure, describes the download, the reason and the log", async () => {
+    await render(
+      flow({
+        plan: downloadPlan,
+        status: "error",
+        runId: "claude-1",
+        error: "Claude Code 下载失败（registry.npmjs.org：返回 HTTP 404）",
+        logs: [{ stream: "stdout", text: "正在从 registry.npmjs.org 查询 Claude Code 的最新版本…" }],
+      }),
+    );
     expect(text()).toContain(i18n.t("settings.cliUpdateDownloadHint"));
     expect(text()).toContain("registry.npmjs.org → registry.npmmirror.com");
     expect(text()).toContain("C:\\Users\\me\\.ccgui-next\\cli\\claude");
     expect(text()).toContain(i18n.t("settings.cliUpdateKindDownload"));
-    expect(text()).toContain(i18n.t("settings.cliUpdateStartDownload"));
+    expect(text()).toContain("返回 HTTP 404");
+    expect(text()).toContain("正在从 registry.npmjs.org 查询");
     // Nothing to copy: no manual command, no terminal line.
     expect(text()).not.toContain(i18n.t("settings.cliUpdateManualCommand"));
     expect(text()).not.toContain(i18n.t("settings.cliUpdateTerminalCommand"));
   });
 
-  it("shows the download as a progress bar above the live log", async () => {
+  it("a retry started here shows the download as a progress bar above the live log", async () => {
     const mib = 1024 * 1024;
     await render(
       flow({
@@ -132,6 +150,7 @@ describe("CliUpdateDialog in-app download installs", () => {
         progress: { done: 41 * mib, total: 164 * mib },
       }),
     );
+    expect(text()).toContain(i18n.t("settings.cliUpdateRunningDesc"));
     const bar = document.body.querySelector('[role="progressbar"]');
     expect(bar?.getAttribute("aria-valuenow")).toBe("25");
     expect(text()).toContain(

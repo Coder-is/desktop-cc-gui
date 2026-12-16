@@ -65,6 +65,9 @@ export interface EngineLifecycle {
   version: string | null;
   /** Red dot: the prompt has not been dismissed. */
   attention: boolean;
+  /** The install / update is running: the row shows that instead of the
+   *  button. */
+  running?: boolean;
 }
 
 export interface ModelOption {
@@ -122,30 +125,41 @@ function EngineRow({
   // overlay group at the right edge, and the row reserves room for that group.
   const action =
     lifecycle && onLifecycle ? (
-      <button
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onLifecycle();
-        }}
-        title={
-          lifecycle.kind === "install"
-            ? t("chat.cliLifecycleInstallTitle")
-            : t("chat.cliLifecycleUpdateTitle", { version: lifecycle.version ?? "" })
-        }
-        className={cx(
-          "pointer-events-auto flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5",
-          "text-caption-1-medium whitespace-nowrap text-text-brand-secondary outline-none transition-colors",
-          "hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-        )}
-      >
-        {lifecycle.attention && (
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-text-error-primary" />
-        )}
-        {lifecycle.kind === "install"
-          ? t("chat.cliLifecycleInstall")
-          : t("chat.cliLifecycleUpdate", { version: lifecycle.version ?? "" })}
-      </button>
+      lifecycle.running ? (
+        <span
+          role="status"
+          className="pointer-events-auto flex items-center rounded-md px-1.5 py-0.5 text-caption-1-medium whitespace-nowrap text-text-tertiary"
+        >
+          {lifecycle.kind === "install"
+            ? t("chat.cliLifecycleDownloading")
+            : t("chat.cliLifecycleUpdating")}
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onLifecycle();
+          }}
+          title={
+            lifecycle.kind === "install"
+              ? t("chat.cliLifecycleInstallTitle")
+              : t("chat.cliLifecycleUpdateTitle", { version: lifecycle.version ?? "" })
+          }
+          className={cx(
+            "pointer-events-auto flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5",
+            "text-caption-1-medium whitespace-nowrap text-text-brand-secondary outline-none transition-colors",
+            "hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+          )}
+        >
+          {lifecycle.attention && (
+            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-text-error-primary" />
+          )}
+          {lifecycle.kind === "install"
+            ? t("chat.cliLifecycleInstall")
+            : t("chat.cliLifecycleUpdate", { version: lifecycle.version ?? "" })}
+        </button>
+      )
     ) : null;
   const trailing = (
     <>
@@ -560,7 +574,7 @@ export function CliMenu({
   onRefreshModels?: () => void | Promise<void>;
   /** Engine ids whose catalog probe has not returned yet (loading hint). */
   loadingEngines?: readonly string[];
-  /** Open this CLI's install / update dialog (rows carrying
+  /** Start this CLI's one-click install / update (rows carrying
    *  MenuOption.lifecycle). The menu closes first. */
   onEngineLifecycle?: (engine: string) => void;
   /** An engine's model list is on screen (the menu opened on it, a row's
@@ -689,9 +703,9 @@ export function CliMenu({
   const selectEngine = (option: MenuOption) => {
     clearHoverTimer();
     // Not installed: nothing to browse or switch to — the row is the way in
-    // to installing it.
+    // to installing it (already downloading: nothing to start).
     if (option.lifecycle?.kind === "install" && onEngineLifecycle) {
-      runLifecycle(option);
+      if (!option.lifecycle.running) runLifecycle(option);
       return;
     }
     // Mobile: the row tap drills into the second-level model dialog instead
