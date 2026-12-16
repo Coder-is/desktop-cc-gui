@@ -6,7 +6,6 @@ pub mod bots;
 pub mod baidu_tongji;
 pub mod browser;
 pub mod browser_agent;
-pub mod cc_switch;
 pub mod ccpl_account;
 pub mod cli_download;
 pub mod cli_lifecycle;
@@ -444,11 +443,6 @@ pub fn run() {
             browser_agent::browser_agent_resolve_gate,
             browser_agent::server::browser_agent_stop_server,
             browser_agent::server::browser_agent_server_log,
-            // cc-switch interop
-            cc_switch::check_cc_switch,
-            cc_switch::dismiss_cc_switch,
-            cc_switch::import_cc_switch,
-            cc_switch::import_cc_switch_from_path,
             provider_models::fetch_provider_models,
             // 网络检查（对话长时间没数据时）
             network_check::network_check,

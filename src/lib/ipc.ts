@@ -480,20 +480,6 @@ export interface ProviderSection {
   /** Provider parked when the engine was disabled via the enable switch. */
   disabledFrom?: string | null;
 }
-export interface CcSwitchStatus {
-  installed: boolean;
-  changed: boolean;
-  providers: number;
-  hash: string;
-  modifiedMs: number;
-}
-
-export interface CcSwitchImportResult {
-  added: number;
-  updated: number;
-  skipped: number;
-  removed: number;
-}
 /** Result of `fetch_provider_models`: model ids plus the candidate URL that
  *  answered (a derivation of the channel's base URL). */
 export interface ProviderModelList {
@@ -1648,13 +1634,6 @@ export const ipc = {
     invoke<PiFamilyModelsConfigReadResult>("pi_family_models_config_read", { engine }),
   piFamilyModelsConfigWrite: (engine: string, text: string) =>
     invoke<void>("pi_family_models_config_write", { engine, text }),
-  // cc-switch interop
-  checkCcSwitch: () => invoke<CcSwitchStatus>("check_cc_switch"),
-  dismissCcSwitch: (hash: string) => invoke<void>("dismiss_cc_switch", { hash }),
-  importCcSwitch: (engine: string) =>
-    invoke<CcSwitchImportResult>("import_cc_switch", { engine }),
-  importCcSwitchFromPath: (path: string, engine: string) =>
-    invoke<CcSwitchImportResult>("import_cc_switch_from_path", { path, engine }),
   /** 拉取模型: probe the channel's /v1/models endpoint for its model list. */
   fetchProviderModels: (baseUrl: string, apiKey: string) =>
     invoke<ProviderModelList>("fetch_provider_models", { baseUrl, apiKey }),

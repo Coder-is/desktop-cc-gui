@@ -255,9 +255,8 @@ pub fn get_cli_config() -> Result<CliConfig, String> {
     read_config()
 }
 
-/// Lock-free core of mutate_section: callers that already hold the
-/// ConfigStore lock (cc_switch's multi-engine import) use this directly.
-pub(crate) fn mutate_section_unlocked(
+/// Lock-free core of mutate_section; the caller must hold the ConfigStore lock.
+fn mutate_section_unlocked(
     engine: &str,
     mutate: impl FnOnce(&mut ProviderSection) -> Result<(), String>,
 ) -> Result<(), String> {

@@ -7,24 +7,18 @@ import {
 } from "@/components/application/settings/settings-rows";
 import { WorkspaceSortableList } from "@/components/application/ai-chat/workspace-sortable-list";
 import { ipc } from "@/lib/ipc";
-import { PSEUDO_LOCAL, type EngineId } from "./providers";
+import { PSEUDO_LOCAL } from "./providers";
 import { ChannelRow } from "./CliChannelRow";
 import { CliEngineCard } from "./CliEngineCard";
 import { CliEngineSettingsCard } from "./CliEngineSettingsCard";
-import { CliImportMenu } from "./CliImportMenu";
-import { CliSyncBanner } from "./CliSyncBanner";
 import { DshHostSection } from "./DshHostSection";
 import { PiFamilyAuthSection } from "./PiFamilyAuthSection";
 import { CodeBuddyAuthSection } from "./CodeBuddyAuthSection";
 import type { CliConfigState } from "./useCliConfig";
 
-/** Engines cc-switch manages — the import dropdown only shows on these tabs. */
-const CCS_IMPORT_ENGINES: readonly EngineId[] = ["claude", "codex", "grok"];
-
 /**
  * The loaded CLI config UI:
- *   cc-switch sync banner (when the store changed)
- *   → 引擎设置 card (enable switch)
+ *   引擎设置 card (enable switch)
  *   → everything below the switch lives in one overlay wrapper so a disabled
  *     engine masks all of it (auth sections are not mounted at all while
  *     disabled — they read credential stores):
@@ -38,7 +32,6 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
   const {
     t,
     engine,
-    ccStatus,
     busy,
     enabled,
     entries,
@@ -47,9 +40,6 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
     activate,
     setDialog,
     setPendingDelete,
-    syncCcSwitch,
-    importCcSwitchFile,
-    dismissCcSwitch,
   } = cli;
   // pi/omp official files are never cc-gui-managed: their 编辑 entry opens
   // the models.json/models.yml editor already living in the auth section.
@@ -57,15 +47,6 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
 
   return (
     <>
-      {ccStatus?.changed && (
-        <CliSyncBanner
-          providers={ccStatus.providers}
-          busy={busy}
-          onSync={() => void syncCcSwitch("all")}
-          onDismiss={dismissCcSwitch}
-        />
-      )}
-
       <CliEngineCard
         engine={engine}
         enabled={enabled}
@@ -99,13 +80,6 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
               </span>
             </SettingsSectionLabel>
             <div className="flex shrink-0 items-center gap-2">
-              {CCS_IMPORT_ENGINES.includes(engine) && (
-                <CliImportMenu
-                  busy={busy}
-                  onSyncAuto={() => void syncCcSwitch(engine)}
-                  onImportFile={() => void importCcSwitchFile()}
-                />
-              )}
               <Button
                 size="small"
                 leadingIcon={Plus}

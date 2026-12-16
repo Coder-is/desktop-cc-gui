@@ -31,13 +31,11 @@ function makeCli(over: Partial<CliConfigState> = {}): CliConfigState {
     config: null,
     engine: "pi",
     error: null,
-    notice: null,
     busy: false,
     dialog: null,
     setDialog: () => {},
     pendingDelete: null,
     setPendingDelete: () => {},
-    ccStatus: null,
     currentId: "",
     enabled: true,
     entries: [],
@@ -49,9 +47,6 @@ function makeCli(over: Partial<CliConfigState> = {}): CliConfigState {
     activate: () => {},
     saveProvider: () => {},
     confirmDelete: () => {},
-    syncCcSwitch: vi.fn(),
-    importCcSwitchFile: vi.fn(),
-    dismissCcSwitch: () => {},
     ...over,
   } as CliConfigState;
 }

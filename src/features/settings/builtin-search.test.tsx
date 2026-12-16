@@ -111,13 +111,11 @@ function makeCli(engine: EngineId): CliConfigState {
     config: null,
     engine,
     error: null,
-    notice: null,
     busy: false,
     dialog: null,
     setDialog: () => {},
     pendingDelete: null,
     setPendingDelete: () => {},
-    ccStatus: null,
     currentId: "",
     enabled: true,
     entries: [],
@@ -129,9 +127,6 @@ function makeCli(engine: EngineId): CliConfigState {
     activate: () => {},
     saveProvider: () => {},
     confirmDelete: () => {},
-    syncCcSwitch: () => Promise.resolve(),
-    importCcSwitchFile: () => Promise.resolve(),
-    dismissCcSwitch: () => {},
   } as CliConfigState;
 }
 

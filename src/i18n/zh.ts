@@ -1336,14 +1336,6 @@ export const zh = {
     cliEmptyTitle: "还没有自定义渠道",
     cliEmptyDesc: "点击右上角「添加渠道」创建",
     cliDisabledOverlay: "该 CLI 已停用 · 打开上方开关后可管理配置",
-    cliSyncTitle: "cc-switch 的配置有更新",
-    cliSyncDetail: "{{count}} 个渠道可同步",
-    cliSyncNow: "同步",
-    cliSyncLater: "稍后",
-    cliSynced: "已同步：{{added}} 新增 · {{updated}} 更新 · {{removed}} 移除",
-    cliImportEntry: "导入ccswitch",
-    cliImportAuto: "从cc-switch导入/更新",
-    cliImportFile: "选择 cc-switch.db 文件导入",
     cliDeleteConfirm: "删除渠道「{{name}}」？此操作不可撤销。",
     cliSwitchConfirm: "切换到「{{name}}」将覆盖以下本地配置文件：",
     cliSwitchConfirmHint:
@@ -1387,7 +1379,7 @@ export const zh = {
     cliFetchModelsError: "拉取模型失败",
     cliJsonConfig: "JSON 配置",
     cliJsonConfigDesc:
-      "此处可配置完整的 settings.json 内容，支持所有字段（如 model、alwaysThinkingEnabled、ccSwitchProviderId 等）",
+      "此处可配置完整的 settings.json 内容，支持所有字段（如 model、alwaysThinkingEnabled 等）",
     cliFormatJson: "格式化",
     cliJsonError: "JSON 格式无效",
     cliProxyWarning:

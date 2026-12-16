@@ -8,9 +8,8 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ipc, type CcSwitchStatus, type CliConfig, type OfficialConfigDraft } from "@/lib/ipc";
+import { ipc, type CliConfig, type OfficialConfigDraft } from "@/lib/ipc";
 import { newId } from "@/lib/id";
-import { pickFile } from "@/lib/platform";
 import {
   PSEUDO_DISABLED,
   PSEUDO_LOCAL,
@@ -30,7 +29,6 @@ export interface CliConfigState {
   config: CliConfig | null;
   engine: EngineId;
   error: string | null;
-  notice: string | null;
   busy: boolean;
   dialog: DialogState;
   setDialog: Dispatch<SetStateAction<DialogState>>;
@@ -42,7 +40,6 @@ export interface CliConfigState {
   /** Save the edited official files; returns the error message (dialog
    *  stays open) or null on success (dialog closed). Backend re-validates. */
   saveOfficialConfig: (files: OfficialConfigDraft[]) => Promise<string | null>;
-  ccStatus: CcSwitchStatus | null;
   currentId: string;
   enabled: boolean;
   entries: ProviderEntry[];
@@ -51,9 +48,6 @@ export interface CliConfigState {
   activate: (id: string) => void;
   saveProvider: (value: ProviderFormValue) => void;
   confirmDelete: () => void;
-  syncCcSwitch: (target: string) => Promise<void>;
-  importCcSwitchFile: () => Promise<void>;
-  dismissCcSwitch: () => void;
 }
 
 /**
@@ -73,12 +67,10 @@ export function useCliConfig(engine: EngineId): CliConfigState {
   const { t } = useTranslation();
   const [config, setConfig] = useState<CliConfig | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [pendingDelete, setPendingDelete] = useState<ProviderEntry | null>(null);
   const [officialEditing, setOfficialEditing] = useState(false);
-  const [ccStatus, setCcStatus] = useState<CcSwitchStatus | null>(null);
   useEffect(() => {
     let cancelled = false;
     ipc
@@ -89,12 +81,6 @@ export function useCliConfig(engine: EngineId): CliConfigState {
       .catch((e) => {
         if (!cancelled) setError(errorText(e));
       });
-    ipc
-      .checkCcSwitch()
-      .then((s) => {
-        if (!cancelled && s.installed) setCcStatus(s);
-      })
-      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -145,7 +131,7 @@ export function useCliConfig(engine: EngineId): CliConfigState {
       }
     } else {
       // stripConventionEnv keeps unknown fields (source, customModels, …), so
-      // editing a cc-switch-imported channel preserves its origin marker.
+      // an edit never drops keys the form doesn't own.
       next = dialog?.entry ? stripConventionEnv(engine, rawObj) : {};
     }
     const put = (key: string, val: string) => {
@@ -169,8 +155,8 @@ export function useCliConfig(engine: EngineId): CliConfigState {
       }
     } else if (engine === "codex") {
       put("model", value.model);
-      // The TOML/auth editors own settingsConfig.config/auth; other keys a
-      // cc-switch import may have added survive.
+      // The TOML/auth editors own settingsConfig.config/auth; any other
+      // settingsConfig keys survive.
       const sc: Record<string, unknown> = {};
       const prevSc = rawObj.settingsConfig;
       if (prevSc && typeof prevSc === "object") {
@@ -202,44 +188,6 @@ export function useCliConfig(engine: EngineId): CliConfigState {
     void mutate(() => ipc.deleteProvider(engine, id));
   };
 
-  /** Shared import→notice funnel. `target` is an engine id or "all" (banner).
-   *  setState happens in the handler, not inside the `mutate` callback (React
-   *  treats updater-style callbacks as pure and may invoke them twice). */
-  const syncCcSwitch = async (target: string) => {
-    const r = await mutate(() => ipc.importCcSwitch(target));
-    if (!r) return;
-    setCcStatus((s) => (s ? { ...s, changed: false } : s));
-    setNotice(
-      t("settings.cliSynced", {
-        added: r.added,
-        updated: r.updated,
-        removed: r.removed,
-      }),
-    );
-  };
-
-  const importCcSwitchFile = async () => {
-    const path = await pickFile(t("settings.cliImportFile"), [
-      { name: "cc-switch", extensions: ["db", "json"] },
-    ]);
-    if (!path) return;
-    const r = await mutate(() => ipc.importCcSwitchFromPath(path, engine));
-    if (!r) return;
-    setNotice(
-      t("settings.cliSynced", {
-        added: r.added,
-        updated: r.updated,
-        removed: r.removed,
-      }),
-    );
-  };
-
-  const dismissCcSwitch = () => {
-    if (!ccStatus) return;
-    void ipc.dismissCcSwitch(ccStatus.hash).catch(() => {});
-    setCcStatus({ ...ccStatus, changed: false });
-  };
-
   const officialActive = currentId === PSEUDO_LOCAL;
 
   const saveOfficialConfig = useCallback(
@@ -263,7 +211,6 @@ export function useCliConfig(engine: EngineId): CliConfigState {
     config,
     engine,
     error,
-    notice,
     busy,
     dialog,
     setDialog,
@@ -272,7 +219,6 @@ export function useCliConfig(engine: EngineId): CliConfigState {
     officialEditing,
     setOfficialEditing,
     saveOfficialConfig,
-    ccStatus,
     currentId,
     enabled,
     entries,
@@ -281,8 +227,5 @@ export function useCliConfig(engine: EngineId): CliConfigState {
     activate,
     saveProvider,
     confirmDelete,
-    syncCcSwitch,
-    importCcSwitchFile,
-    dismissCcSwitch,
   };
 }
