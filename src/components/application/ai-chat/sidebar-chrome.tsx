@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 
 import { useTranslation } from "react-i18next";
 import Globe from "lucide-react/dist/esm/icons/globe";
 import LayoutGrid from "lucide-react/dist/esm/icons/layout-grid";
+import ListFilter from "lucide-react/dist/esm/icons/list-filter";
 import PanelLeft from "lucide-react/dist/esm/icons/panel-left";
 import ScanSearch from "lucide-react/dist/esm/icons/scan-search";
 import Settings from "lucide-react/dist/esm/icons/settings";
@@ -173,6 +174,28 @@ function SearchPaletteButton({ onOpen }: { onOpen?: () => void }) {
   );
 }
 
+/** 按时间排列 toggle (Codex's filter icon): pressed = the chat list is by
+ *  time (优先事项 + date buckets) instead of by workspace. */
+function SidebarViewButton({ timeline, onToggle }: { timeline: boolean; onToggle?: () => void }) {
+  const { t } = useTranslation();
+  if (!onToggle) return null;
+  return (
+    <button
+      type="button"
+      aria-pressed={timeline}
+      aria-label={t("chat.sidebarViewTimeline")}
+      title={timeline ? t("chat.sidebarViewTimelineOn") : t("chat.sidebarViewTimeline")}
+      onClick={onToggle}
+      className={cx(
+        headerButtonClasses,
+        timeline && "bg-background-secondary-hover text-foreground-icon-primary ring-1 ring-border-button-active",
+      )}
+    >
+      <ListFilter className="size-4" aria-hidden />
+    </button>
+  );
+}
+
 /** Window drag strip reaching the overlay titlebar: macOS traffic lights
  *  float over its left edge, action icons pin right. "deep" lets the container wrappers
  *  (icon gaps) drag/zoom too; the icon buttons stay clickable. Windows
@@ -180,9 +203,14 @@ function SearchPaletteButton({ onOpen }: { onOpen?: () => void }) {
 export function SidebarDragStrip({
   onClose,
   onOpenSearch,
+  timeline = false,
+  onToggleView,
 }: {
   onClose?: () => void;
   onOpenSearch?: () => void;
+  /** The chat list is in the 按时间 view (the toggle shows pressed). */
+  timeline?: boolean;
+  onToggleView?: () => void;
 }) {
   const { t } = useTranslation();
   const titlebarStyle = useTitlebarStyle();
@@ -195,6 +223,7 @@ export function SidebarDragStrip({
         {needsWindowControls(titlebarStyle) && <WindowControls />}
       </div>
       <div className="flex items-center gap-1">
+        <SidebarViewButton timeline={timeline} onToggle={onToggleView} />
         <SearchPaletteButton onOpen={onOpenSearch} />
         <button
           type="button"
@@ -211,14 +240,25 @@ export function SidebarDragStrip({
 }
 
 /** App identity row (flat/embedded variant only). */
-export function SidebarBrandRow({ onOpenSearch }: { onOpenSearch?: () => void }) {
+export function SidebarBrandRow({
+  onOpenSearch,
+  timeline = false,
+  onToggleView,
+}: {
+  onOpenSearch?: () => void;
+  timeline?: boolean;
+  onToggleView?: () => void;
+}) {
   return (
     <div className="flex w-full flex-row items-center justify-between">
       <span className="flex items-center gap-2 px-1">
         <img src="/app-icon.png" alt="CC GUI" className="size-7 rounded-lg" />
         <span className="text-headline-medium text-text-primary">CC GUI</span>
       </span>
-      <SearchPaletteButton onOpen={onOpenSearch} />
+      <span className="flex items-center gap-1">
+        <SidebarViewButton timeline={timeline} onToggle={onToggleView} />
+        <SearchPaletteButton onOpen={onOpenSearch} />
+      </span>
     </div>
   );
 }

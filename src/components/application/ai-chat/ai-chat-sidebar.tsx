@@ -10,12 +10,14 @@ import {
   useCollapsedGroups,
   useExpandedWorkspaces,
   useSearchPalette,
+  useSidebarView,
   useWorkspaceMenu,
   useBlankMenu,
   useGroupMenu,
   useThreadMenu,
 } from "@/components/application/ai-chat/use-sidebar-state";
 import { ArchivedSection, RecentSection, WorkspaceSection } from "@/components/application/ai-chat/workspace-sections";
+import { TimelineSections } from "@/components/application/ai-chat/timeline-sections";
 import {
   SidebarBrandRow,
   SidebarContextMenus,
@@ -24,7 +26,14 @@ import {
   SidebarPrimaryNav,
 } from "@/components/application/ai-chat/sidebar-chrome";
 import { SessionSearchPalette } from "@/components/application/ai-chat/session-search-palette";
+import type { PaletteAction } from "@/components/application/ai-chat/session-search-match";
 import type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
+import { resolveShortcut, shortcutActions } from "@/features/shortcuts/actions";
+import { formatShortcutLabelOrNull } from "@/features/shortcuts/shortcuts";
+import { useShortcutsStore } from "@/features/shortcuts/store";
+import FolderPlus from "lucide-react/dist/esm/icons/folder-plus";
+import Globe from "lucide-react/dist/esm/icons/globe";
+import SquarePen from "lucide-react/dist/esm/icons/square-pen";
 import { cx } from "@/utils/cx";
 
 export type { AiChatRepo, AiChatRepoSection, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
@@ -70,6 +79,9 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   accountMenu,
   onClose,
   flat = false,
+  searchWorkspacePath,
+  openFiles,
+  onOpenFile,
 }: {
   repos?: AiChatRepo[];
   /** Grouped repo tree (工作区二级分类); omitted = flat `repos` list. */
@@ -132,9 +144,43 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   accountMenu?: ReactNode;
   onClose?: () => void;
   flat?: boolean;
+  /** Search palette 文件: root of the file search (the active workspace). */
+  searchWorkspacePath?: string | null;
+  /** Search palette: open editor tabs, listed when the box is empty. */
+  openFiles?: string[];
+  /** Search palette: open a file row in the editor. */
+  onOpenFile?: (path: string) => void;
 } = {}) {
   const { t } = useTranslation();
   const { searchOpen, openSearch, closeSearch } = useSearchPalette();
+  const { view, toggleView } = useSidebarView();
+  const timeline = view === "timeline";
+  // 快捷操作 in the search palette: the sidebar's own entry points, with the
+  // key binding the shortcut table gives them.
+  const shortcutValues = useShortcutsStore((s) => s.values);
+  const quickActions = useMemo<PaletteAction[]>(() => {
+    const binding = (id: string) => {
+      const action = shortcutActions.find((a) => a.id === id);
+      return action ? formatShortcutLabelOrNull(resolveShortcut(action, shortcutValues)) : null;
+    };
+    const out: PaletteAction[] = [];
+    if (onNewSession) {
+      out.push({
+        id: "quick:newSession",
+        label: t("chat.newSession"),
+        icon: SquarePen,
+        shortcut: binding("newSession"),
+        run: onNewSession,
+      });
+    }
+    if (onAddWorkspace) {
+      out.push({ id: "quick:addWorkspace", label: t("chat.addWorkspace"), icon: FolderPlus, run: onAddWorkspace });
+    }
+    if (onNewBrowser) {
+      out.push({ id: "quick:newBrowser", label: t("chat.newBrowser"), icon: Globe, run: onNewBrowser });
+    }
+    return out;
+  }, [onNewSession, onAddWorkspace, onNewBrowser, shortcutValues, t]);
   const { collapsedGroups, toggleGroup } = useCollapsedGroups();
   // Worktree 子行也进展开集/搜索面板的数据源：跟着父行扁平化。
   const allRepos = useMemo(() => {
@@ -206,13 +252,15 @@ export const AiChatSidebar = memo(function AiChatSidebar({
         className,
       )}
     >
-      {!flat && <SidebarDragStrip onClose={onClose} onOpenSearch={openSearch} />}
+      {!flat && (
+        <SidebarDragStrip onClose={onClose} onOpenSearch={openSearch} timeline={timeline} onToggleView={toggleView} />
+      )}
       <div className="flex min-h-0 w-full flex-1 flex-col gap-3 p-3">
-        {flat && <SidebarBrandRow onOpenSearch={openSearch} />}
+        {flat && <SidebarBrandRow onOpenSearch={openSearch} timeline={timeline} onToggleView={toggleView} />}
 
         <div
           className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain scrollbar-none"
-          onContextMenu={onCreateGroup ? openBlankMenu : undefined}
+          onContextMenu={onCreateGroup && !timeline ? openBlankMenu : undefined}
         >
           <SidebarPrimaryNav
             onNewSession={onNewSession}
@@ -222,6 +270,18 @@ export const AiChatSidebar = memo(function AiChatSidebar({
             onOpenBotTeam={onOpenBotTeam}
           />
 
+          {timeline ? (
+            <TimelineSections
+              threads={recents ?? []}
+              collapsedGroups={collapsedGroups}
+              onToggleGroup={toggleGroup}
+              activeThreadId={activeThreadId}
+              onThreadSelect={onThreadSelect}
+              onThreadAction={onThreadAction}
+              onThreadContextMenu={openThreadMenu}
+            />
+          ) : (
+          <>
           <WorkspaceSection
             repos={repos}
             sections={sections}
@@ -272,6 +332,8 @@ export const AiChatSidebar = memo(function AiChatSidebar({
               onThreadContextMenu={openThreadMenu}
             />
           )}
+          </>
+          )}
         </div>
       </div>
 
@@ -282,6 +344,10 @@ export const AiChatSidebar = memo(function AiChatSidebar({
         repos={allRepos}
         onClose={closeSearch}
         onThreadSelect={onThreadSelect}
+        quickActions={quickActions}
+        workspacePath={searchWorkspacePath}
+        openFiles={openFiles}
+        onOpenFile={onOpenFile}
       />
 
       <SidebarContextMenus

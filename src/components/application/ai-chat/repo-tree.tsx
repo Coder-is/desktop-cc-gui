@@ -28,17 +28,30 @@ import { sessionFromThreadId } from "@/features/chat/split/store";
 import { cx } from "@/utils/cx";
 
 /** Streaming/unseen status dot on a thread row; renders nothing when the
- *  thread is neither streaming nor waiting to be seen. */
+ *  thread is neither streaming nor waiting to be seen. A question, approval
+ *  or plan waiting for the user wins over the running dot: the turn is
+ *  paused on you, not working. */
 function ThreadStatusDot({
   streaming,
   retrying,
   unseen,
+  awaitingUser = false,
 }: {
   streaming: boolean;
   retrying: boolean;
   unseen: boolean;
+  awaitingUser?: boolean;
 }) {
   const { t } = useTranslation();
+  if (awaitingUser) {
+    return (
+      <span
+        className="sidebar-thread-status sidebar-thread-status-awaiting"
+        aria-label={t("chat.sessionAwaitingUser")}
+        title={t("chat.sessionAwaitingUser")}
+      />
+    );
+  }
   if (streaming) {
     return (
       <span
@@ -155,6 +168,7 @@ function ThreadItem({
   streaming = false,
   retrying = false,
   unseen = false,
+  awaitingUser = false,
   isDraft = false,
   workspaceLabel,
   continuedIn,
@@ -207,7 +221,7 @@ function ThreadItem({
             className="size-3 shrink-0 text-foreground-icon-secondary"
           />
         )}
-        <ThreadStatusDot streaming={streaming} retrying={retrying} unseen={unseen} />
+        <ThreadStatusDot streaming={streaming} retrying={retrying} unseen={unseen} awaitingUser={awaitingUser} />
         {/* Native title tooltip: hover a moment to read the full title when
             the row truncates it (same pattern as the repo row below); flat
             rows add the workspace they belong to. */}

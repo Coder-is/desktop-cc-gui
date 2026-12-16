@@ -5,6 +5,7 @@ import { SessionSearchPalette } from "./session-search-palette";
 import { formatSearchDuration } from "./session-search-format";
 import type { AiChatRepo } from "./sidebar-types";
 import { ipc, type MessageSearchHit, type MessageSearchPage } from "@/lib/ipc";
+import { commandRegistry } from "@ccgui/plugin-sdk";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -12,7 +13,7 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("@/lib/ipc", () => ({
-  ipc: { searchMessages: vi.fn() },
+  ipc: { searchMessages: vi.fn(), listFileIndex: vi.fn() },
 }));
 // time.ts (relativeTime for content-hit rows) pulls in the real i18n
 // instance, which cannot initialize under jsdom.
@@ -81,6 +82,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.mocked(ipc.searchMessages).mockReset();
   vi.mocked(ipc.searchMessages).mockResolvedValue(page({}));
+  vi.mocked(ipc.listFileIndex).mockReset();
+  vi.mocked(ipc.listFileIndex).mockResolvedValue([]);
   node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
@@ -95,13 +98,17 @@ function options(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>("dialog [role='option']")];
 }
 
-/** The 标题 / 内容 lane-filter chip (addressed by its i18n key). */
-function chip(key: string): HTMLButtonElement {
-  const el = [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find(
+/** A category tab at the bottom (addressed by its i18n key). */
+function tab(key: string): HTMLButtonElement {
+  const el = [...document.querySelectorAll<HTMLButtonElement>("dialog [role='tab']")].find(
     (b) => b.textContent === key,
   );
-  if (!el) throw new Error(`no chip ${key}`);
+  if (!el) throw new Error(`no tab ${key}`);
   return el;
+}
+
+function selectedTab(): string | null {
+  return document.querySelector("dialog [role='tab'][aria-selected='true']")?.textContent ?? null;
 }
 
 /** The content-lane stats strip between the search box and the results. */
@@ -228,8 +235,8 @@ it("shows the content query's speed and corpus in a stats strip", async () => {
       'chat.searchStats:{"time":"4.3 ms","total":"123,456"}',
     );
 
-    // Turning the content lane off takes the strip with it.
-    await act(async () => chip("chat.searchScopeContent").click());
+    // Leaving the content lane's categories takes the strip with it.
+    await act(async () => tab("chat.searchTabChats").click());
     expect(searchStats()).toBeNull();
   } finally {
     vi.useRealTimers();
@@ -259,14 +266,15 @@ it("formats the stats duration from microseconds", () => {
   expect(formatSearchDuration(1_420_000)).toBe("1.42 s");
 });
 
-it("filter chips narrow the title and content lanes inclusively", async () => {
+it("category tabs narrow the results to one kind", async () => {
   vi.useFakeTimers();
   try {
     vi.mocked(ipc.searchMessages).mockResolvedValue(
       page({ hits: [contentHit({ sessionId: "s-9", title: "版本记录" })] }),
     );
     await render(true);
-    // Both chips pressed by default: title row first, then the content hit.
+    // 全部 by default: the title row first, then the content hit.
+    expect(selectedTab()).toBe("chat.searchTabAll");
     await type("流水线");
     await act(async () => {
       vi.advanceTimersByTime(350);
@@ -276,27 +284,29 @@ it("filter chips narrow the title and content lanes inclusively", async () => {
     expect(both[1]).toContain("版本记录");
     expect(both).toHaveLength(2);
 
-    // Content off: title rows only, and the FTS query is never fired.
-    await act(async () => chip("chat.searchScopeContent").click());
+    // 会话: title rows only, and no FTS query fires for it.
+    await act(async () => tab("chat.searchTabChats").click());
     expect(options().map((el) => el.textContent)).toEqual(["发布流水线3hvscode-cc-gui"]);
     await act(async () => {
       vi.advanceTimersByTime(350);
     });
     expect(ipc.searchMessages).toHaveBeenCalledTimes(1);
 
-    // Un-pressing the last pressed chip flips both back on (and refetches).
-    await act(async () => chip("chat.searchScopeTitle").click());
+    // 文本: content hits only (the lane comes back and refetches).
+    await act(async () => tab("chat.searchTabText").click());
     await act(async () => {
       vi.advanceTimersByTime(350);
     });
-    expect(options()).toHaveLength(2);
+    const text = options();
+    expect(text).toHaveLength(1);
+    expect(text[0].textContent).toContain("版本记录");
     expect(ipc.searchMessages).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("content-only reveals a hit for a session whose title row is hidden", async () => {
+it("文本 lists the hit of a session that 全部 shows by its title", async () => {
   vi.useFakeTimers();
   try {
     const titled = [
@@ -314,12 +324,11 @@ it("content-only reveals a hit for a session whose title row is hidden", async (
     await act(async () => {
       vi.advanceTimersByTime(350);
     });
-    // Both lanes on: the session shows once, as its title row.
+    // 全部: the session shows once, as its title row.
     expect(options().map((el) => el.textContent)).toEqual(["版本记录会话1hdesktop-cc-gui"]);
 
-    // With the title lane hidden there is no row to de-duplicate against, so
-    // the same session's body hit is listed.
-    await act(async () => chip("chat.searchScopeTitle").click());
+    // 文本 has no title rows to de-duplicate against: the body hit is listed.
+    await act(async () => tab("chat.searchTabText").click());
     const rows = options();
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("版本记录会话");
@@ -329,24 +338,28 @@ it("content-only reveals a hit for a session whose title row is hidden", async (
   }
 });
 
-it("suspends the stored lane filter while the chips are hidden", async () => {
+it("文本 asks for two characters instead of showing an empty list", async () => {
   await render(true);
-  await type("闪退");
-  await act(async () => chip("chat.searchScopeTitle").click());
-  expect(chip("chat.searchScopeTitle").getAttribute("aria-pressed")).toBe("false");
-  expect(options()).toEqual([]);
-
-  // One char: the chips disappear, so the filter must not blank the list.
+  await act(async () => tab("chat.searchTabText").click());
   await type("闪");
-  expect(document.querySelector("dialog [aria-pressed]")).toBeNull();
-  expect(options().map((el) => el.textContent)).toEqual(["修复登录闪退1hdesktop-cc-gui"]);
+  expect(options()).toEqual([]);
+  expect(document.querySelector("dialog [role='listbox']")?.textContent).toBe("chat.searchTextNeedsChars");
+  expect(ipc.searchMessages).not.toHaveBeenCalled();
 });
 
-it("resets the lane filters on the next open", async () => {
+it("goes back to 全部 on the next open, and Tab cycles the categories", async () => {
   await render(true);
-  await type("闪退");
-  await act(async () => chip("chat.searchScopeTitle").click());
-  expect(chip("chat.searchScopeTitle").getAttribute("aria-pressed")).toBe("false");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+  });
+  expect(selectedTab()).toBe("chat.searchTabChats");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
+  });
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
+  });
+  expect(selectedTab()).toBe("chat.searchTabFiles");
 
   await act(async () => {
     root.render(<SessionSearchPalette open={false} repos={repos} onClose={vi.fn()} />);
@@ -354,9 +367,110 @@ it("resets the lane filters on the next open", async () => {
   await act(async () => {
     root.render(<SessionSearchPalette open repos={repos} onClose={vi.fn()} />);
   });
-  await type("闪退");
-  expect(chip("chat.searchScopeTitle").getAttribute("aria-pressed")).toBe("true");
-  expect(chip("chat.searchScopeContent").getAttribute("aria-pressed")).toBe("true");
+  expect(selectedTab()).toBe("chat.searchTabAll");
+});
+
+it("lists quick actions first with their key bindings, and runs one on Enter", async () => {
+  const newSession = vi.fn();
+  const addWorkspace = vi.fn();
+  const onClose = vi.fn();
+  await act(async () => {
+    root.render(
+      <SessionSearchPalette
+        open
+        repos={repos}
+        onClose={onClose}
+        quickActions={[
+          { id: "quick:newSession", label: "新建会话", shortcut: "Ctrl+N", run: newSession },
+          { id: "quick:addWorkspace", label: "添加工作区", run: addWorkspace },
+        ]}
+      />,
+    );
+  });
+  const rows = options().map((el) => el.textContent);
+  expect(rows.slice(0, 2)).toEqual(["新建会话Ctrl+N", "添加工作区"]);
+  // Sessions follow under their own header.
+  expect(rows).toHaveLength(5);
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+  });
+  expect(onClose).toHaveBeenCalled();
+  expect(newSession).toHaveBeenCalledTimes(1);
+  expect(addWorkspace).not.toHaveBeenCalled();
+});
+
+it("finds registered commands under 操作 by title or keyword", async () => {
+  const run = vi.fn();
+  const dispose = commandRegistry.register({
+    id: "test:toggleTerminal",
+    title: () => "切换终端",
+    keywords: () => ["terminal", "zhongduan"],
+    run,
+  });
+  try {
+    await render(true);
+    await type("zhongduan");
+    expect(options().map((el) => el.textContent)).toEqual(["切换终端"]);
+    await act(async () => options()[0].click());
+    expect(run).toHaveBeenCalledTimes(1);
+
+    // 操作 with an empty box lists every action.
+    await render(true);
+    await type("");
+    await act(async () => tab("chat.searchTabActions").click());
+    expect(options().map((el) => el.textContent)).toEqual(["切换终端"]);
+  } finally {
+    // The palette is still mounted and re-renders on the registry change.
+    await act(async () => dispose?.());
+  }
+});
+
+it("searches the workspace's files and opens one", async () => {
+  vi.mocked(ipc.listFileIndex).mockResolvedValue([
+    { rel: "src/features/files/store.ts", isDir: false },
+    { rel: "src/features/chat/store", isDir: true },
+    { rel: "src/features/chat/store.ts", isDir: false },
+    { rel: "docs/store-notes.md", isDir: false },
+    { rel: "README.md", isDir: false },
+  ]);
+  const onOpenFile = vi.fn();
+  await act(async () => {
+    root.render(
+      <SessionSearchPalette
+        open
+        repos={repos}
+        onClose={vi.fn()}
+        workspacePath={"D:\\work\\app"}
+        openFiles={["D:\\work\\app\\README.md"]}
+        onOpenFile={onOpenFile}
+      />,
+    );
+  });
+  // Empty box: the open editor tabs (root files without a folder part).
+  expect(options().map((el) => el.textContent).at(-1)).toBe("README.md");
+  await type("store.ts");
+  // 全部 already searches files: the index read resolves after typing.
+  await act(async () => {});
+  await act(async () => tab("chat.searchTabFiles").click());
+  // The index read resolves after the click.
+  await act(async () => {});
+  // Exact file names first, shorter paths first; directories never.
+  expect(options().map((el) => el.textContent)).toEqual([
+    "store.tssrc/features/chat",
+    "store.tssrc/features/files",
+  ]);
+  expect(ipc.listFileIndex).toHaveBeenCalledTimes(1);
+  await act(async () => options()[0].click());
+  expect(onOpenFile).toHaveBeenCalledWith("D:\\work\\app\\src\\features\\chat\\store.ts");
+});
+
+it("leaves files out without a workspace to search", async () => {
+  await render(true);
+  await act(async () => tab("chat.searchTabFiles").click());
+  await type("store");
+  expect(options()).toEqual([]);
+  expect(document.querySelector("dialog [role='listbox']")?.textContent).toBe("chat.searchFilesNoWorkspace");
+  expect(ipc.listFileIndex).not.toHaveBeenCalled();
 });
 
 it("drops a stale content response that lands after a newer one", async () => {

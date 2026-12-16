@@ -23,6 +23,32 @@ import { focusComposerWhenVisible } from "./focus-composer";
 import { relativeTime } from "./time";
 import { useWorkspaceUIHooks, workspaceLabelSuffix } from "./workspace-ui-bridge";
 import type { ChatPageDialog } from "./ChatPageDialogs";
+import type { Message } from "@/lib/ipc";
+import type { SessionState } from "./store/stream";
+import { turnAwaitsUser } from "./store/turn-notice";
+
+/** turnAwaitsUser per message array: a session's array is replaced on every
+ *  change, so an unchanged session costs one lookup per store update. */
+const awaitsCache = new WeakMap<readonly Message[], boolean>();
+
+/** Loaded sessions whose turn waits on the user (a pending question, plan
+ *  review or trailing grant card), as one "|"-joined key string: the
+ *  selector runs on every store update, and a string compares by value, so
+ *  the sidebar only re-renders when the set changes. */
+export function awaitingUserKeys(bySession: Record<string, SessionState | undefined>): string {
+  const keys: string[] = [];
+  for (const [key, session] of Object.entries(bySession)) {
+    const messages = session?.messages;
+    if (!messages || messages.length === 0) continue;
+    let awaits = awaitsCache.get(messages);
+    if (awaits === undefined) {
+      awaits = turnAwaitsUser(messages);
+      awaitsCache.set(messages, awaits);
+    }
+    if (awaits) keys.push(key);
+  }
+  return keys.sort().join("|");
+}
 
 /** Absolute path of the file holding a session's history. Remote rows give
  *  the path inside their environment; OpenCode db rows carry a virtual
@@ -67,6 +93,8 @@ export function useChatSidebar({
     })),
   );
   // 换引擎接着聊：原来的对话在侧栏行尾标出它在哪个引擎接着聊（同一个对话有多次接续时取最近的）。
+  const awaitingKey = useChatStore((s) => awaitingUserKeys(s.bySession));
+  const awaiting = useMemo(() => new Set(awaitingKey ? awaitingKey.split("|") : []), [awaitingKey]);
   const continuedById = useMemo(() => {
     const latest = new Map<string, { engine: string; cutAt: number }>();
     for (const [key, link] of Object.entries(sessionLinks)) {
@@ -214,6 +242,7 @@ export function useChatSidebar({
                 streaming: streamingById.get(`${s.engine}/${s.sessionId}`) ?? false,
                 retrying: retryingById.get(`${s.engine}/${s.sessionId}`) ?? false,
                 unseen: unseen[`${s.engine}/${s.sessionId}`] ?? false,
+                awaitingUser: awaiting.has(`${s.engine}/${s.sessionId}`),
                 continuedIn: continuedById.get(`${s.engine}/${s.sessionId}`),
               },
             ];
@@ -222,7 +251,7 @@ export function useChatSidebar({
       };
     };
     return parentWorkspaces.map((w) => buildRepo(w, w.id === firstWorkspace?.id));
-  }, [parentWorkspaces, childrenByParent, workspaceGroups, workspaceAliases, sessions, draftTabs, threadLimit, threadStreaming, threadRetrying, unseen, continuedById, i18n.language, uiHooks, t]);
+  }, [parentWorkspaces, childrenByParent, workspaceGroups, workspaceAliases, sessions, draftTabs, threadLimit, threadStreaming, threadRetrying, unseen, awaiting, continuedById, i18n.language, uiHooks, t]);
   // 工作区二级分类: bucket repos by their workspace's group assignment.
   // Ungrouped repos come first (no header), then groups in settings order.
   // Empty groups stay in the tree — the sidebar renders them like populated
@@ -295,10 +324,12 @@ export function useChatSidebar({
           label: s.customTitle || s.title || s.sessionId.slice(0, 8),
           engine: s.engine,
           time: relativeTime(s.updatedAt),
+          updatedAt: s.updatedAt ?? 0,
           pinned: s.pinned,
           streaming: threadStreaming[i] ?? false,
           retrying: threadRetrying[i] ?? false,
           unseen: unseen[id] ?? false,
+          awaitingUser: awaiting.has(id),
           workspaceLabel,
           continuedIn: continuedById.get(id),
         },
@@ -306,7 +337,7 @@ export function useChatSidebar({
     });
     rows.sort((a, b) => b.updatedAt - a.updatedAt);
     return rows.map((row) => row.thread);
-  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, continuedById, i18n.language]);
+  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, awaiting, continuedById, i18n.language]);
 
   /** 「添加工作区」：选目录并登记（对话框支持一次多选多个文件夹，逐个登记，
    *  单个失败不影响其余）。返回首个登记成功的路径（取消 / web 模式 / 全部失败

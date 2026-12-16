@@ -10,6 +10,7 @@ import {
 } from "@/components/application/ai-chat/ai-chat-sidebar";
 import { cx } from "@/utils/cx";
 import { AccountMenu } from "@/features/settings/AccountMenu";
+import { useFilesStore } from "@/features/files/store";
 import { sessionKey, type ActiveSession } from "./store";
 
 /** Left edge: the session sidebar, its full-height resize strip, and the
@@ -100,6 +101,12 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   const navigate = useNavigate();
   const handleOpenSettings = useCallback(() => navigate("/settings"), [navigate]);
   const accountMenu = useMemo(() => <AccountMenu onNavigate={navigate} />, [navigate]);
+  // Search palette 文件: the open editor tabs, and opening a row like a
+  // file chip does.
+  const openFiles = useFilesStore((s) => s.openFiles);
+  const handleOpenFile = useCallback((path: string) => {
+    void useFilesStore.getState().openFile(path);
+  }, []);
   return (
     <>
       <AiChatSidebar
@@ -145,6 +152,9 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
         onOpenSettings={handleOpenSettings}
         accountMenu={accountMenu}
         onClose={onClose}
+        searchWorkspacePath={active?.workspacePath ?? null}
+        openFiles={openFiles}
+        onOpenFile={handleOpenFile}
       />
       {/* Sidebar resize strip: full height, straddling the border. */}
       {!collapsed && (

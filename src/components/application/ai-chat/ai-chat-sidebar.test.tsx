@@ -1104,3 +1104,38 @@ it("移到分组 › 未分组 goes through the same move path as a drag-and-dro
   await act(async () => menuItem(document.querySelectorAll<HTMLElement>("[role='menu']")[1]!, "settings.ungrouped").click());
   expect(onDropWorkspaceToSection).toHaveBeenCalledWith("a", null);
 });
+
+it("switches the chat list to 按时间 with the header toggle, and remembers it", async () => {
+  const today = Date.now();
+  const recents = [
+    { id: "claude/a", label: "等回复的会话", time: "1m", updatedAt: today - 60_000, awaitingUser: true, workspaceLabel: "ws" },
+    { id: "claude/b", label: "普通会话", time: "2m", updatedAt: today - 120_000, workspaceLabel: "ws" },
+  ];
+  const draw = async () =>
+    act(async () => {
+      root.render(<AiChatSidebar repos={[repo("ws", true)]} recents={recents} />);
+    });
+  await draw();
+  const toggle = () => node.querySelector<HTMLButtonElement>("button[aria-label='chat.sidebarViewTimeline']")!;
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  // Workspace view: the 工作区 / 最近 sections.
+  expect(node.querySelector("[data-sidebar-recents]")).not.toBeNull();
+  expect(node.querySelector("[data-sidebar-timeline]")).toBeNull();
+
+  await act(async () => toggle().click());
+  expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  expect(node.querySelector("[data-sidebar-recents]")).toBeNull();
+  const buckets = [...node.querySelectorAll<HTMLElement>("[data-sidebar-timeline]")];
+  expect(buckets.map((b) => b.dataset.sidebarTimeline)).toEqual(["priority", "today"]);
+  expect(buckets[0].textContent).toContain("等回复的会话");
+  expect(buckets[0].querySelector(".sidebar-thread-status-awaiting")?.getAttribute("title")).toBe("chat.sessionAwaitingUser");
+  expect(buckets[1].textContent).toContain("普通会话");
+  expect(localStorage.getItem("ccgui-next.sidebarView:v1")).toBe("timeline");
+
+  // A new mount starts in the remembered view.
+  await act(async () => root.unmount());
+  root = createRoot(node);
+  await draw();
+  expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  expect(node.querySelector("[data-sidebar-timeline='priority']")).not.toBeNull();
+});

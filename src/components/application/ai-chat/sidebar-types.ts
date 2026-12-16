@@ -14,6 +14,11 @@ export interface AiChatThread {
   /** Provider backoff is active; keep the running dot visible but static. */
   retrying?: boolean;
   unseen?: boolean;
+  /** The turn ended on (or is paused at) a question, approval or plan that
+   *  waits for the user — 按时间 view lists it under 优先事项. */
+  awaitingUser?: boolean;
+  /** Last activity (epoch ms) — 按时间 view buckets by it. */
+  updatedAt?: number;
   /** Pending tab: no native file exists yet, so only split/delete apply. */
   isDraft?: boolean;
   /** Owning workspace's display name — set on 最近 rows, which list chats

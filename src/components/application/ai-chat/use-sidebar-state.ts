@@ -264,3 +264,33 @@ export function useSearchPalette() {
 
   return { searchOpen, openSearch, closeSearch };
 }
+
+/** How the sidebar lists chats: by workspace (the tree + 最近) or by time
+ *  (优先事项 + date buckets, see sidebar-timeline.ts). Persisted. */
+export type SidebarView = "workspaces" | "timeline";
+
+const SIDEBAR_VIEW_KEY = "ccgui-next.sidebarView:v1";
+
+function readSidebarView(): SidebarView {
+  try {
+    return localStorage.getItem(SIDEBAR_VIEW_KEY) === "timeline" ? "timeline" : "workspaces";
+  } catch {
+    return "workspaces";
+  }
+}
+
+export function useSidebarView() {
+  const [view, setView] = useState<SidebarView>(readSidebarView);
+  const toggleView = useCallback(() => {
+    setView((current) => {
+      const next: SidebarView = current === "timeline" ? "workspaces" : "timeline";
+      try {
+        localStorage.setItem(SIDEBAR_VIEW_KEY, next);
+      } catch {
+        // Storage unavailable: the choice lasts for this window only.
+      }
+      return next;
+    });
+  }, []);
+  return { view, toggleView };
+}
