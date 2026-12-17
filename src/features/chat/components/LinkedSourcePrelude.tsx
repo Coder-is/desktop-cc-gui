@@ -37,6 +37,7 @@ export const LinkedSourcePrelude = memo(function LinkedSourcePrelude({
   const session = useChatStore((s) => s.bySession[sourceKey]);
   const loadLinkedSource = useChatStore((s) => s.loadLinkedSource);
   const selectSession = useChatStore((s) => s.selectSession);
+  const alwaysShowReplyDetails = useChatStore((s) => s.alwaysShowReplyDetails);
   const [expanded, setExpanded] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [shownTurns, setShownTurns] = useState(PRELUDE_TURNS);
@@ -164,6 +165,7 @@ export const LinkedSourcePrelude = memo(function LinkedSourcePrelude({
                       autoExpand={false}
                       answered
                       thinkingAutoCollapse
+                      alwaysShowReplyDetails={alwaysShowReplyDetails}
                       seenTools={seenTools}
                       forkAnchor={null}
                       sessionRemote={false}

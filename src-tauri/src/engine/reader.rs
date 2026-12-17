@@ -138,6 +138,8 @@ pub(super) fn redact_secrets(text: &str) -> String {
 pub(crate) struct TurnState {
     seq: u64,
     pub(crate) native_session_id: Option<String>,
+    #[cfg(any(windows, test))]
+    new_agy_workspace: Option<String>,
     pub(crate) saw_done: bool,
     pub(crate) saw_error: bool,
     attempt_error: Option<String>,
@@ -170,6 +172,8 @@ impl TurnState {
         Self {
             seq: 0,
             native_session_id: preassigned,
+            #[cfg(any(windows, test))]
+            new_agy_workspace: None,
             saw_done: false,
             saw_error: false,
             attempt_error: None,
@@ -339,6 +343,14 @@ impl TurnCore {
         }
         state.native_session_id = Some(id.to_string());
         self.registry.rekey(&self.run_id, id.to_string());
+        #[cfg(any(windows, test))]
+        if !state.saw_error && !state.saw_done {
+            if let (Some(db), Some(workspace)) = (&self.db, state.new_agy_workspace.take()) {
+                if let Err(error) = db.remember_agy_workspace(id, &workspace) {
+                    eprintln!("[agy] failed to remember launch workspace: {error}");
+                }
+            }
+        }
         if announce {
             state.push(
                 &self.sink,
@@ -1096,6 +1108,12 @@ pub(crate) struct RunContext {
     /// any grandchild the CLI orphaned (Windows pwsh.exe/conhost.exe).
     #[cfg(windows)]
     pub(crate) _tree_guard: Option<Arc<job::KillOnCloseJob>>,
+    /// Workspace of a new, local agy conversation (`agy::creation_workspace`):
+    /// recorded as the session's owner when the native id arrives. `None` for
+    /// resumes — a resumed tab's path may itself come from a wrong index —
+    /// remote workspaces and other engines.
+    #[cfg(windows)]
+    pub(crate) new_agy_workspace: Option<String>,
 }
 impl Drop for RunContext {
     fn drop(&mut self) {
@@ -1264,6 +1282,10 @@ fn selection_payload(model: Option<String>, effort: Option<String>) -> Value {
 /// registry cleanup, temp-file cleanup, and the terminal done/error event.
 pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
     let mut state = TurnState::new(ctx.preassigned_session_id.clone());
+    #[cfg(windows)]
+    {
+        state.new_agy_workspace = ctx.new_agy_workspace.clone();
+    }
     // The launch selection is one `launch` event, not `model`/`effort`
     // reports: the response check compares it against what the stream later
     // reports as served, and neither side may be read as the other.
@@ -1708,6 +1730,72 @@ mod staging_tests {
     }
 
     #[tokio::test]
+    async fn agy_session_id_records_launch_workspace_before_first_scan() {
+        let dir = std::env::temp_dir().join(format!("ccgui-agy-launch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(crate::db::Db::open_at(&dir.join("app.db")).unwrap());
+        let project = r"D:\Projects\demo";
+        db.0.lock()
+            .execute(
+                "INSERT INTO workspaces(id,path,name) VALUES('demo',?1,'demo')",
+                [project],
+            )
+            .unwrap();
+        let core = TurnCore {
+            sink: event_sink::EventSink::new(Arc::new(Noop)),
+            registry: Arc::new(ProcessRegistry::default()),
+            engine_id: "agy".into(),
+            run_id: "agy-launch-workspace".into(),
+            db: Some(Arc::clone(&db)),
+            followup: None,
+        };
+        // A resumed tab may have inherited the wrong workspace from an old index.
+        // Even a failed --conversation request can emit the native id.
+        crate::mcp::register_run(&core.run_id, project);
+        let mut resumed = TurnState::new(None);
+        let mut events = Vec::new();
+        crate::engine::agy::AgyEngine.parse_line(
+            r#"{"event":"result","result":{"conversation_id":"old","status":"FAILED"}}"#,
+            &mut events,
+        );
+        for event in events {
+            core.dispatch_event(&mut resumed, event);
+        }
+        assert!(resumed.saw_error);
+        assert_eq!(resumed.native_session_id.as_deref(), Some("old"));
+        core.dispatch_event(&mut resumed, EngineEvent::SessionId("late".into()));
+        let count: i64 = db
+            .read()
+            .query_row("SELECT COUNT(*) FROM session_workspaces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "resuming must not establish a creation workspace");
+        let mut created = TurnState::new(None);
+        created.new_agy_workspace = Some(project.into());
+        core.dispatch_event(&mut created, EngineEvent::SessionId("session".into()));
+        core.dispatch_event(&mut created, EngineEvent::SessionId("session".into()));
+        let owner: String = db
+            .read()
+            .query_row(
+                "SELECT workspace_path FROM session_workspaces WHERE engine='agy' AND session_id='session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner, project);
+        db.0.lock()
+            .execute("DELETE FROM workspaces WHERE id='demo'", [])
+            .unwrap();
+        let count: i64 = db
+            .read()
+            .query_row("SELECT COUNT(*) FROM session_workspaces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(core);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn reader_context_cleans_private_configs_on_completion_and_abort() {
         for abort in [false, true] {
             let directory =
@@ -1747,6 +1835,8 @@ mod staging_tests {
                 // field (E0063 on Windows); a plain test child owns no job.
                 #[cfg(windows)]
                 _tree_guard: None,
+                #[cfg(windows)]
+                new_agy_workspace: None,
             };
             let task = tokio::spawn(async move {
                 if abort {
@@ -1814,6 +1904,8 @@ mod staging_tests {
             stdout_plain_buf: Arc::new(Mutex::new(String::new())),
             #[cfg(windows)]
             _tree_guard: None,
+            #[cfg(windows)]
+            new_agy_workspace: None,
         };
         let task = tokio::spawn(async move {
             let _held = ctx;

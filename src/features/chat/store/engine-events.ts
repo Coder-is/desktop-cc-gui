@@ -1,4 +1,5 @@
 import { ipc, type Message, type QuestionSpec, type SessionMeta } from "@/lib/ipc";
+import i18n from "@/lib/i18n";
 import type { PlanReview, PlanReviewStatus } from "@/lib/ipc";
 import { invalidateSlashCommandCatalog } from "@/components/application/ai-chat/slash-commands";
 import type { EngineEventPayload } from "@/lib/events";
@@ -638,6 +639,10 @@ function applyModelDisplay(
         [key]: {
           ...cur,
           activeModel: model,
+          // What the engine says it runs is response-side evidence; the launch
+          // resolver must never start a turn with the name recorded here
+          // (#1554). `model` is the value the rows were just stamped with.
+          reportedModel: model,
           messages,
         },
       },
@@ -1361,6 +1366,8 @@ function onError(
   key: string,
   deps: EngineEventDeps,
 ) {
+  const rawError = typeof event.data === "string" ? event.data : "";
+  const errorMessage = localizedEngineError(rawError);
   const buffered = flushInternalFrameDelta(event.runId);
   if (buffered) {
     bufferStreamPart(
@@ -1412,7 +1419,7 @@ function onError(
         [key]: {
           ...cur,
           messages,
-          error: event.data as string,
+          error: errorMessage,
           streaming: false,
           turnStartedAt: null,
           turnUsage: null,
@@ -1434,11 +1441,10 @@ function onError(
   dispatchNormalized(event);
   finishRunLifecycle(event.runId, "failed", typeof event.data === "string" ? event.data : undefined, event.sessionId);
   if (!prev.interrupted) {
-    const errText = typeof event.data === "string" ? event.data : "";
-    if (looksLikeDisconnection(errText)) {
-      void notifyInterrupted(key, errText);
+    if (looksLikeDisconnection(rawError)) {
+      void notifyInterrupted(key, errorMessage);
     } else {
-      void notifyTurnError(key, errText);
+      void notifyTurnError(key, errorMessage);
     }
   }
   void deps.refreshSessionUsage?.(key).catch(() => {});
@@ -1448,6 +1454,16 @@ function onError(
   // own call: that queue stays parked.
   if (!prev.interrupted) deps.drainQueue(key);
   deps.refreshSubagentStatus?.(key);
+}
+
+function localizedEngineError(message: string): string {
+  if (message === "CCGUI_QODER_MCP_LOGIN_INCOMPLETE") {
+    return i18n.t("chat.qoderMcpLoginIncomplete");
+  }
+  if (message === "CCGUI_QODER_MODEL_ID_UNSUPPORTED") {
+    return i18n.t("chat.qoderModelIdUnsupported");
+  }
+  return message;
 }
 
 /**

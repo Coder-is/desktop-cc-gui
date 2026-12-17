@@ -125,7 +125,9 @@ export function normalizeEngineEvent(
     // A mutating tool call may report its path in the call args, while OMP's
     // edit tool reports the authoritative path only in result.details.path.
     // Either shape is structured host data; neither asserts write success.
-    if (Object.hasOwn(MUTATING_TOOLS, toolName) && data.hasResult) {
+    // Failed tool results (see resultFailed) never emit `file-changed` — they
+    // fall through to `tool-finished`: an edit that never ran is not a change.
+    if (Object.hasOwn(MUTATING_TOOLS, toolName) && data.hasResult && !resultFailed(data.result)) {
       const path =
         (args ? firstString(args, PATH_ARGS) : null) ??
         resultDetailsPath(data.result);
@@ -290,6 +292,17 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function resultDetailsPath(result: unknown): string | null {
   const details = asRecord(asRecord(result)?.details);
   return details ? firstString(details, PATH_ARGS) : null;
+}
+
+/** A settled tool result that reports failure. The flag sits at the top level
+ *  for the line protocol (pi/omp fold it into `result`) and inside `details`
+ *  for OMP's ACP rawOutput (`{ content, details: { isError, error } }`). */
+function resultFailed(result: unknown): boolean {
+  const record = asRecord(result);
+  if (!record) return false;
+  if (record.isError === true || record.is_error === true) return true;
+  const details = asRecord(record.details);
+  return details?.isError === true || details?.is_error === true;
 }
 
 /** First arg whose value is a non-blank string, in declared priority order. */

@@ -570,6 +570,14 @@ fn ensure_plan_approval(
     Ok(())
 }
 
+/// Engines that run the host's compact entry as a driver-level command instead
+/// of a chat message: omp has a native `compact` rpc, and the codex app-server
+/// has `thread/compact/start`. Every other engine still receives `/compact` as
+/// a prompt and decides for itself what that means.
+fn honors_native_compact(engine: &str) -> bool {
+    matches!(engine, "omp" | "codex")
+}
+
 /// Resolved launch parameters for one send: request, binary, built command.
 struct Launch {
     comparison_model: Option<Option<String>>,
@@ -683,7 +691,7 @@ fn prepare_launch(
         workspace: PathBuf::from(workspace_path),
         prompt: effective_prompt(&prompt, prompt_contributions),
         prompt_contributions: Vec::new(),
-        native_compact: native_compact.unwrap_or(false) && engine == "omp",
+        native_compact: native_compact.unwrap_or(false) && honors_native_compact(engine),
         images: image_paths.unwrap_or_default(),
         model,
         effort,
@@ -1606,6 +1614,8 @@ async fn send_reserved(
         stdout_plain_buf: Arc::new(Mutex::new(String::new())),
         #[cfg(windows)]
         _tree_guard: tree_guard,
+        #[cfg(windows)]
+        new_agy_workspace: agy::creation_workspace(&engine, &launch.req, wsl_tp.is_some()),
     };
     let reader = tokio::spawn(run_reader(stdout, ctx));
     // Registration order is unchanged (entries land before the task can
@@ -3350,6 +3360,8 @@ mod retry_lifecycle_tests {
             // test spawns a plain child, so there is no job object to hold.
             #[cfg(windows)]
             _tree_guard: None,
+            #[cfg(windows)]
+            new_agy_workspace: None,
         };
         run_reader(stdout, ctx).await;
         let events = std::mem::take(&mut *emitter.0.lock().unwrap());
@@ -3400,6 +3412,8 @@ mod retry_lifecycle_tests {
             // See the pipe-retry constructor above.
             #[cfg(windows)]
             _tree_guard: None,
+            #[cfg(windows)]
+            new_agy_workspace: None,
         };
         run_reader(stdout, ctx).await;
         let events = std::mem::take(&mut *emitter.0.lock().unwrap());
@@ -3948,6 +3962,8 @@ mod retry_lifecycle_tests {
             // See the pipe-retry constructor above.
             #[cfg(windows)]
             _tree_guard: None,
+            #[cfg(windows)]
+            new_agy_workspace: None,
         };
         // Unbounded on the old EOF-only reader: the sleep holds the pipe
         // for 600s. POST_EXIT_DRAIN settles this in well under a second.
@@ -3971,6 +3987,22 @@ mod retry_lifecycle_tests {
         );
     }
 }
+#[cfg(test)]
+mod native_compact_tests {
+    use super::*;
+
+    /// Off #1623: the host's compact entry is a driver command only where the
+    /// engine has one. Everything else must keep receiving the user's prompt.
+    #[test]
+    fn only_engines_with_a_native_compact_command_take_the_flag() {
+        assert!(honors_native_compact("omp"));
+        assert!(honors_native_compact("codex"));
+        for engine in ["claude", "pi", "grok", "kimi", "opencode", "qoder"] {
+            assert!(!honors_native_compact(engine), "{engine}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod codex_home_bin_tests {
     use super::*;

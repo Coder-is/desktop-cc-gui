@@ -186,6 +186,11 @@ pub struct AppSettings {
     /// until the user folds it (设置 → 通用 → 行为 → 思考过程).
     #[serde(default)]
     pub thinking_auto_collapse: Option<bool>,
+    /// Always show per-reply metadata (time · duration · usage · model · effort)
+    /// under completed assistant replies (设置 → 通用 → 行为 → 始终显示回复明细):
+    /// None/Some(false) = hover to reveal (default), Some(true) = always visible.
+    #[serde(default)]
+    pub always_show_reply_details: Option<bool>,
     /// Notifications master switch (设置 → 通用 → 行为 → 系统通知): None/Some(true) = enabled (default).
     #[serde(default)]
     pub notifications_enabled: Option<bool>,
@@ -469,6 +474,7 @@ impl Default for AppSettings {
             decrease_ui_scale_shortcut: default_decrease_ui_scale_shortcut(),
             reset_ui_scale_shortcut: default_reset_ui_scale_shortcut(),
             thinking_auto_collapse: None,
+            always_show_reply_details: None,
             notifications_enabled: None,
             notification_sound_enabled: None,
             notify_on_completion: None,
@@ -1564,6 +1570,27 @@ mod tests {
         let narrow: AppSettings = serde_json::from_str(r#"{"chatWideLayout":false}"#).unwrap();
         assert_eq!(narrow.chat_wide_layout, Some(false));
     }
+
+    /// 始终显示回复明细（设置 → 通用 → 行为）：缺字段 / false 都是悬停显示，
+    /// true 才常驻显示；camelCase 键名要能往返。
+    #[test]
+    fn always_show_reply_details_defaults_to_hover_and_round_trips() {
+        assert_eq!(AppSettings::default().always_show_reply_details, None);
+        let parsed: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            parsed.always_show_reply_details, None,
+            "旧设置文件没有 alwaysShowReplyDetails → 保持悬停显形，不能崩"
+        );
+        let always: AppSettings =
+            serde_json::from_str(r#"{"alwaysShowReplyDetails":true}"#).unwrap();
+        assert_eq!(always.always_show_reply_details, Some(true));
+        assert!(serde_json::to_string(&always)
+            .unwrap()
+            .contains("\"alwaysShowReplyDetails\":true"));
+        let hover: AppSettings =
+            serde_json::from_str(r#"{"alwaysShowReplyDetails":false}"#).unwrap();
+        assert_eq!(hover.always_show_reply_details, Some(false));
+    }
     /// 文件树隐藏 Git 忽略项（设置 → 通用 → 行为）：缺字段 / false 都是照常列出
     /// （浅色显示），true 才隐藏；camelCase 键名要能往返。
     #[test]
@@ -1701,17 +1728,45 @@ mod tests {
             "with the switch off there is nothing to pair with"
         );
     }
+
+    #[test]
+    fn system_theme_never_pins_the_native_window() {
+        // "system" must reach tao as None so the window keeps following the OS;
+        // pinning either scheme is what froze 跟随系统 to dark on Windows
+        // (issue #1553). Each explicit mode pins exactly itself.
+        assert_eq!(preferred_window_theme("system"), None);
+        assert_eq!(preferred_window_theme("dark"), Some(tauri::Theme::Dark));
+        assert_eq!(preferred_window_theme("light"), Some(tauri::Theme::Light));
+        // Unknown values follow the OS instead of freezing a scheme.
+        assert_eq!(preferred_window_theme(""), None);
+    }
 }
+
+/// Native window theme request for a settings value: `None` means "follow the
+/// OS" — tao then keeps listening to system theme changes. An explicit
+/// Dark/Light pin makes tao ignore later flips (tao 0.37 `update_theme`
+/// returns early while `preferred_theme` is `Some`), which also freezes
+/// WebView2's `prefers-color-scheme` media query.
+///
+/// Unrecognized values follow the OS instead of pinning anything.
+pub(crate) fn preferred_window_theme(theme: &str) -> Option<tauri::Theme> {
+    match theme {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    }
+}
+
 #[tauri::command]
-pub fn set_window_theme(app: tauri::AppHandle, dark: bool) -> Result<(), String> {
+pub fn set_window_theme(app: tauri::AppHandle, theme: String) -> Result<(), String> {
     // Only Windows consumes these; reference unconditionally so macOS/Linux
     // builds don't warn.
-    let _ = (&app, dark);
+    let _ = (&app, &theme);
     #[cfg(target_os = "windows")]
     {
-        use tauri::{Manager, Theme};
+        use tauri::Manager;
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+            let _ = window.set_theme(preferred_window_theme(&theme));
         }
     }
     Ok(())

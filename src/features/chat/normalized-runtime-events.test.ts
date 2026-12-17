@@ -67,3 +67,44 @@ describe("normalizeEngineEvent permission projection", () => {
     }
   });
 });
+
+describe("normalizeEngineEvent file changes", () => {
+  function toolMessage(data: Record<string, unknown>) {
+    return event("message", { role: "tool", ...data });
+  }
+
+  it("reports a settled edit as a file change", () => {
+    expect(
+      normalizeEngineEvent(
+        toolMessage({
+          text: "Edit · change greeting",
+          args: { file_path: "S:/work/project/a.ts", old_string: "one", new_string: "two" },
+          result: { details: { path: "S:/work/project/a.ts" } },
+          toolCallId: "call-ok",
+        }),
+        context,
+      ),
+    ).toMatchObject({ kind: "file-changed", path: "a.ts" });
+  });
+
+  it("a failed edit is not a file change, wherever the result carries the flag", () => {
+    // pi / omp line protocol: the flag sits on the result itself; OMP's ACP
+    // rawOutput keeps it inside `details` only.
+    for (const result of [
+      { isError: true, content: "Validation failed" },
+      { is_error: true },
+      { content: [{ type: "text", text: "Validation failed" }], details: { isError: true, error: "Validation failed" } },
+    ]) {
+      const normalized = normalizeEngineEvent(
+        toolMessage({
+          text: "Edit · change greeting",
+          args: { file_path: "S:/work/project/a.ts", old_string: "one", new_string: "two" },
+          result,
+          toolCallId: "call-failed",
+        }),
+        context,
+      );
+      expect(normalized).toMatchObject({ kind: "tool-finished" });
+    }
+  });
+});

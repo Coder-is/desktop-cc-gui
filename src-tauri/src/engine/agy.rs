@@ -27,6 +27,13 @@ const GEMINI_API_SETTINGS: &str = r#"{"modelProvider":"gemini"}"#;
 /// The run goes on in the session's fallback mode — accept-edits under
 /// 帮我批准 (see `session_settings`) — where headless print denies commands.
 pub(crate) const AUTO_MODE_UNAVAILABLE: &str = "--mode auto is not available";
+/// A resumed tab's path may itself come from an incorrect history index.
+/// Only a new, local conversation has an independent workspace choice.
+#[cfg(any(windows, test))]
+pub(super) fn creation_workspace(engine: &str, req: &SendRequest, remote: bool) -> Option<String> {
+    (engine == "agy" && !remote && req.session_id.is_none())
+        .then(|| req.workspace.to_string_lossy().into_owned())
+}
 
 /// 提取并规范化上下文窗口字段
 fn attach_context_window(mut usage: Value) -> Value {
@@ -704,6 +711,19 @@ mod tests {
             model_and_effort(false, "claude-opus-5-5", Some("medium")),
             (some("claude-opus-5-5"), some("medium"))
         );
+    }
+
+    #[test]
+    fn agy_only_binds_new_local_conversations() {
+        let mut request = req(None);
+        assert_eq!(
+            creation_workspace("agy", &request, false).as_deref(),
+            Some("/tmp/ws")
+        );
+        assert_eq!(creation_workspace("agy", &request, true), None);
+        assert_eq!(creation_workspace("claude", &request, false), None);
+        request.session_id = Some("existing".into());
+        assert_eq!(creation_workspace("agy", &request, false), None);
     }
 
     #[test]
