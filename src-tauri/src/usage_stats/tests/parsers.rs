@@ -421,3 +421,212 @@ fn pi_forked_copy_shares_keys_with_the_original() {
         "entry id when no responseId"
     );
 }
+
+// ── request durations ───────────────────────────────────────────────────────
+
+fn durations(events: &[UsageEvent]) -> Vec<(String, Option<i64>)> {
+    events
+        .iter()
+        .map(|e| (e.key.clone(), e.duration_ms))
+        .collect()
+}
+
+fn key(msg: &str, req: &str) -> String {
+    format!("claude:{msg}:{req}")
+}
+
+#[test]
+fn claude_duration_runs_from_the_last_user_line_to_each_block() {
+    let block = |msg: &str, ts: &str, output: i64| {
+        claude_line(msg, "r", ts, "claude-opus-5-5", [3, output, 1000, 0])
+    };
+    let lines = vec![
+        claude_user("2026-10-26T08:00:00.000Z", false, false),
+        // Hook output written after the prompt is not the request start.
+        claude_attachment("2026-10-26T08:00:00.500Z"),
+        block("msg_a", "2026-10-26T08:00:02.000Z", 40),
+        // A tool result landing between two blocks of the same response
+        // (streamed tool execution) must not move its start.
+        claude_user("2026-10-26T08:00:03.000Z", true, false),
+        block("msg_a", "2026-10-26T08:00:04.000Z", 300),
+        claude_user("2026-10-26T08:00:06.000Z", true, false),
+        // The next response starts at the last tool result before it.
+        block("msg_b", "2026-10-26T08:00:10.000Z", 120),
+    ];
+    let events = feed(Engine::Claude, "s.jsonl", &lines);
+    assert_eq!(
+        durations(&events),
+        [
+            (key("msg_a", "r"), Some(2_000)),
+            (key("msg_a", "r"), Some(4_000)),
+            (key("msg_b", "r"), Some(4_000)),
+        ]
+    );
+    let scratch = Scratch::new("claude-duration");
+    let conn = store_all(&scratch, &events);
+    let stored: Option<i64> = conn
+        .query_row("SELECT duration_ms FROM events WHERE key = ?1", [key("msg_a", "r")], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, Some(4_000), "the response lasts until its last block");
+}
+
+#[test]
+fn claude_duration_is_unknown_without_a_plausible_start() {
+    let reply = |msg: &str, ts: &str| claude_line(msg, "r", ts, "claude-opus-5-5", [3, 200, 0, 0]);
+    // No user line seen (a read that resumes mid-file after an upgrade).
+    let alone = feed(Engine::Claude, "s.jsonl", &[reply("m1", "2026-10-26T08:00:02Z")]);
+    assert_eq!(alone[0].duration_ms, None);
+    // A gap over an hour holds something other than the request.
+    let stale = feed(
+        Engine::Claude,
+        "s.jsonl",
+        &[claude_user("2026-10-26T06:00:00Z", false, false), reply("m2", "2026-10-26T08:00:00Z")],
+    );
+    assert_eq!(stale[0].duration_ms, None);
+    // Clock skew / reordered lines: the block predates its "start".
+    let skewed = feed(
+        Engine::Claude,
+        "s.jsonl",
+        &[claude_user("2026-10-26T08:00:05Z", false, false), reply("m3", "2026-10-26T08:00:04Z")],
+    );
+    assert_eq!(skewed[0].duration_ms, None);
+}
+
+#[test]
+fn claude_user_line_reads_its_own_timestamp_not_nested_ones() {
+    // claude_user nests "timestamp" (2020) and "usage" inside toolUseResult.
+    let events = feed(
+        Engine::Claude,
+        "s.jsonl",
+        &[
+            claude_user("2026-10-26T08:00:00Z", true, false),
+            claude_line("m", "r", "2026-10-26T08:00:07Z", "claude-opus-5-5", [1, 100, 0, 0]),
+        ],
+    );
+    assert_eq!(events.len(), 1, "a user line with nested usage is no response");
+    assert_eq!(events[0].duration_ms, Some(7_000));
+}
+
+#[test]
+fn claude_sidechain_turns_keep_their_own_start() {
+    let lines = vec![
+        claude_user("2026-10-26T08:00:00Z", false, false),
+        claude_user("2026-10-26T08:00:01Z", false, true),
+        sidechain(&claude_line("side", "r1", "2026-10-26T08:00:03Z", "claude-haiku-4-5", [1, 80, 0, 0])),
+        claude_line("main", "r2", "2026-10-26T08:00:05Z", "claude-opus-5-5", [1, 80, 0, 0]),
+    ];
+    let events = feed(Engine::Claude, "s.jsonl", &lines);
+    assert_eq!(
+        durations(&events),
+        [(key("side", "r1"), Some(2_000)), (key("main", "r2"), Some(5_000))]
+    );
+}
+
+#[test]
+fn claude_request_start_survives_an_incremental_boundary() {
+    let mut ctx = ParseCtx::default();
+    let mut out = Vec::new();
+    let mut first = FileParser::new(Engine::Claude, "s.jsonl", None);
+    let user = claude_user("2026-10-26T08:00:00Z", false, false);
+    assert!(first.wants(user.as_bytes()), "user lines pass the prefilter");
+    first.feed(user.as_bytes(), &mut ctx, &mut out);
+    let block = claude_line("m", "r", "2026-10-26T08:00:02Z", "claude-opus-5-5", [1, 80, 0, 0]);
+    first.feed(block.as_bytes(), &mut ctx, &mut out);
+    let state = first.state_json().unwrap();
+
+    // The next read starts after both lines: the open response keeps its start.
+    let mut resumed = FileParser::new(Engine::Claude, "s.jsonl", Some(&state));
+    let later_block = claude_line("m", "r", "2026-10-26T08:00:06Z", "claude-opus-5-5", [1, 90, 0, 0]);
+    resumed.feed(later_block.as_bytes(), &mut ctx, &mut out);
+    assert_eq!(out[1].duration_ms, Some(6_000));
+    // Pre-upgrade cursors carry no state: parsing still works, no duration.
+    let mut legacy = FileParser::new(Engine::Claude, "s.jsonl", None);
+    legacy.feed(later_block.as_bytes(), &mut ctx, &mut out);
+    assert_eq!((out.len(), out[2].duration_ms), (3, None));
+}
+
+#[test]
+fn codex_record_duration_starts_at_the_latest_marker() {
+    let lines = vec![
+        codex_meta("sess-d", "/w", None),
+        // turn_context at 10:00:01.000 opens the turn.
+        codex_turn("gpt-6.3-astra"),
+        codex_record("2026-10-27T10:00:05.000Z", "resp_1", [27_911, 5_618, 160, 0]),
+        // Its token_count lands after the tool output; the next request
+        // goes out right after it.
+        codex_tc("2026-10-27T10:00:05.600Z", [27_911, 5_618, 160, 0], [27_911, 5_618, 160, 0]),
+        codex_record("2026-10-27T10:00:12.000Z", "resp_2", [17_372, 17_024, 300, 0]),
+        codex_tc("2026-10-27T10:00:12.100Z", [17_372, 17_024, 300, 0], [45_283, 22_642, 460, 0]),
+        // A repeated total (rate-limit refresh) does not restart the clock.
+        codex_tc("2026-10-27T10:00:13.000Z", [17_372, 17_024, 300, 0], [45_283, 22_642, 460, 0]),
+        codex_record("2026-10-27T10:00:20.100Z", "resp_3", [100, 0, 50, 0]),
+    ];
+    let events = feed(Engine::Codex, "rollout-d.jsonl", &lines);
+    assert_eq!(
+        durations(&events),
+        [
+            ("codex:resp:resp_1".to_string(), Some(4_000)),
+            ("codex:resp:resp_2".to_string(), Some(6_400)),
+            ("codex:resp:resp_3".to_string(), Some(8_000)),
+        ]
+    );
+}
+
+#[test]
+fn codex_token_count_events_of_old_rollouts_have_no_duration() {
+    let lines = vec![
+        codex_meta("sess-o", "/w", None),
+        codex_turn("gpt-5"),
+        codex_tc("2026-10-27T10:00:05.000Z", [100, 0, 10, 0], [100, 0, 10, 0]),
+        codex_tc("2026-10-27T10:00:09.000Z", [150, 100, 5, 0], [250, 100, 15, 0]),
+    ];
+    let events = feed(Engine::Codex, "rollout-o.jsonl", &lines);
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|e| e.duration_ms.is_none()));
+}
+
+#[test]
+fn codex_fork_replay_never_shortens_the_parent_duration() {
+    let scratch = Scratch::new("codex-fork-duration");
+    let mut ctx = ParseCtx::default();
+    let parent = vec![
+        codex_meta("parent", "/w", None),
+        codex_turn_at("2026-10-27T09:00:00.000Z", "gpt-5"),
+        codex_record("2026-10-27T09:00:04.000Z", "resp_p", [100, 0, 80, 0]),
+    ];
+    // The fork replays the record within milliseconds of its own turn.
+    let child = vec![
+        codex_meta("child", "/w", Some("parent")),
+        codex_turn_at("2026-10-27T11:00:00.000Z", "gpt-5"),
+        codex_record("2026-10-27T11:00:00.002Z", "resp_p", [100, 0, 80, 0]),
+    ];
+    let mut events = feed_with(Engine::Codex, "rollout-1-parent.jsonl", &parent, &mut ctx);
+    let replay = feed_with(Engine::Codex, "rollout-2-child.jsonl", &child, &mut ctx);
+    assert_eq!(replay[0].duration_ms, None, "2 ms is no real request");
+    events.extend(replay);
+    let conn = store_all(&scratch, &events);
+    let stored: Option<i64> = conn
+        .query_row("SELECT duration_ms FROM events WHERE key = 'codex:resp:resp_p'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, Some(4_000));
+}
+
+#[test]
+fn pi_family_duration_is_entry_time_minus_message_time() {
+    // message.timestamp 04:50:48.255 (request start), entry 04:50:49.544.
+    let entry = pi_assistant("a1", 1_792_903_848_255, Some("resp-1"), "deepseek-v4-flash", [909, 324, 8704, 0]);
+    for engine in [Engine::Pi, Engine::Omp] {
+        let events = feed(engine, "s.jsonl", &[pi_header("s", "/w"), entry.clone()]);
+        assert_eq!(events[0].duration_ms, Some(1_289), "{engine:?}");
+        assert_eq!(events[0].ts_ms, 1_792_903_848_255, "the response time stays the start");
+    }
+    // No message timestamp: the entry time is all there is, no duration.
+    let mut bare: serde_json::Value = serde_json::from_str(&entry).unwrap();
+    bare["message"].as_object_mut().unwrap().remove("timestamp");
+    let events = feed(Engine::Pi, "s.jsonl", &[pi_header("s", "/w"), bare.to_string()]);
+    assert_eq!((events[0].duration_ms, events[0].ts_ms), (None, parse_iso_ms("2026-10-25T04:50:49.544Z").unwrap()));
+    // Message stamped after its entry (clock change): no duration.
+    let skewed = pi_assistant("a2", 1_792_903_850_000, None, "m", [1, 100, 0, 0]);
+    let events = feed(Engine::Pi, "s.jsonl", &[pi_header("s", "/w"), skewed]);
+    assert_eq!(events[0].duration_ms, None);
+}

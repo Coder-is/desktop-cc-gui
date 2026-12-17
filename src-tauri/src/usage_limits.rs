@@ -19,7 +19,8 @@ mod credentials;
 mod store;
 #[cfg(test)]
 mod tests;
-mod transport;
+/// Shared with `channel_quota`: fixed-URL GETs, no redirects, capped bodies.
+pub(crate) mod transport;
 
 use std::sync::LazyLock;
 
@@ -171,6 +172,42 @@ pub async fn get(providers: Option<Vec<String>>, refresh: bool) -> Result<Limits
         now: &system_now_ms,
     };
     Ok(lookup(&env, &STORE, &ids, refresh).await)
+}
+
+/// The last good result per provider as `usage-limits-cache.json` keeps it
+/// (plus anything fetched since start): no credential read, no network, so
+/// no consent is needed. Providers that never succeeded are left out.
+pub fn cached(providers: Option<Vec<String>>) -> Result<LimitsResponse, String> {
+    let ids = resolve_ids(providers)?;
+    Ok(cached_in(&STORE, &ids))
+}
+
+fn cached_in(store: &Store, ids: &[ProviderId]) -> LimitsResponse {
+    LimitsResponse {
+        providers: ids
+            .iter()
+            .filter_map(|id| {
+                let good = store.last_good(*id)?;
+                Some(View::new(*id, Status::Ok).data(Some(&good)).build())
+            })
+            .collect(),
+    }
+}
+
+/// The host UI's own lookup (settings channel rows, composer limits card):
+/// the same consent-gated path the plugin API takes. Desktop only.
+#[tauri::command]
+pub async fn usage_limits_get(
+    providers: Option<Vec<String>>,
+    refresh: Option<bool>,
+) -> Result<LimitsResponse, String> {
+    get(providers, refresh.unwrap_or(false)).await
+}
+
+/// Cached limits for page open: see [`cached`]. Desktop only.
+#[tauri::command]
+pub fn usage_limits_cached(providers: Option<Vec<String>>) -> Result<LimitsResponse, String> {
+    cached(providers)
 }
 
 fn resolve_ids(requested: Option<Vec<String>>) -> Result<Vec<ProviderId>, String> {

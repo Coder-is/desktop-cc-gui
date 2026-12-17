@@ -695,6 +695,10 @@ export interface AppSettings {
    *  system prompt via the claude CLI `--append-system-prompt` flag. Null/empty
    *  = flag omitted, behaviour unchanged. Only the claude engine honors it. */
   appendSystemPrompt?: string | null;
+  /** 设置 → CLI 管理 → Claude Code「提交和 PR 不带 Claude 署名」：每次 Claude 发送的
+   *  `--settings` 覆盖层带上 `attribution: { commit: "", pr: "" }`（有没有选渠道都
+   *  生效），不改 `~/.claude/settings.json`。null / false = 关（默认）。 */
+  claudeHideAttribution?: boolean | null;
   /** Require a pairing key before the bridge serves a browser. */
   webAuthEnabled?: boolean | null;
   /** 8-character pairing key, minted when the switch is turned on. */
@@ -1380,6 +1384,53 @@ export interface CliUpdatePlan {
   blockers: string[];
   platform: string;
 }
+/** One copy of a CLI on this machine (`cli_installations`). */
+export interface CliInstallation {
+  /** The copy as found in its directory; for the copy in use, exactly what
+   *  the app runs. */
+  path: string;
+  /** npm / the official installer (or any other standalone install) / the
+   *  app's own download / the configured custom path. */
+  source: "npm" | "native" | "download" | "custom";
+  /** First line of a successful `--version`. */
+  version: string | null;
+  /** Null: not run (PowerShell scripts are never probed). */
+  runnable: boolean | null;
+  /** Why it does not run. */
+  failure: "spawn" | "exit" | "timeout" | null;
+  /** The error or output behind `failure`, clipped. */
+  detail: string | null;
+  /** The copy the app (and the command line it resolves) runs. */
+  active: boolean;
+  /** False for a copy only found in a Node version manager's directory that
+   *  neither PATH nor the resolver searches. */
+  onSearchPath: boolean;
+  /** Copyable removal command for a package-manager install (never run). */
+  uninstallCommand: string | null;
+}
+/** Where the one-click install / update writes, against the copy in use. */
+export interface CliUpdateTarget {
+  kind: "npm" | "native" | "download";
+  /** Directory the update writes to; null when unknown. */
+  dir: string | null;
+  /** The update replaces the copy in use where it is. */
+  inPlace: boolean;
+  /** The app runs the updated copy afterwards; null = unknown. */
+  takesEffect: boolean | null;
+}
+/** Every copy of one CLI plus the header's version status, from one probe
+ *  round (`cli_installations`, CLI 管理 overview). */
+export interface CliInstallReport {
+  engine: string;
+  status: CliVersionStatus;
+  activePath: string | null;
+  activeSource: CliInstallation["source"] | null;
+  /** The copy in use first, then the others in search order. */
+  installs: CliInstallation[];
+  /** ≥2 copies whose versions differ, or some run and some do not. */
+  conflict: boolean;
+  updateTarget: CliUpdateTarget | null;
+}
 
 // ==================== Typed invoke wrappers ====================
 // Shared in-flight/cached app-settings promise: startup, the settings page
@@ -1645,6 +1696,24 @@ export const ipc = {
    *  credentials are sent; the result never carries any. */
   networkCheck: (engine: string, providerId: string | null) =>
     invoke<NetworkCheckResult>("network_check", { engine, providerId }),
+  /** Channel quota (settings channel rows, composer limits card): channel id
+   *  → service id for the engine's channels that have a quota to show. Reads
+   *  the config only; no network, no key in the answer. */
+  channelQuotaServices: (engine: string) =>
+    invoke<Record<string, ChannelQuotaService>>("channel_quota_services", { engine }),
+  /** One channel's balance / plan allowance: the host looks it up with the
+   *  channel's saved key at the service that issued it (cached 5 min,
+   *  backed off after failures; src-tauri/src/channel_quota.rs). */
+  channelQuotaGet: (engine: string, providerId: string, refresh: boolean) =>
+    invoke<ChannelQuota>("channel_quota_get", { engine, providerId, refresh }),
+  /** Official subscription limits as last fetched (usage-limits-cache.json):
+   *  no credential read, no network. Desktop only. */
+  usageLimitsCached: (providers: OfficialLimitsProvider[]) =>
+    invoke<OfficialLimitsResponse>("usage_limits_cached", { providers }),
+  /** Live official limits: reads the CLI logins behind the consent gate, so
+   *  call it through withCredentialConsent. Desktop only. */
+  usageLimitsGet: (providers: OfficialLimitsProvider[], refresh: boolean) =>
+    invoke<OfficialLimitsResponse>("usage_limits_get", { providers, refresh }),
   // ccpl account (desktop only; not routed over web access)
   ccplAccountStatus: () => invoke<CcplAccountStatus>("ccpl_account_status"),
   ccplTokenLogin: (form: CcplTokenForm) => invoke<CcplSession>("ccpl_token_login", { form }),
@@ -1653,6 +1722,16 @@ export const ipc = {
   /** 设置 → 账号 usage by CLI × model (local CLI logs); refused while signed out. */
   accountUsageQuery: (query: AccountUsageQuery) =>
     invoke<AccountUsageResponse>("account_usage_query", { query }),
+  /** 设置 → 账号 请求明细: one page (≤ 500) of individual responses, newest first. */
+  accountUsageEvents: (query: AccountUsageEventsQuery) =>
+    invoke<AccountUsageEventsPage>("account_usage_events", { query }),
+  /** 设置 → 账号 价格: unit prices the given models are costed with. */
+  accountUsagePrices: (models: string[]) =>
+    invoke<AccountModelPrices>("account_usage_prices", { models }),
+  /** Download LiteLLM's public price table (download only) and switch to it. */
+  accountUsageUpdatePrices: () => invoke<AccountPriceInfo>("account_usage_update_prices"),
+  /** Re-read every CLI log from the start; usage of deleted logs is kept. */
+  accountUsageRescan: () => invoke<AccountScanSummary>("account_usage_rescan"),
   /** Switch the signed-in token's pool to one of `CcplMe.groups`. */
   ccplSetPool: (groupId: string) => invoke<Partial<CcplMe>>("ccpl_set_pool", { groupId }),
   // settings
@@ -2461,6 +2540,9 @@ export const ipc = {
     invoke<CliUpdatePlan>("cli_update_plan", { engine }),
   cliUpdate: (engine: string, runId: string) =>
     invoke<{ ok: boolean; version: string | null }>("cli_update", { engine, runId }),
+  /** Every copy of the CLI with its version (runs `--version` on each). */
+  cliInstallations: (engine: string) =>
+    invoke<CliInstallReport>("cli_installations", { engine }),
 };
 
 // ── ccpl account ────────────────────────────────────────────────────────────
@@ -2472,6 +2554,8 @@ export interface AccountUsageQuery {
   bucket?: "day" | "hour";
   /** Minutes east of UTC (480 for UTC+8). */
   tzOffsetMinutes: number;
+  /** Fill each row's `timed*` sums (for the average output speed). */
+  includeTiming?: boolean;
 }
 
 /** One local day × CLI × model × project group (src-tauri usage_stats). */
@@ -2489,6 +2573,11 @@ export interface AccountUsageRow {
   reasoning: number;
   /** Estimated USD; null when the model has no known price. */
   cost?: number | null;
+  /** With `includeTiming`: requests whose speed is known (≥ 1 s, ≥ 50
+   *  output tokens), their output tokens and summed duration (ms). */
+  timedRequests?: number;
+  timedOutput?: number;
+  timedMs?: number;
 }
 
 export interface AccountUsageResponse {
@@ -2499,6 +2588,75 @@ export interface AccountUsageResponse {
   /** An incremental scan of the CLI logs is still running. */
   scanning: boolean;
   unknownModels: string[];
+}
+
+/** `account_usage_events` request: local days, optional engine / model. */
+export interface AccountUsageEventsQuery {
+  from: string;
+  to: string;
+  tzOffsetMinutes: number;
+  engine?: string | null;
+  model?: string | null;
+  offset: number;
+  /** 1–500. */
+  limit: number;
+}
+
+/** One model response from the local CLI logs. */
+export interface AccountUsageEvent {
+  tsMs: number;
+  engine: string;
+  model: string;
+  project?: string | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+  /** Request start to finished reply; null when the log could not tell. */
+  durationMs?: number | null;
+  cost?: number | null;
+}
+
+export interface AccountUsageEventsPage {
+  rows: AccountUsageEvent[];
+  total: number;
+  offset: number;
+  limit: number;
+  scannedAt?: number | null;
+  scanning: boolean;
+}
+
+export interface AccountPriceInfo {
+  source: "bundled" | "online";
+  snapshotDate: string;
+  /** Epoch ms the online copy was saved; null for the bundled snapshot. */
+  updatedAt?: number | null;
+  models: number;
+}
+
+/** USD per token; all null when the model has no known price. */
+export interface AccountModelPrice {
+  model: string;
+  /** Price-table entry the model resolved to. */
+  matched?: string | null;
+  input?: number | null;
+  output?: number | null;
+  /** null with a known input: cache traffic is costed at the input rate. */
+  cacheRead?: number | null;
+  cacheWrite?: number | null;
+}
+
+export interface AccountModelPrices {
+  info: AccountPriceInfo;
+  models: AccountModelPrice[];
+}
+
+export interface AccountScanSummary {
+  filesScanned: number;
+  eventsAdded: number;
+  durationMs: number;
+  scannedAt: number;
 }
 
 /** Saved ccpl account; the token itself never leaves the backend here. */
@@ -2570,5 +2728,80 @@ export interface CcplMe {
   groups?: string[];
   /** The token's own group assigned by the admin; "" when it only has shared pools. */
   ownGroup?: string;
+}
+
+// ── Channel quota / official subscription limits ────────────────────────────
+
+/** Service a channel's quota comes from: a recognized third-party service,
+ *  or "ccpl" for channels carrying the signed-in ccpl account's token. */
+export type ChannelQuotaService =
+  | "deepseek"
+  | "openrouter"
+  | "siliconflow"
+  | "kimi"
+  | "zhipu"
+  | "minimax"
+  | "ccpl";
+
+/** One rolling window, as `usage_limits` reports it (same shape for the
+ *  official limits and third-party Coding Plans). */
+export interface QuotaWindow {
+  /** "five_hour" / "seven_day" / "weekly" / "session" / "monthly" / "scoped:<model>"… */
+  id: string;
+  kind: "session" | "weekly" | "other";
+  /** Model name of a model-scoped window ("Opus", "Fable"…). */
+  label: string | null;
+  /** 0–100. */
+  usedPercent: number;
+  windowSeconds: number | null;
+  /** Epoch ms. */
+  resetsAt: number | null;
+}
+
+export interface ChannelQuotaBalance {
+  /** Currency code as the service reports it ("CNY", "USD"). */
+  currency: string;
+  amount: number;
+  /** Credits bought in total, when reported (OpenRouter). */
+  total: number | null;
+}
+
+/** `channel_quota_get`: never carries the key. */
+export interface ChannelQuota {
+  /** "empty": the service answered, nothing to show (e.g. no Coding Plan). */
+  status: "ok" | "empty" | "unsupported" | "error";
+  service: Exclude<ChannelQuotaService, "ccpl"> | null;
+  plan: string | null;
+  balances: ChannelQuotaBalance[];
+  windows: QuotaWindow[];
+  /** When the data shown was fetched; an error keeps the last good data. */
+  fetchedAt: number | null;
+  /** While backing off: no request before this time. */
+  retryAt: number | null;
+  error: "network" | "rateLimited" | "auth" | "http" | "unexpected" | "api" | null;
+  httpStatus: number | null;
+  /** The service's own explanation (key masked), for "api" errors. */
+  detail: string | null;
+  host: string | null;
+}
+
+export type OfficialLimitsProvider = "claude" | "codex";
+
+/** `usage_limits_get` / `usage_limits_cached` (same shape as the plugin
+ *  SDK's UsageLimitProvider). */
+export interface OfficialLimits {
+  id: OfficialLimitsProvider;
+  status: "ok" | "signedOut" | "expired" | "rateLimited" | "offline" | "error";
+  plan: string | null;
+  windows: QuotaWindow[];
+  extra: { usedUsd: number; limitUsd: number } | null;
+  fetchedAt: number | null;
+  retryAt: number | null;
+  error: string | null;
+  host: string;
+}
+
+export interface OfficialLimitsResponse {
+  providers: OfficialLimits[];
 }
 

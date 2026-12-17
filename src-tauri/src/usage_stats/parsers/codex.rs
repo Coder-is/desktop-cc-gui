@@ -16,9 +16,19 @@
 //! Normalization: Codex `input_tokens` includes the cached subset, so
 //! input = input_tokens − cached_input_tokens and cacheRead = cached.
 //! Reasoning is already part of output_tokens.
+//!
+//! Duration (records only): a record is written when its response completes,
+//! and the request went out right after the latest of the turn's
+//! `turn_context`, the previous response's token_count (written after that
+//! response's tool outputs) or the previous record. On real rollouts those
+//! marker lines sit within a few ms of the last tool output / user message,
+//! so no extra line kinds need parsing. token_count events of older rollouts
+//! get no duration: their token_count follows the tool outputs, so it would
+//! include the tool's run time.
 
 use super::{clean, count_of, model_or_unknown, ParseCtx, UsageEvent};
 use crate::usage_stats::time::parse_iso_ms;
+use crate::usage_stats::timing::duration_between;
 use crate::usage_stats::types::Tokens;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +57,10 @@ struct State {
     /// Last cumulative total, for old rollouts without last_token_usage.
     #[serde(default)]
     last_total: Option<[i64; 4]>,
+    /// When the next request can have gone out at the earliest (see the
+    /// module docs); None until a marker line was seen in this read.
+    #[serde(default)]
+    last_input_ms: Option<i64>,
 }
 
 pub(crate) struct CodexParser {
@@ -104,7 +118,7 @@ impl CodexParser {
         let ts = parsed.timestamp.as_deref().and_then(parse_iso_ms);
         match parsed.kind.as_deref() {
             Some("session_meta") => self.on_session_meta(payload, ctx),
-            Some("turn_context") => self.on_turn_context(payload),
+            Some("turn_context") => self.on_turn_context(payload, ts),
             Some("token_usage_record") => self.on_record(payload, ts, out),
             Some("event_msg") => self.on_event(payload, ts, out),
             _ => {}
@@ -136,16 +150,24 @@ impl CodexParser {
         }
     }
 
-    fn on_turn_context(&mut self, payload: &Value) {
+    fn on_turn_context(&mut self, payload: &Value, ts: Option<i64>) {
         if let Some(model) = clean(payload.get("model").and_then(Value::as_str)) {
             self.state.model = Some(model);
         }
         if let Some(cwd) = clean(payload.get("cwd").and_then(Value::as_str)) {
             self.state.cwd = Some(cwd);
         }
+        if ts.is_some() {
+            self.state.last_input_ms = ts;
+        }
     }
 
     fn on_record(&mut self, payload: &Value, ts: Option<i64>, out: &mut Vec<UsageEvent>) {
+        let start = self.state.last_input_ms;
+        // A follow-up request cannot have gone out before this one finished.
+        if ts.is_some() {
+            self.state.last_input_ms = ts;
+        }
         let Some(response_id) = clean(payload.get("response_id").and_then(Value::as_str)) else {
             // No id: cannot dedupe across files, so let the token_count
             // that follows count this response instead.
@@ -157,7 +179,9 @@ impl CodexParser {
         self.state.pending_record = true;
         let tokens = normalize(usage);
         if let (Some(ts_ms), false) = (ts, tokens.is_zero()) {
-            out.push(self.event(format!("codex:resp:{response_id}"), ts_ms, tokens));
+            let mut event = self.event(format!("codex:resp:{response_id}"), ts_ms, tokens);
+            event.duration_ms = start.and_then(|start| duration_between(start, ts_ms));
+            out.push(event);
         }
     }
 
@@ -200,6 +224,11 @@ impl CodexParser {
             if self.state.recent_totals.len() > RECENT_TOTALS {
                 self.state.recent_totals.remove(0);
             }
+        }
+        // A new total follows its response's tool outputs: the next request
+        // goes out right after it.
+        if ts.is_some() {
+            self.state.last_input_ms = ts;
         }
         let previous_total = self.state.last_total;
         if let Some(total) = total {
@@ -245,6 +274,7 @@ impl CodexParser {
                 .clone()
                 .or_else(|| self.file_session.clone()),
             tokens,
+            duration_ms: None,
         }
     }
 }

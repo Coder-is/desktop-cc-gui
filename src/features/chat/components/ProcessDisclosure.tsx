@@ -15,22 +15,10 @@ import { isImageGenerationTool, toolImages } from "./tool-images";
 import { useLiveReveal } from "./use-live-reveal";
 import { useRevealed } from "./reveal-text";
 import { createVisibleTextReader } from "./stream-reveal";
-
-/** Classify a tool-call label (tool name or shell command) into a type chip. */
-function toolTypeKey(text: string): string {
-  const tokens = text.toLowerCase().split(/[^a-z_]+/).filter(Boolean);
-  const tokenSet = new Set(tokens);
-  const has = (...names: string[]) => names.some((name) => tokenSet.has(name));
-  if (has("web_search", "websearch", "web", "fetch", "browse")) return "toolTypeWeb";
-  if (has("bash", "sh", "shell", "zsh", "terminal", "run_command")) return "toolTypeShell";
-  if (has("read", "cat", "view", "read_file", "open_file")) return "toolTypeRead";
-  if (has("write", "edit", "write_file", "edit_file", "apply_patch", "patch", "sed")) return "toolTypeEdit";
-  if (has("grep", "glob", "rg", "find", "ls", "search", "search_files")) return "toolTypeSearch";
-  if (has("task", "agent", "spawn")) return "toolTypeTask";
-  // Multi-word labels are shell commands surfaced by engines like codex.
-  if (tokens.length > 1 || text.includes(" ")) return "toolTypeShell";
-  return "toolTypeTool";
-}
+import { toolTypeKey } from "./tool-type";
+import { formatDuration } from "./format-duration";
+import { processStats, processSummarySegments } from "../session-kit/process-stats";
+import { toolOutcome, type ToolOutcome } from "../session-kit/tool-outcome";
 
 /** Tools whose path argument always names a file, or always a folder. The
  * rest (grep's path can be either) fall back to the extension heuristic. */
@@ -103,6 +91,8 @@ type ProcessSection =
         path: string | null;
         args?: unknown;
         result?: unknown;
+        outcome: ToolOutcome;
+        durationMs?: number | null;
         index: number;
       }[];
       firstIndex: number;
@@ -125,6 +115,8 @@ function groupProcessSections(items: ProcessItem[], offset: number): ProcessSect
         path: item.path ?? null,
         args: item.args,
         result: item.result,
+        outcome: toolOutcome(item),
+        durationMs: item.durationMs,
         index,
       };
       if (last?.type === "tools") last.calls.push(call);
@@ -132,6 +124,54 @@ function groupProcessSections(items: ProcessItem[], offset: number): ProcessSect
     }
   });
   return sections;
+}
+
+/** A failed call's status line: red dot + 「失败」 + exit code + run time, and
+ *  the whole line is the one-click toggle for its arguments and result. */
+function FailedCallToggle({
+  outcome,
+  durationMs,
+  open,
+  onToggle,
+}: {
+  outcome: ToolOutcome;
+  durationMs?: number | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const duration = formatDuration(durationMs);
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-label={[
+        t("chat.toolFailed"),
+        outcome.exitCode !== null ? t("sessionKit.exitCode", { code: outcome.exitCode }) : null,
+        duration,
+        open ? t("sessionKit.failedCollapse") : t("sessionKit.failedExpand"),
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      data-tool-failed=""
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      className="flex cursor-pointer items-center gap-1 text-caption-1-regular text-text-error-primary transition-colors hover:text-text-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:outline-none"
+    >
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-text-error-primary" />
+      <span className="font-medium">{t("chat.toolFailed")}</span>
+      {outcome.exitCode !== null && (
+        <span className="tabular-nums">· {t("sessionKit.exitCode", { code: outcome.exitCode })}</span>
+      )}
+      {duration && <span className="tabular-nums text-text-tertiary">· {duration}</span>}
+      <ChevronRight
+        className={cx("size-3 text-text-tertiary transition-transform duration-150", open && "rotate-90")}
+        aria-hidden
+      />
+    </button>
+  );
 }
 
 /** Freeze LogRow's `reduce` on first paint so a later parent render cannot
@@ -142,6 +182,8 @@ const FrozenStepRow = memo(function FrozenStepRow({
   path,
   args,
   result,
+  outcome,
+  durationMs,
   first,
   last,
   index,
@@ -152,6 +194,10 @@ const FrozenStepRow = memo(function FrozenStepRow({
   path: string | null;
   args?: unknown;
   result?: unknown;
+  /** Whether the call failed (and its exit code), from its result. */
+  outcome: ToolOutcome;
+  /** Call to result, shown on a failed call's status line. */
+  durationMs?: number | null;
   first: boolean;
   last: boolean;
   index: number;
@@ -170,6 +216,15 @@ const FrozenStepRow = memo(function FrozenStepRow({
       { label: t(`chat.${toolTypeKey(text)}`) },
     ],
   };
+  const payload = open ? (
+    <ToolPayloadViewer
+      toolName={text}
+      path={path}
+      args={args}
+      result={result}
+      failed={outcome.failed}
+    />
+  ) : null;
   return (
     <StepRow
       step={step}
@@ -179,7 +234,17 @@ const FrozenStepRow = memo(function FrozenStepRow({
       reduce={reduceRef.current}
     >
       <span data-process-item-index={index} />
-      {hasPayload ? (
+      {outcome.failed ? (
+        <div className="-mt-0.5 mb-1">
+          <FailedCallToggle
+            outcome={outcome}
+            durationMs={durationMs}
+            open={open}
+            onToggle={() => setOpen((v) => !v)}
+          />
+          {payload}
+        </div>
+      ) : hasPayload ? (
         <div className="-mt-0.5 mb-1">
           <button
             type="button"
@@ -197,14 +262,7 @@ const FrozenStepRow = memo(function FrozenStepRow({
             />
             <span>{t("chat.toolCallArgs")}</span>
           </button>
-          {open ? (
-            <ToolPayloadViewer
-              toolName={text}
-              path={path}
-              args={args}
-              result={result}
-            />
-          ) : null}
+          {payload}
         </div>
       ) : null}
     </StepRow>
@@ -364,23 +422,6 @@ function countUnseenTools(
   return count;
 }
 
-/** Collapsed summary line: a lone thinking block is titled by the header
- * itself; mixed runs read "思考 N 次 工具调用 M 次". */
-function processSummaryLabel(
-  t: TFunction,
-  singleThinking: boolean,
-  thinkingCount: number,
-  toolCount: number,
-): string {
-  return singleThinking
-    ? t("chat.thinkingProcess")
-    : thinkingCount > 0 && toolCount > 0
-    ? t("chat.processSummary", { thinking: thinkingCount, tools: toolCount })
-    : thinkingCount > 0
-      ? t("chat.thinkingCount", { count: thinkingCount })
-      : t("chat.toolCalls", { count: toolCount });
-}
-
 /** Expanded body: thinking runs as railed sections, tool sub-runs as tree
  * rows with file/type chips and a one-time blur-in per new tool call. */
 function ProcessDisclosureBody({
@@ -467,6 +508,8 @@ function ProcessDisclosureBody({
                   path={call.path}
                   args={call.args}
                   result={call.result}
+                  outcome={call.outcome}
+                  durationMs={call.durationMs}
                   first={j === 0}
                   last={j === section.calls.length - 1}
                   fileOpener={fileOpener}
@@ -549,12 +592,13 @@ export const ProcessDisclosure = memo(function ProcessDisclosure({
   useLayoutEffect(() => {
     markToolKeys(seenTools, processId, items);
   }, [items, processId, seenTools]);
-  const thinkingCount = items.filter((item) => item.type === "thinking").length;
-  const toolCount = items.length - thinkingCount;
+  const stats = useMemo(() => processStats(items), [items]);
   // A lone thinking block skips the "思考 1 次" summary: the header is the
   // "思考过程" title itself, and the expanded body drops the inner repeat.
   const singleThinking = items.length === 1 && items[0].type === "thinking";
-  const label = processSummaryLabel(t, singleThinking, thinkingCount, toolCount);
+  // 「思考 N 次 工具调用 M 次 · 3 个命令 · 1 个失败」: the label, then only the
+  // facts that are there; the failure count takes the error color.
+  const segments = processSummarySegments(t, stats, singleThinking);
   // Pictures from image-generating tools (Codex image_generation, MCP image
   // tools, …) are the answer itself: show them under the header even while
   // the run is folded. Other tools' images stay inside the expanded call.
@@ -593,7 +637,15 @@ export const ProcessDisclosure = memo(function ProcessDisclosure({
       >
         <span className="flex items-center gap-1 py-0.5 text-body-regular text-text-secondary transition-colors hover:text-text-primary">
           {singleThinking && <Brain className="size-3.5" aria-hidden />}
-          {label}
+          {segments.map((segment, index) => (
+            <span
+              key={index}
+              data-process-summary-segment={segment.tone ?? ""}
+              className={cx(segment.tone === "error" && "text-text-error-primary")}
+            >
+              {index > 0 ? `· ${segment.text}` : segment.text}
+            </span>
+          ))}
           <ChevronRight
             className={cx("size-3.5 transition-transform duration-200", expanded && "rotate-90")}
             aria-hidden

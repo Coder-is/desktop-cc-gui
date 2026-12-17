@@ -7,6 +7,8 @@ import {
 } from "@/components/application/settings/settings-rows";
 import { WorkspaceSortableList } from "@/components/application/ai-chat/workspace-sortable-list";
 import { ipc } from "@/lib/ipc";
+import { QuotaRefreshButton, QuotaSummary } from "@/features/quota/QuotaSummary";
+import { useCliPageQuota } from "@/features/quota/use-cli-quota";
 import { PSEUDO_LOCAL } from "./providers";
 import { ChannelRow } from "./CliChannelRow";
 import { CliEngineCard } from "./CliEngineCard";
@@ -44,6 +46,9 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
   // pi/omp official files are never cc-gui-managed: their 编辑 entry opens
   // the models.json/models.yml editor already living in the auth section.
   const [customEditorSignal, setCustomEditorSignal] = useState(0);
+  // Balances / plan allowances on the rows (features/quota): looked up while
+  // the engine is enabled, never for a masked page.
+  const quota = useCliPageQuota(engine, enabled, entries);
 
   return (
     <>
@@ -57,6 +62,7 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
       <div className="relative flex w-full flex-col gap-6">
         <CliEngineSettingsCard
           cli={cli}
+          officialQuota={<QuotaSummary view={quota.officialView} onOffer={quota.offer} />}
           onEditOfficial={() => {
             if (engine === "pi" || engine === "omp") setCustomEditorSignal((n) => n + 1);
             else cli.setOfficialEditing(true);
@@ -80,6 +86,7 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
               </span>
             </SettingsSectionLabel>
             <div className="flex shrink-0 items-center gap-2">
+              {quota.refreshable && <QuotaRefreshButton onRefresh={quota.refresh} />}
               <Button
                 size="small"
                 leadingIcon={Plus}
@@ -102,6 +109,7 @@ export function CliConfigBody({ cli }: { cli: CliConfigState }) {
                   current={currentId === entry.id}
                   busy={busy}
                   drag={drag}
+                  quota={<QuotaSummary view={quota.rowView(entry.id)} />}
                   onToggle={(on) => activate(on ? entry.id : PSEUDO_LOCAL)}
                   onEdit={() => setDialog({ entry })}
                   onDelete={() => setPendingDelete(entry)}

@@ -10,28 +10,36 @@ import type { RefObject } from "react";
  * its built-in outside-click-to-close behavior. This restores just that
  * piece manually: closes when a pointerdown lands outside every given ref
  * (typically the trigger + the popover's own content).
+ *
+ * `options.ignore` keeps the popover open while it returns true — for a
+ * prompt the popover itself raised in another layer (a modal at the app
+ * root), whose buttons sit outside every ref but answer the popover's own
+ * request.
  */
 export function useDismissOnOutsidePress(
   isOpen: boolean,
   onDismiss: () => void,
   refs: RefObject<HTMLElement | null>[],
+  options?: { ignore?: () => boolean },
 ) {
   // Call sites pass fresh `() => setIsOpen(false)` closures and fresh
   // `[triggerRef, popoverRef]` arrays every render — keep the latest values
   // in a ref so the listener below attaches/detaches only when `isOpen`
   // actually changes, not on every render while open.
-  const latestRef = useRef({ onDismiss, refs });
+  const ignore = options?.ignore;
+  const latestRef = useRef({ onDismiss, refs, ignore });
   useEffect(() => {
-    latestRef.current = { onDismiss, refs };
+    latestRef.current = { onDismiss, refs, ignore };
   });
 
   useEffect(() => {
     if (!isOpen) return;
 
     const handlePointerDown = (event: PointerEvent) => {
-      const { onDismiss, refs } = latestRef.current;
+      const { onDismiss, refs, ignore } = latestRef.current;
       const target = event.target as Node;
       if (refs.some((ref) => ref.current?.contains(target))) return;
+      if (ignore?.()) return;
       onDismiss();
     };
 

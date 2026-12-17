@@ -709,17 +709,48 @@ impl Engine for ClaudeEngine {
                 {
                     for block in content {
                         if block.get("type").and_then(Value::as_str) == Some("tool_result") {
-                            // Error blocks are surfaced as permission denials
-                            // above (or narrated by the model); denial-shaped
-                            // text without is_error stays silent for the same
-                            // reason. Keep both out of the timeline panel to
-                            // avoid double-reporting.
+                            // Permission denials are surfaced as grant cards
+                            // above; denial-shaped text without is_error stays
+                            // silent for the same reason. Keep both out of the
+                            // timeline panel to avoid double-reporting.
+                            if is_claude_permission_denial(&tool_result_block_text(block)) {
+                                continue;
+                            }
+                            let tool_call_id = block.get("tool_use_id").and_then(Value::as_str);
+                            let name = tool_call_id
+                                .and_then(|id| {
+                                    self.tool_names
+                                        .lock()
+                                        .ok()
+                                        .and_then(|map| map.get(id).cloned())
+                                })
+                                .unwrap_or_default();
                             if block
                                 .get("is_error")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false)
-                                || is_claude_permission_denial(&tool_result_block_text(block))
                             {
+                                // A declined question is the user's answer,
+                                // not a failed call.
+                                if is_question_tool(Some(name.as_str())) {
+                                    continue;
+                                }
+                                // Any other failure (non-zero exit,
+                                // <tool_use_error>, a rejected call) lands on
+                                // its row in the same `{ text, isError }`
+                                // shape a reopened session reads back
+                                // (history::extract), so the timeline marks
+                                // the call failed instead of leaving it
+                                // looking unanswered.
+                                let failed = serde_json::json!({
+                                    "text": tool_result_block_text(block),
+                                    "isError": true,
+                                });
+                                out.push(super::tool_result_patch_with_id(
+                                    name,
+                                    Some(&failed),
+                                    tool_call_id,
+                                ));
                                 continue;
                             }
                             // An Edit / Write keeps its structured result (the
@@ -733,15 +764,6 @@ impl Engine for ClaudeEngine {
                                 .as_ref()
                                 .or_else(|| value.get("toolUseResult"))
                                 .or_else(|| block.get("content"));
-                            let tool_call_id = block.get("tool_use_id").and_then(Value::as_str);
-                            let name = tool_call_id
-                                .and_then(|id| {
-                                    self.tool_names
-                                        .lock()
-                                        .ok()
-                                        .and_then(|map| map.get(id).cloned())
-                                })
-                                .unwrap_or_default();
                             out.push(super::tool_result_patch_with_id(name, res, tool_call_id));
                         }
                     }
@@ -2253,6 +2275,10 @@ mod tests {
         }
     }
 
+    /// Only Claude's own refusal template raises a grant card. Ordinary
+    /// failures — OS "Permission denied" text included — are not denials:
+    /// they land on their tool row as a failed result instead, and denial
+    /// text without `is_error` stays out of the timeline altogether.
     #[test]
     fn tool_result_non_error_and_non_denial_stay_silent() {
         for (is_error, text) in [
@@ -2287,7 +2313,27 @@ mod tests {
             .to_string();
             let mut out = Vec::new();
             ClaudeEngine::new().parse_line(&line, &mut out);
-            assert!(out.is_empty(), "is_error={is_error} text={text}");
+            assert!(
+                !out.iter().any(|e| matches!(e, EngineEvent::PermissionDenied { .. })),
+                "is_error={is_error} text={text}: {out:?}"
+            );
+            if !is_error {
+                assert!(out.is_empty(), "text={text}: {out:?}");
+                continue;
+            }
+            assert!(
+                matches!(
+                    out.as_slice(),
+                    [EngineEvent::Message {
+                        patch: true,
+                        tool_call_id: Some(id),
+                        result: Some(result),
+                        ..
+                    }] if id == "toolu_1"
+                        && *result == serde_json::json!({ "text": text, "isError": true })
+                ),
+                "text={text}: {out:?}"
+            );
         }
     }
 

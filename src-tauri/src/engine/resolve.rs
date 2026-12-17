@@ -60,7 +60,7 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
 
 /// npm's global bin dir from a `npm config get prefix` value: the prefix
 /// itself on Windows, `<prefix>/bin` on Unix.
-fn resolve_npm_global_bin_dir_from_prefix(prefix: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_npm_global_bin_dir_from_prefix(prefix: &str) -> Option<PathBuf> {
     let trimmed = prefix.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("undefined")
@@ -490,7 +490,9 @@ pub fn clear_search_paths_cache() {
     }
 }
 
-fn cached_extra_search_paths() -> Vec<PathBuf> {
+/// The well-known install dirs [`find_cli_binary`] checks besides PATH
+/// (30s cache); the CLI 管理 overview lists the copies found in them.
+pub(crate) fn cached_extra_search_paths() -> Vec<PathBuf> {
     if let Ok(guard) = EXTRA_SEARCH_PATHS_CACHE.try_lock() {
         if let Some((paths, cached_at)) = guard.as_ref() {
             if cached_at.elapsed() <= RESOLUTION_CACHE_TTL {

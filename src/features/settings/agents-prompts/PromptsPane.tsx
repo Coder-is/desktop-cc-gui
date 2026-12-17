@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import FileText from "lucide-react/dist/esm/icons/file-text";
 import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import FolderInput from "lucide-react/dist/esm/icons/folder-input";
+import NotebookText from "lucide-react/dist/esm/icons/notebook-text";
 import Pencil from "lucide-react/dist/esm/icons/pencil";
 import Plus from "lucide-react/dist/esm/icons/plus";
 import Search from "lucide-react/dist/esm/icons/search";
@@ -22,6 +23,7 @@ import { EmptyState } from "@/components/base/empty-state";
 import { Input } from "@/components/base/input/input";
 import { Select, SelectItem } from "@/components/base/select/select";
 import { ConfirmDialog } from "@/components/dialogs";
+import { PillTab, PillTabList } from "@/components/base/tabs/pill-tab";
 import { useChatStore } from "@/features/chat/store";
 import {
   createPrompt,
@@ -33,6 +35,7 @@ import {
 } from "@/features/prompts/prompt-store";
 import { ipc, type CustomPromptEntry, type PromptScope } from "@/lib/ipc";
 import { Badge, ROW } from "../CliChannelRow";
+import { MemoryFilesPane } from "./MemoryFilesPane";
 import { PromptEditorDialog, type PromptEditorValue } from "./PromptEditorDialog";
 
 type ScopeFilter = "all" | PromptScope;
@@ -129,7 +132,7 @@ function PromptRow({
  * Without an active workspace the IPC needs no root path, so the pane gates
  * on one (workspace prompts live under <root>/.ccgui/prompts).
  */
-export function PromptsPane() {
+function PromptLibraryPane() {
   const { t } = useTranslation();
   const root = useChatStore((s) => s.active?.workspacePath) ?? "";
   const cache = usePromptStore((s) => (root ? s.byRoot[root] : undefined));
@@ -298,6 +301,43 @@ export function PromptsPane() {
           onCancel={() => setDeleting(null)}
         />
       )}
+    </div>
+  );
+}
+
+type PromptsTab = "library" | "memoryFiles";
+
+/**
+ * 设置 → 提示词：两个页签——本应用自己的提示词库（`!` 选择器用的 .md 文件），
+ * 和各 CLI 每次会话都会读的「全局记忆文件」（`MemoryFilesPane`）。两者是不同的
+ * 东西：提示词库只在本应用里插入，记忆文件改的是 CLI 自己的指令文件。
+ */
+export function PromptsPane() {
+  const { t } = useTranslation();
+  const [tab, setTab] = useState<PromptsTab>("library");
+  return (
+    <div className="flex w-full flex-col gap-4">
+      <PillTabList className="self-start">
+        <PillTab
+          variant="gray"
+          icon={FileText}
+          anchor="promptLibrary"
+          isSelected={tab === "library"}
+          onSelect={() => setTab("library")}
+        >
+          {t("memoryFiles.tabLibrary")}
+        </PillTab>
+        <PillTab
+          variant="gray"
+          icon={NotebookText}
+          anchor="memoryFiles"
+          isSelected={tab === "memoryFiles"}
+          onSelect={() => setTab("memoryFiles")}
+        >
+          {t("memoryFiles.tab")}
+        </PillTab>
+      </PillTabList>
+      {tab === "memoryFiles" ? <MemoryFilesPane /> : <PromptLibraryPane />}
     </div>
   );
 }

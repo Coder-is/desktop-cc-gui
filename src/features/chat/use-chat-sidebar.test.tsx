@@ -14,10 +14,16 @@ import { usePluginTabsStore } from "@/features/plugins/runtime/center-tabs";
 import { useChatStore } from "./store";
 import { UNBOUND_DRAFT_KEY } from "./store/persistence";
 import { sessionFileLocation, useChatSidebar } from "./use-chat-sidebar";
+import { copySessionTranscript, exportSessionMarkdown } from "./session-kit/session-export";
 // 命名空间导入：vi.mocked 必须走属性访问，命名导入会抛错。
 import * as platform from "@/lib/platform";
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn(async () => true) }));
+// 读整段历史、弹保存框、写文件都在 session-export 里单测；这里只看分发与报错。
+vi.mock("./session-kit/session-export", () => ({
+  copySessionTranscript: vi.fn(async () => true),
+  exportSessionMarkdown: vi.fn(async () => "saved"),
+}));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ipc")>()),
@@ -755,20 +761,43 @@ describe("会话右键：终端续接与文件定位", () => {
     container.remove();
   });
 
-  it("复制原生 UUID 的续接命令并反馈失败，拒绝其他引擎和非法 ID", async () => {
+  it("复制各引擎自己的恢复命令并反馈失败，拒绝不支持的引擎和非法 ID", async () => {
     vi.mocked(copyText).mockClear().mockResolvedValueOnce(false);
-    await act(async () => handle.handleThreadAction(`codex/${CODEX_UUID.sessionId}`, "copyClaudeResume"));
-    await act(async () => handle.handleThreadAction(`claude/${UNSAFE.sessionId}`, "copyClaudeResume"));
+    // OpenCode 由服务端续接，没有可交给终端的命令；`s-1` 不是 Codex 的原生 UUID。
+    await act(async () => handle.handleThreadAction(`opencode/${OPENCODE.sessionId}`, "copyResume"));
+    await act(async () => handle.handleThreadAction(`codex/${SESSION.sessionId}`, "copyResume"));
+    await act(async () => handle.handleThreadAction(`claude/${UNSAFE.sessionId}`, "copyResume"));
     expect(copyText).not.toHaveBeenCalled();
 
-    await act(async () => handle.handleThreadAction(`claude/${CLAUDE.sessionId}`, "copyClaudeResume"));
+    await act(async () => handle.handleThreadAction(`claude/${CLAUDE.sessionId}`, "copyResume"));
     expect(copyText).toHaveBeenCalledExactlyOnceWith(`claude --resume ${CLAUDE.sessionId}`);
-    expect(useChatStore.getState().actionError).toBe(i18n.t("chat.copyClaudeResumeFailed"));
+    expect(useChatStore.getState().actionError).toBe(i18n.t("sessionKit.copyResumeFailed"));
 
     await act(async () => useChatStore.setState({ actionError: null }));
-    await act(async () => handle.handleThreadAction(`claude/${CLAUDE.sessionId}`, "copyClaudeResume"));
-    expect(copyText).toHaveBeenCalledTimes(2);
+    await act(async () => handle.handleThreadAction(`codex/${CODEX_UUID.sessionId}`, "copyResume"));
+    expect(copyText).toHaveBeenLastCalledWith(`codex resume ${CODEX_UUID.sessionId}`);
     expect(useChatStore.getState().actionError).toBeNull();
+  });
+
+  it("复制整段对话与导出 Markdown 交给会话导出，失败时说明原因", async () => {
+    vi.mocked(copySessionTranscript).mockReset().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await act(async () => handle.handleThreadAction(`claude/${CLAUDE.sessionId}`, "copyTranscript"));
+    expect(copySessionTranscript).toHaveBeenLastCalledWith(CLAUDE, expect.any(Function));
+    expect(useChatStore.getState().actionError).toBeNull();
+    await act(async () => handle.handleThreadAction(`claude/${CLAUDE.sessionId}`, "copyTranscript"));
+    expect(useChatStore.getState().actionError).toBe(i18n.t("sessionKit.copyTranscriptFailed"));
+
+    vi.mocked(copySessionTranscript).mockRejectedValueOnce(new Error("page gone"));
+    await act(async () => handle.handleThreadAction(`claude/${CLAUDE.sessionId}`, "copyTranscript"));
+    expect(useChatStore.getState().actionError).toBe(i18n.t("sessionKit.loadFailed", { error: "page gone" }));
+
+    vi.mocked(exportSessionMarkdown).mockReset().mockResolvedValueOnce("saved").mockRejectedValueOnce(new Error("disk full"));
+    await act(async () => useChatStore.setState({ actionError: null }));
+    await act(async () => handle.handleThreadAction(`codex/${SESSION.sessionId}`, "exportMarkdown"));
+    expect(exportSessionMarkdown).toHaveBeenLastCalledWith(SESSION, expect.any(Function));
+    expect(useChatStore.getState().actionError).toBeNull();
+    await act(async () => handle.handleThreadAction(`codex/${SESSION.sessionId}`, "exportMarkdown"));
+    expect(useChatStore.getState().actionError).toBe(i18n.t("sessionKit.exportFailed", { error: "disk full" }));
   });
 
   it("本地给原文件路径，OpenCode 数据库会话给真实 db 文件，远端给环境内路径", () => {

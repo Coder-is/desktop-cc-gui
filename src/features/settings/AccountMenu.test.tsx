@@ -5,23 +5,34 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ccplAccountStatus = vi.fn();
 const ccplLogout = vi.fn();
 const accountUsageQuery = vi.fn();
+const accountUsageEvents = vi.fn();
 const ccplMe = vi.fn();
 vi.mock("@/lib/ipc", () => ({
   ipc: {
     ccplAccountStatus: () => ccplAccountStatus(),
     ccplLogout: () => ccplLogout(),
     accountUsageQuery: (query: unknown) => accountUsageQuery(query),
+    accountUsageEvents: (query: unknown) => accountUsageEvents(query),
+    accountUsagePrices: () => Promise.resolve({ info: { source: "bundled", snapshotDate: "2026-12-01", updatedAt: null, models: 1 }, models: [] }),
     ccplMe: (range: unknown) => ccplMe(range),
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+// jsdom has no ResizeObserver; PillTabList measures its selection thumb with it.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 
 import i18n from "@/lib/i18n";
 import { AccountAvatar, AccountMenu, ACCOUNT_SETTINGS_PATH } from "./AccountMenu";
 import { AccountProfileHeader, AccountUsagePanel, QuotaBar } from "./AccountProfile";
 import { ACCOUNT_AVATAR_KEY, setAccountAvatarImage } from "./account-avatar";
 import { useAccountStore } from "./account-store";
-import { localDay } from "./account-usage";
+import { addDays, localDay } from "./account-usage";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -39,8 +50,9 @@ beforeEach(() => {
   ccplAccountStatus.mockReset();
   ccplLogout.mockReset().mockResolvedValue(undefined);
   accountUsageQuery.mockReset();
+  accountUsageEvents.mockReset().mockResolvedValue({ rows: [], total: 0, offset: 0, limit: 50, scannedAt: null, scanning: false });
   ccplMe.mockReset();
-  useAccountStore.setState({ status: null, quota: null });
+  useAccountStore.setState({ status: null, quota: null, localToday: null });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -104,6 +116,29 @@ describe("AccountMenu", () => {
     expect(accountUsageQuery).not.toHaveBeenCalled();
     await act(async () => buttonByText(i18n.t("account.profile"))!.click());
     expect(onNavigate).toHaveBeenCalledWith(ACCOUNT_SETTINGS_PATH);
+  });
+
+  it("signed in: shows this device's spend today next to the quota, from the 账号 page's last query", async () => {
+    ccplAccountStatus.mockResolvedValue(SIGNED_IN);
+    const today = localDay(new Date());
+    useAccountStore.setState({
+      quota: { quotaPending: false, dailyLimit: 5, dailySpent: 1.2 },
+      localToday: { day: today, cost: 3.456 },
+    });
+    await openMenu();
+    const local = i18n.t("usageStats.localToday", { cost: "$3.46" });
+    expect(document.body.textContent).toContain(local);
+    expect(document.body.textContent).toContain(i18n.t("account.quotaToday", { spent: "$1.20", limit: "$5.00" }));
+    expect(accountUsageQuery).not.toHaveBeenCalled();
+  });
+
+  it("drops a local spend figure from an earlier day, or one without a known price", async () => {
+    ccplAccountStatus.mockResolvedValue(SIGNED_IN);
+    useAccountStore.setState({ localToday: { day: addDays(localDay(new Date()), -1), cost: 9 } });
+    await openMenu();
+    expect(document.body.textContent).not.toContain(i18n.t("usageStats.localToday", { cost: "$9.00" }));
+    act(() => useAccountStore.setState({ localToday: { day: localDay(new Date()), cost: null } }));
+    expect(document.body.textContent).not.toContain(i18n.t("usageStats.localToday", { cost: "—" }));
   });
 
   it("退出登录 removes the saved account and re-reads it", async () => {
@@ -175,7 +210,11 @@ describe("account avatar", () => {
 });
 
 describe("AccountUsagePanel", () => {
-  it("shows today's tokens and the CLI → model breakdown", async () => {
+  const stats = () => [...container.querySelectorAll("[data-usage-stat-value]")].map((el) => el.textContent);
+  const pill = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((b) => b.textContent?.trim() === label)!;
+
+  it("shows today's totals in the cards and the CLI models under 按模型", async () => {
     const today = localDay(new Date());
     const base = { project: null, sessions: 1, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
     accountUsageQuery.mockResolvedValue({
@@ -191,27 +230,32 @@ describe("AccountUsagePanel", () => {
     await act(async () => root.render(<AccountUsagePanel />));
 
     const query = accountUsageQuery.mock.calls[0][0];
-    expect(query).toMatchObject({ to: today, bucket: "day" });
+    expect(query).toMatchObject({ to: today, bucket: "day", includeTiming: true });
+    expect(stats()).toEqual(["$0.75", "4", "2000", "0.0%"]);
+    // The cost card says which requests it leaves out.
+    expect(container.textContent).toContain(i18n.t("usageStats.unpricedNote", { count: 1 }));
+    // The panel published today's local spend for the sidebar menu.
+    expect(useAccountStore.getState().localToday).toEqual({ day: today, cost: 0.75 });
+
+    await act(async () => pill(i18n.t("usageStats.tab_models")).click());
     const text = container.textContent ?? "";
-    expect(text).toContain(i18n.t("account.todayTokens"));
     expect(text).toContain("claude-opus-5-5");
     expect(text).toContain("gpt-6.2");
-    expect(text).toContain("$0.75");
-    // Heaviest CLI first.
+    // Heaviest model first.
     expect(text.indexOf("claude-opus-5-5")).toBeLessThan(text.indexOf("gpt-6.2"));
-    // Insights: top CLI and model by tokens (1500 of 2000 = 75%).
-    expect(text).toContain(i18n.t("account.insights"));
-    expect(text).toContain("claude-opus-5-5 · 75%");
+    // 更多指标: top CLI and model by tokens (1500 of 2000 = 75%).
+    await act(async () => buttonByText(i18n.t("usageStats.moreMetrics"))!.click());
+    expect(container.textContent).toContain("claude-opus-5-5 · 75%");
   });
 
   it("shows placeholders, not zeros, until the first answer lands", async () => {
     let answer!: (value: unknown) => void;
     accountUsageQuery.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await act(async () => root.render(<AccountUsagePanel />));
-    const stats = () => [...container.querySelectorAll(".grid > div > span:first-child")].map((el) => el.textContent);
-    expect(stats()).toEqual(["—", "—", "—", "—", "—", "—"]);
+    expect(stats()).toEqual(["—", "—", "—", "—"]);
     expect(container.textContent).toContain(i18n.t("account.loading"));
     expect(container.textContent).not.toContain(i18n.t("account.noUsage"));
+    expect(accountUsageEvents).not.toHaveBeenCalled();
 
     const today = localDay(new Date());
     await act(async () =>
@@ -223,24 +267,23 @@ describe("AccountUsagePanel", () => {
         unknownModels: [],
       }),
     );
-    expect(stats()[0]).not.toBe("—");
-    expect(stats()[1]).toBe("—"); // unknown price stays unknown
+    expect(stats()[1]).toBe("1");
+    expect(stats()[0]).toBe("—"); // unknown price stays unknown
   });
 
   it("keeps placeholders while the first scan fills an empty index", async () => {
     accountUsageQuery.mockResolvedValue({ rows: [], firstDay: null, scannedAt: null, scanning: true, unknownModels: [] });
     await act(async () => root.render(<AccountUsagePanel />));
-    const stats = [...container.querySelectorAll(".grid > div > span:first-child")].map((el) => el.textContent);
-    expect(stats).toEqual(["—", "—", "—", "—", "—", "—"]);
+    expect(stats()).toEqual(["—", "—", "—", "—"]);
     expect(container.textContent).toContain(i18n.t("account.scanning"));
+    expect(accountUsageEvents).not.toHaveBeenCalled();
   });
 
   it("shows real zeros once a finished scan found no usage", async () => {
     accountUsageQuery.mockResolvedValue({ rows: [], firstDay: null, scannedAt: Date.now(), scanning: false, unknownModels: [] });
     await act(async () => root.render(<AccountUsagePanel />));
-    const stats = [...container.querySelectorAll(".grid > div > span:first-child")].map((el) => el.textContent);
-    expect(stats[0]).toBe("0");
-    expect(container.textContent).toContain(i18n.t("account.noUsage"));
+    expect(stats()[1]).toBe("0");
+    expect(container.textContent).toContain(i18n.t("usageStats.noRequests"));
   });
 
   it("reports a refused query (signed out) instead of showing numbers", async () => {

@@ -138,6 +138,9 @@ export interface SettingsNavItem {
   attention?: boolean;
   /** Accessible text for the red dot. */
   attentionLabel?: string;
+  /** In a drag-sortable group: rendered above the sortable rows and never
+   *  dragged (CLI 管理's 全部 CLI page). */
+  pinned?: boolean;
 }
 
 /** Red dot after a rail label (SettingsNavItem.attention). */
@@ -421,6 +424,20 @@ function RailGroupSection({
   // folded group (deep link, probe landing later) unfolds that group —
   // unless the user folded it by hand, which stores an explicit `false`.
   const expanded = isRailGroupExpanded(group, groupKey, page, searching, expandedGroups);
+  const sortable = Boolean(group.onReorderItems) && !searching;
+  /** Pinned rows sit above a sortable list and stay out of its drag order;
+   *  the sortable part keeps its own stable item array while nothing pins. */
+  const pinnedItems = useMemo(
+    () => group.items.filter((item) => item.pinned),
+    [group.items],
+  );
+  const sortableGroup = useMemo(
+    () =>
+      pinnedItems.length > 0
+        ? { ...group, items: group.items.filter((item) => !item.pinned) }
+        : group,
+    [group, pinnedItems],
+  );
   return (
     <div
       className={cx(
@@ -462,9 +479,26 @@ function RailGroupSection({
             {group.label}
           </span>
         ))}
-      {group.onReorderItems && !searching ? (
+      {sortable && pinnedItems.length > 0 && (
+        <div
+          className={cx(
+            "flex w-auto flex-row gap-1 md:-mb-1 md:w-full md:flex-col md:gap-0",
+            !expanded && "md:hidden",
+          )}
+        >
+          {pinnedItems.map((item) => (
+            <NavButton
+              key={item.key}
+              item={item}
+              selected={item.key === page}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      )}
+      {sortable ? (
         <SortableNavItems
-          group={group}
+          group={sortableGroup}
           page={page}
           collapsed={!expanded}
           onSelect={onSelect}

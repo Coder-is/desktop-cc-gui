@@ -46,6 +46,8 @@ import { PluginTranslationSection } from "./PluginTranslationSection";
 import { ENGINE_IDS, type EngineId } from "./providers";
 import { builtinSearchEntries } from "./builtin-search";
 import { registerSettingsSearchEntries } from "./settings-search";
+import SquareTerminal from "lucide-react/dist/esm/icons/square-terminal";
+import { CLI_MANAGE_PAGE, CliManageSection } from "./CliManageSection";
 
 /**
  * Builtin settings sections, registered through the same extension-point
@@ -299,4 +301,15 @@ ENGINE_IDS.forEach((engine, index) => {
     order: index,
     component: () => <CliConfigSection engine={engine} />,
   });
+});
+// 全部 CLI（页面标题「CLI 管理」）：每个 CLI 一行，含多处安装检查与全部升级。
+// SettingsPage 把它钉在 CLI 管理分组第一行，不参与拖拽排序。
+settingsRegistry.register({
+  id: CLI_MANAGE_PAGE,
+  key: CLI_MANAGE_PAGE,
+  label: () => i18n.t("cliManage.navLabel"),
+  icon: SquareTerminal,
+  group: "cli",
+  order: -1,
+  component: CliManageSection,
 });

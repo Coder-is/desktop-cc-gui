@@ -6,11 +6,25 @@
 //! same key — `message.id` + `requestId` — so the store upserts them into a
 //! single event (last write wins). The same key also collapses the copies
 //! that `--resume` / fork write into a new session file.
+//!
+//! Duration: the transcript has no request timing. The request goes out
+//! right after the line it answers — the prompt or the tool results, both
+//! `type:"user"` lines — and each block line is written when that block
+//! finishes, so duration = block timestamp − the latest `user` line before
+//! the response's first block (the store keeps the longest, i.e. the last
+//! block's). The start is pinned at the first block: with streamed tool
+//! execution a tool result can land between two blocks of one response.
+//! `attachment` lines are not starts (some are written after the reply
+//! began). Old transcripts kept subagent (`isSidechain`) turns in the main
+//! file, so sidechain lines keep their own start. No `user` line seen since
+//! the read began (an incremental read resuming mid-file after an upgrade)
+//! means no duration rather than a guess.
 
-use super::{clean, de_count, de_opt_string, model_or_unknown, UsageEvent};
+use super::{clean, de_count, de_flag, de_opt_string, model_or_unknown, UsageEvent};
 use crate::usage_stats::time::parse_iso_ms;
+use crate::usage_stats::timing::duration_between;
 use crate::usage_stats::types::Tokens;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 struct Line {
@@ -28,6 +42,8 @@ struct Line {
     session_id: Option<String>,
     #[serde(default, deserialize_with = "de_opt_string")]
     uuid: Option<String>,
+    #[serde(default, rename = "isSidechain", deserialize_with = "de_flag")]
+    is_sidechain: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,29 +72,86 @@ struct Usage {
 /// (interrupts, API errors); never a billed response.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
-pub(crate) struct ClaudeParser;
+/// Request-start tracking for one conversation chain.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Chain {
+    /// Timestamp of the latest `type:"user"` line (prompt or tool results).
+    #[serde(default)]
+    last_input_ms: Option<i64>,
+    /// Key of the response whose blocks are being written, and the request
+    /// start pinned at its first block.
+    #[serde(default)]
+    open_key: Option<String>,
+    #[serde(default)]
+    open_start_ms: Option<i64>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct State {
+    #[serde(default)]
+    main: Chain,
+    #[serde(default)]
+    side: Chain,
+}
+
+pub(crate) struct ClaudeParser {
+    state: State,
+}
 
 impl ClaudeParser {
-    pub fn wants(&self, line: &[u8]) -> bool {
-        super::contains(line, b"\"usage\"")
+    pub fn new(state: Option<&str>) -> Self {
+        Self {
+            state: state
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default(),
+        }
     }
 
-    pub fn feed(&self, line: &[u8], out: &mut Vec<UsageEvent>) {
-        if let Some(event) = parse_line(line) {
-            out.push(event);
+    pub fn state_json(&self) -> Option<String> {
+        serde_json::to_string(&self.state).ok()
+    }
+
+    /// Usage lines, plus `user` lines for the request start.
+    pub fn wants(&self, line: &[u8]) -> bool {
+        super::contains(line, b"\"usage\"") || super::contains(line, b"\"type\":\"user\"")
+    }
+
+    pub fn feed(&mut self, line: &[u8], out: &mut Vec<UsageEvent>) {
+        let Ok(parsed) = serde_json::from_slice::<Line>(line) else {
+            return;
+        };
+        let is_input = parsed.kind.as_deref() == Some("user");
+        // Untyped lines have always been read as replies.
+        let is_reply = matches!(parsed.kind.as_deref(), None | Some("assistant"));
+        let chain = if parsed.is_sidechain {
+            &mut self.state.side
+        } else {
+            &mut self.state.main
+        };
+        if is_input {
+            if let Some(ts) = parsed.timestamp.as_deref().and_then(parse_iso_ms) {
+                chain.last_input_ms = Some(ts);
+            }
+            return;
         }
+        if !is_reply {
+            return;
+        }
+        let Some(mut event) = usage_event(parsed) else {
+            return;
+        };
+        if chain.open_key.as_deref() != Some(event.key.as_str()) {
+            chain.open_key = Some(event.key.clone());
+            chain.open_start_ms = chain.last_input_ms;
+        }
+        event.duration_ms = chain
+            .open_start_ms
+            .and_then(|start| duration_between(start, event.ts_ms));
+        out.push(event);
     }
 }
 
-fn parse_line(line: &[u8]) -> Option<UsageEvent> {
-    let parsed: Line = serde_json::from_slice(line).ok()?;
-    if parsed
-        .kind
-        .as_deref()
-        .is_some_and(|kind| kind != "assistant")
-    {
-        return None;
-    }
+fn usage_event(parsed: Line) -> Option<UsageEvent> {
     let message = parsed.message?;
     let usage = message.usage?;
     let model = clean(message.model.as_deref());
@@ -115,5 +188,6 @@ fn parse_line(line: &[u8]) -> Option<UsageEvent> {
         project: parsed.cwd,
         session_id: parsed.session_id,
         tokens,
+        duration_ms: None,
     })
 }

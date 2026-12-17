@@ -373,6 +373,12 @@ fn fold_rows(rows: Vec<LineRow>) -> ParsedSession {
                     if let Some(todos) = crate::engine::parse_todo_result(&messages[index].text, &res) {
                         messages[index].todos = Some(todos);
                     }
+                    // Call line to result line: the run time the timeline
+                    // shows next to a failed call.
+                    if messages[index].duration_ms.is_none() {
+                        messages[index].duration_ms =
+                            elapsed_ms(messages[index].ts.as_deref(), row.ts.as_deref());
+                    }
                     messages[index].result = Some(res);
                 }
             }
@@ -420,6 +426,58 @@ fn fold_rows(rows: Vec<LineRow>) -> ParsedSession {
         }
     }
     ParsedSession { messages }
+}
+
+/// Milliseconds between two transcript timestamps (a tool call's line and its
+/// result's line). None when either is missing or unparseable, when the clock
+/// went backwards, or past a day — clearly not one call's run time.
+fn elapsed_ms(start: Option<&str>, end: Option<&str>) -> Option<i64> {
+    let start = ts_ms_precise(start?)?;
+    let end = ts_ms_precise(end?)?;
+    let elapsed = end.checked_sub(start)?;
+    (0..24 * 3600 * 1000).contains(&elapsed).then_some(elapsed)
+}
+
+/// `parse_ts_ms_str` keeps whole seconds of an RFC3339 stamp, which is fine
+/// for a turn; a tool call that took 0.4s needs the fraction as well.
+fn ts_ms_precise(text: &str) -> Option<i64> {
+    let base = super::parse_ts_ms_str(text)?;
+    let trimmed = text.trim();
+    if trimmed.parse::<i64>().is_ok() {
+        return Some(base);
+    }
+    let Some((_, fraction)) = trimmed.split_once('T').and_then(|(_, time)| time.split_once('.')) else {
+        return Some(base);
+    };
+    let digits: String = fraction.chars().take_while(char::is_ascii_digit).take(3).collect();
+    if digits.is_empty() {
+        return Some(base);
+    }
+    let millis: i64 = format!("{digits:0<3}").parse().ok()?;
+    Some(base + millis)
+}
+
+/// A Claude-shaped `tool_result` block as the tool row's result. A failed call
+/// (`is_error: true`: a non-zero exit, a `<tool_use_error>`, a denial or a
+/// rejection) keeps its text in the `{ text, isError: true }` shape other
+/// engines' failed results already use, so a reopened session can still tell
+/// the call failed; any other result keeps the block content as it is.
+fn tool_result_block_value(block: &Value) -> Option<Value> {
+    let content = block.get("content");
+    if block.get("is_error").and_then(Value::as_bool) != Some(true) {
+        return content.cloned();
+    }
+    let text = match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|part| type_str(part) == "text")
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    Some(serde_json::json!({ "text": text, "isError": true }))
 }
 
 /// Bounded scan accumulator: keeps only what the sessions table stores.
@@ -1565,14 +1623,13 @@ fn claude_block_rows(
             });
         }
         Some("tool_result") => {
-            let res = block.get("content").cloned();
             out.push(LineRow {
                 tool_call_id: block
                     .get("tool_use_id")
                     .or_else(|| block.get("toolUseId"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                result: res,
+                result: tool_result_block_value(block),
                 ..LineRow::new("__tool_result__", String::new(), ts.clone())
             });
         }
@@ -2028,7 +2085,7 @@ fn qoder_tool_result_rows(value: &Value, ts: &Option<String>) -> LineRows {
                 .or_else(|| block.get("toolUseId"))
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            result: block.get("content").cloned(),
+            result: tool_result_block_value(block),
             ..LineRow::new("__tool_result__", String::new(), ts.clone())
         });
     }
@@ -3178,6 +3235,79 @@ mod tests {
         assert_eq!(first_todos.items[0].id.as_deref(), Some("1"));
         let second_todos = second.todos.as_ref().expect("create payload");
         assert_eq!(second_todos.items[0].id.as_deref(), Some("2"));
+    }
+
+    /// A reopened session still knows which calls failed: Claude marks them
+    /// with `is_error`, and the row keeps that in the `{ text, isError }`
+    /// shape the other engines use. Successful results stay as they were.
+    /// Each call also gets its run time from the two line timestamps.
+    #[test]
+    fn claude_failed_tool_results_keep_the_failure_and_run_time() {
+        let call = |id: &str, ts: &str| {
+            serde_json::json!({
+                "type": "assistant", "timestamp": ts,
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "npm test"}}
+                ]}
+            })
+        };
+        let result = |id: &str, ts: &str, content: Value, is_error: bool| {
+            serde_json::json!({
+                "type": "user", "timestamp": ts,
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error}
+                ]}
+            })
+        };
+        let lines = vec![
+            call("call-ok", "2026-12-16T03:00:00.000Z"),
+            result("call-ok", "2026-12-16T03:00:01.250Z", Value::String("passed".into()), false),
+            call("call-fail", "2026-12-16T03:00:02.000Z"),
+            result(
+                "call-fail",
+                "2026-12-16T03:00:04.500Z",
+                Value::String("Exit code 1\nboom".into()),
+                true,
+            ),
+            call("call-parts", "2026-12-16T03:00:05.000Z"),
+            // A result line older than its call: no run time is better than a
+            // negative one.
+            result(
+                "call-parts",
+                "2026-12-16T03:00:04.000Z",
+                serde_json::json!([
+                    {"type": "text", "text": "<tool_use_error>File does not exist.</tool_use_error>"},
+                    {"type": "text", "text": "second part"}
+                ]),
+                true,
+            ),
+        ];
+        let input = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let extractor: LineExtractor<'_> =
+            Box::new(|value: &Value| extract_claude_line(value, ImageMode::Collect));
+        let parsed = collect_session(std::io::Cursor::new(input), &extractor, &HashSet::new());
+
+        assert_eq!(parsed.messages.len(), 3);
+        let (ok, fail, parts) = (&parsed.messages[0], &parsed.messages[1], &parsed.messages[2]);
+        assert_eq!(ok.result, Some(serde_json::json!("passed")));
+        assert_eq!(ok.duration_ms, Some(1250));
+        assert_eq!(
+            fail.result,
+            Some(serde_json::json!({"text": "Exit code 1\nboom", "isError": true}))
+        );
+        assert_eq!(fail.duration_ms, Some(2500));
+        assert_eq!(
+            parts.result,
+            Some(serde_json::json!({
+                "text": "<tool_use_error>File does not exist.</tool_use_error>\nsecond part",
+                "isError": true
+            }))
+        );
+        assert_eq!(parts.duration_ms, None);
     }
 
     /// Reading a task back (TaskGet) is not an update: its row carries no todo

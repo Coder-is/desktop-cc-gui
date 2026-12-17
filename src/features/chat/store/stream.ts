@@ -432,6 +432,17 @@ export interface ToolMessageInput {
   toolCallId?: string | null;
 }
 
+/** Milliseconds since a live tool row was stamped (`ts` is set when the row is
+ *  appended), or null for a row without a usable stamp — or one stamped so
+ *  long ago (a reloaded history row) that it cannot be this call's run time. */
+function runTimeMs(ts: string | null | undefined): number | null {
+  if (!ts) return null;
+  const started = Date.parse(ts);
+  if (!Number.isFinite(started)) return null;
+  const elapsed = Math.max(0, Date.now() - started);
+  return elapsed < 24 * 3600 * 1000 ? elapsed : null;
+}
+
 function sameToolValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   const pending: Array<[unknown, unknown]> = [[left, right]];
@@ -546,8 +557,12 @@ export function appendToolMessages<T extends BySessionSlice>(
       if (target < 0) continue;
       for (const index of indicesBySeq.get(messages[target].seq)!) {
         const message = messages[index];
+        // The first result of a call stamps how long it ran (the timeline
+        // shows it on a failed call). Repeats of the same result carry no
+        // stamp, so they still dedupe below.
+        const ranMs = result !== undefined && message.result == null ? runTimeMs(message.ts) : null;
         const patchFields = result !== undefined
-          ? { result, ...(todos ? { todos } : {}) }
+          ? { result, ...(todos ? { todos } : {}), ...(ranMs !== null ? { durationMs: ranMs } : {}) }
           : {
               path: path ?? message.path,
               ...(todos ? { todos } : {}),

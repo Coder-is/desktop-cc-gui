@@ -1,7 +1,8 @@
 //! Per-engine JSONL line parsers. Each parser is fed one complete line at a
 //! time and may carry a little state between lines (Codex's current model,
-//! pi's session header). That state is serialized into the file cursor so an
-//! incremental read resumes exactly where the previous one stopped.
+//! pi's session header, the request start a duration is measured from). That
+//! state is serialized into the file cursor so an incremental read resumes
+//! exactly where the previous one stopped.
 
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -52,7 +53,7 @@ impl FileParser {
     /// previous read of the same file (None when reading from byte 0).
     pub fn new(engine: Engine, file_name: &str, state: Option<&str>) -> Self {
         match engine {
-            Engine::Claude => FileParser::Claude(claude::ClaudeParser),
+            Engine::Claude => FileParser::Claude(claude::ClaudeParser::new(state)),
             Engine::Codex => FileParser::Codex(codex::CodexParser::new(file_name, state)),
             Engine::Pi | Engine::Omp => FileParser::Pi(pi::PiParser::new(engine, state)),
         }
@@ -78,7 +79,7 @@ impl FileParser {
 
     pub fn state_json(&self) -> Option<String> {
         match self {
-            FileParser::Claude(_) => None,
+            FileParser::Claude(p) => p.state_json(),
             FileParser::Codex(p) => p.state_json(),
             FileParser::Pi(p) => p.state_json(),
         }
@@ -135,6 +136,16 @@ pub(crate) fn de_opt_string<'de, D: Deserializer<'de>>(
 ) -> Result<Option<String>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(clean(value.as_str()))
+}
+
+/// Lenient flag: `true` / `"true"` read as true, anything else as false.
+pub(crate) fn de_flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Bool(flag) => flag,
+        serde_json::Value::String(text) => text.eq_ignore_ascii_case("true"),
+        _ => false,
+    })
 }
 
 /// Model id as stored: trimmed, `unknown` when absent.

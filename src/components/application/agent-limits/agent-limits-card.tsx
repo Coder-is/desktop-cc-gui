@@ -74,10 +74,17 @@ export type ContextGroup = {
 
 export type UsageLimit = {
   label: string;
-  /** 0-1 share of the limit already used. */
-  used: number;
+  /** 0-1 share of the limit already used; omit for an amount row (a balance)
+   *  that shows `value` without a bar. */
+  used?: number;
   /** "Resets in 2 hr 46 min", "Resets Tue 3:00 PM"… */
   resets: string;
+  /** Shown in place of the percentage ("$8.99"). */
+  value?: string;
+  /** Little left: the figure and the bar take the error colour. */
+  danger?: boolean;
+  /** A state rather than a figure ("pending"): tertiary text. */
+  muted?: boolean;
 };
 
 export interface AgentLimitsCardProps {
@@ -90,6 +97,11 @@ export interface AgentLimitsCardProps {
   /** Plan name shown after "Plan usage limits ·". */
   plan?: string;
   planHref?: string;
+  /** Header text in place of `text.planUsageLimits` (e.g. an account balance). */
+  planTitle?: string;
+  /** One quiet line under the header: when the numbers were read, or why the
+   *  lookup failed. With no `limits` the section still shows it. */
+  planNote?: string;
   limits?: UsageLimit[];
   /** Start with the context breakdown open. */
   defaultExpanded?: boolean;
@@ -518,27 +530,30 @@ function ContextActions({
 }
 
 /** Plan limits: the header with the plan name and manage link, then one
- *  labeled progress bar per rolling limit. */
+ *  labeled progress bar per rolling limit (amount rows show their value
+ *  instead of a percentage and bar). */
 function PlanLimitsSection({
   limits,
   plan,
   planHref,
   planUsageLimits,
   managePlan,
+  note,
 }: {
   limits: UsageLimit[];
   plan?: string;
   planHref?: string;
   planUsageLimits: string;
   managePlan: string;
+  note?: string;
 }) {
-  if (limits.length === 0) return null;
+  if (limits.length === 0 && !note) return null;
   return (
     <>
       <div className="my-3 h-px w-full bg-separator-border-strong" />
 
       <div className="flex items-center justify-between gap-3 py-1">
-        <span className="text-body-medium text-text-secondary">
+        <span className="min-w-0 truncate text-body-medium text-text-secondary">
           {planUsageLimits}
           {plan ? ` · ${plan}` : ""}
         </span>
@@ -552,25 +567,51 @@ function PlanLimitsSection({
           </a>
         )}
       </div>
+      {note && (
+        <p className="pb-1 text-caption-1-regular text-text-tertiary" data-testid="plan-limits-note">
+          {note}
+        </p>
+      )}
 
       <div className="flex flex-col gap-3 pt-1">
         {limits.map((limit) => {
-          const pct = Math.round(Math.max(0, Math.min(1, limit.used)) * 100);
+          const pct =
+            limit.used === undefined ? null : Math.round(Math.max(0, Math.min(1, limit.used)) * 100);
+          const figure = limit.value ?? (pct === null ? "" : `${pct}%`);
           return (
             <div key={limit.label} className="flex flex-col gap-1.5">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="min-w-0 truncate text-body-medium text-text-primary">{limit.label}</span>
                 <span className="flex shrink-0 items-baseline gap-2">
                   <span className="text-body-regular text-text-tertiary">{limit.resets}</span>
-                  <span className="w-9 text-right text-body-medium text-text-primary tabular-nums">{pct}%</span>
+                  <span
+                    className={cx(
+                      "text-right text-body-medium tabular-nums",
+                      limit.value === undefined && "w-9",
+                      limit.danger
+                        ? "text-text-error-primary"
+                        : limit.muted
+                          ? "text-text-tertiary"
+                          : "text-text-primary",
+                    )}
+                  >
+                    {figure}
+                  </span>
                 </span>
               </div>
-              <Bar>
-                <div
-                  className="h-full rounded-full transition-[width] duration-500 ease-out"
-                  style={{ width: `${pct}%`, backgroundColor: "var(--color-chart-6)" }}
-                />
-              </Bar>
+              {pct !== null && (
+                <Bar>
+                  <div
+                    className="h-full rounded-full transition-[width] duration-500 ease-out"
+                    style={{
+                      width: `${pct}%`,
+                      backgroundColor: limit.danger
+                        ? "var(--color-text-error-primary)"
+                        : "var(--color-chart-6)",
+                    }}
+                  />
+                </Bar>
+              )}
             </div>
           );
         })}
@@ -583,6 +624,8 @@ export function AgentLimitsCard({
   context,
   plan,
   planHref,
+  planTitle,
+  planNote,
   limits = [],
   defaultExpanded = false,
   onExpandedChange,
@@ -685,8 +728,9 @@ export function AgentLimitsCard({
         limits={limits}
         plan={plan}
         planHref={planHref}
-        planUsageLimits={text.planUsageLimits}
+        planUsageLimits={planTitle ?? text.planUsageLimits}
         managePlan={text.managePlan}
+        note={planNote}
       />
     </section>
   );

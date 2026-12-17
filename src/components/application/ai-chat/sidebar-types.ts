@@ -1,4 +1,15 @@
-export type ThreadAction = "pin" | "rename" | "copyPath" | "copyClaudeResume" | "reveal" | "edit" | "refresh" | "archive" | "delete";
+export type ThreadAction =
+  | "pin"
+  | "rename"
+  | "copyPath"
+  | "copyResume"
+  | "copyTranscript"
+  | "exportMarkdown"
+  | "reveal"
+  | "edit"
+  | "refresh"
+  | "archive"
+  | "delete";
 
 export interface AiChatThread {
   id?: string;

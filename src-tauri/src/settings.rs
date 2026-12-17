@@ -267,6 +267,12 @@ pub struct AppSettings {
     /// honors it; other engines ignore the value.
     #[serde(default)]
     pub append_system_prompt: Option<String>,
+    /// 设置 → CLI 管理 → Claude Code「提交和 PR 不带 Claude 署名」：开启后本应用发起
+    /// 的每次 Claude 发送都在 `--settings` 覆盖层里带上 `attribution: {commit: "", pr: ""}`
+    /// （与旧版兼容键 `includeCoAuthoredBy: false`），有没有选渠道都生效；不改
+    /// `~/.claude/settings.json`。None / false = 关（默认）。
+    #[serde(default)]
+    pub claude_hide_attribution: Option<bool>,
     /// Per-engine binary overrides. flatten keeps the legacy flat shape
     /// (`"claudeBin": …`) the frontend depends on; keys stay camelCase and
     /// unknown extra fields round-trip untouched.
@@ -497,6 +503,7 @@ impl Default for AppSettings {
             pet_scale: default_pet_scale(),
             pet_position: None,
             append_system_prompt: None,
+            claude_hide_attribution: None,
             bin_overrides: HashMap::new(),
         }
     }

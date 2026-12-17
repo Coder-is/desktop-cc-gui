@@ -14,10 +14,19 @@ vi.mock("@/lib/ipc", () => ({
     ccplMe: (range: unknown) => ccplMe(range),
     ccplSetPool: (groupId: unknown) => ccplSetPool(groupId),
     accountUsageQuery: (query: unknown) => accountUsageQuery(query),
+    accountUsageEvents: () => Promise.resolve({ rows: [], total: 0, offset: 0, limit: 50, scannedAt: null, scanning: false }),
     getCliConfig: () => Promise.resolve({}),
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+// jsdom has no ResizeObserver; PillTabList measures its selection thumb with it.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 const applyCcplChannels = vi.fn(
   async (..._args: unknown[]): Promise<{ written: string[]; removed: string[]; geminiViaAgy?: boolean }> => ({
     written: ["claude"],
@@ -221,7 +230,7 @@ describe("CcplAccountSection signed in on a server without /v1/me", () => {
     // Local usage panel rendered and queried; quota range buttons hidden without data.
     // One daily (whole history) and one hourly (busiest hour) query per page open.
     expect(accountUsageQuery.mock.calls.map(([q]) => (q as { bucket: string }).bucket)).toEqual(["day", "hour"]);
-    expect(container.textContent).toContain(i18n.t("account.todayTokens"));
+    expect(container.textContent).toContain(i18n.t("usageStats.totalCost"));
     expect(container.textContent).not.toContain(i18n.t("ccplAccount.range24h"));
   });
 

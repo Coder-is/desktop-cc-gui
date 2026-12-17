@@ -367,3 +367,54 @@ fn readers_keep_old_numbers_while_a_rebuild_is_open() {
     );
     writer.execute_batch("ROLLBACK").unwrap();
 }
+
+fn duration_of(conn: &rusqlite::Connection, key: &str) -> Option<i64> {
+    conn.query_row("SELECT duration_ms FROM events WHERE key = ?1", [key], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn full_rescan_fills_durations_for_logs_still_on_disk() {
+    let scratch = Scratch::new("scan-fill-duration");
+    let root = scratch.path("projects");
+    write_lines(
+        &root.join("p/s.jsonl"),
+        &[
+            claude_user("2026-10-26T08:00:00Z", false, false),
+            claude_line("kept", "r", "2026-10-26T08:00:03Z", "claude-x", [1, 100, 0, 0]),
+        ],
+    );
+    let specs = [spec(Engine::Claude, &root)];
+    let mut conn = scratch.db();
+    run(&mut conn, &specs, ScanMode::Incremental);
+    assert_eq!(duration_of(&conn, "claude:kept:r"), Some(3_000));
+
+    // What the previous build left behind: no durations, plus usage whose
+    // log the CLI has since deleted.
+    conn.execute("UPDATE events SET duration_ms = NULL", []).unwrap();
+    let gone = UsageEvent {
+        key: "claude:gone:r".into(),
+        ts_ms: 1_780_000_000_000,
+        engine: "claude",
+        model: "claude-x".into(),
+        project: None,
+        session_id: None,
+        tokens: crate::usage_stats::types::Tokens {
+            input: 1,
+            output: 100,
+            ..Default::default()
+        },
+        duration_ms: None,
+    };
+    store::upsert_event(&conn, &gone).unwrap();
+
+    let (incremental, _) = run(&mut conn, &specs, ScanMode::Incremental);
+    assert_eq!(incremental.files_scanned, 0, "no forced re-read of unchanged logs");
+    assert_eq!(duration_of(&conn, "claude:kept:r"), None);
+
+    let (full, _) = run(&mut conn, &specs, ScanMode::Full);
+    assert_eq!(full.events_added, 1, "a filled-in duration counts as a change");
+    assert_eq!(duration_of(&conn, "claude:kept:r"), Some(3_000));
+    assert_eq!(duration_of(&conn, "claude:gone:r"), None);
+    assert_eq!(store::event_count(&conn), 2, "deleted logs keep their usage");
+}

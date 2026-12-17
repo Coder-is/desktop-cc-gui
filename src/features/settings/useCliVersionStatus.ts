@@ -149,6 +149,22 @@ export function useCliVersionStatuses(): ReadonlyMap<string, Readonly<Entry>> {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
+/** Follow every change outside React (the CLI 管理 overview's 全部升级 waits
+ *  on runs with it). Returns the unsubscribe. */
+export function subscribeCliVersions(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
+/** A status the CLI 管理 overview probed itself (`cli_installations` runs the
+ *  same `--version` on the copy in use): store it like a probe of our own, so
+ *  the header, red dots and banners agree with the overview. A failed run's
+ *  error stays (the header keeps it after a re-probe too). */
+export function setCliVersionStatus(engine: EngineId, status: CliVersionStatus) {
+  const checkedAt = Date.now();
+  patch(engine, { status, checkedAt });
+  writeStored(engine, status, checkedAt);
+}
+
 /** Test hook: forget every entry and the persisted statuses. */
 export function resetCliVersionStoreForTests() {
   entries.clear();

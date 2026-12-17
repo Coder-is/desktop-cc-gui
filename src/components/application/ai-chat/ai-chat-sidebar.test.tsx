@@ -325,9 +325,15 @@ it("opens the thread context menu on right-click and dispatches its entries", as
 
   await rightClick(threadRow("整理发布脚本"));
   menu = openMenu();
-  expect(menuItem(menu, "chat.copyClaudeResume").title).toBe("chat.copyClaudeResumeHint");
-  await act(async () => menuItem(menu, "chat.copyClaudeResume").click());
-  expect(onThreadAction).toHaveBeenCalledWith(thread.id, "copyClaudeResume");
+  expect(menuItem(menu, "sessionKit.copyResume").title).toBe("sessionKit.copyResumeHintNoPath");
+  await act(async () => menuItem(menu, "sessionKit.copyResume").click());
+  expect(onThreadAction).toHaveBeenCalledWith(thread.id, "copyResume");
+
+  await rightClick(threadRow("整理发布脚本"));
+  menu = openMenu();
+  expect(menuItem(menu, "sessionKit.copyTranscript").title).toBe("sessionKit.copyTranscriptHint");
+  await act(async () => menuItem(menu, "sessionKit.copyTranscript").click());
+  expect(onThreadAction).toHaveBeenCalledWith(thread.id, "copyTranscript");
 
   await rightClick(threadRow("整理发布脚本"));
   menu = openMenu();
@@ -345,15 +351,16 @@ it("opens the thread context menu on right-click and dispatches its entries", as
   expect(onThreadAction).toHaveBeenCalledWith("claude/12345678-abcd-4000-9000-123456789abc", "delete");
 });
 
-it("「打开文件路径」只在桌面端出现：web 访问会在宿主机上开文件管理器", async () => {
+it("「打开文件路径」与「导出为 Markdown」只在桌面端出现：web 访问会在宿主机上开文件管理器、存文件", async () => {
   const onThreadAction = vi.fn();
-  // Codex IDs are UUIDs too, so only the engine check can hide the Claude command.
   const codexId = "codex/019a0000-0000-7000-8000-000000000001";
   const repos = [{ id: "a", label: "a", defaultOpen: true, threads: [{ id: codexId, label: "定位会话", time: "1m" }] }];
   await act(async () => root.render(<AiChatSidebar repos={repos} onThreadAction={onThreadAction} />));
   await rightClick(threadRow("定位会话"));
-  expect(openMenu().textContent).not.toContain("chat.copyClaudeResume");
   expect(openMenu().textContent).not.toContain("chat.revealSessionFile");
+  expect(openMenu().textContent).not.toContain("sessionKit.exportMarkdown");
+  // Copying works over web access too: the text lands on the remote user's clipboard.
+  expect(openMenu().textContent).toContain("sessionKit.copyTranscript");
   expect(openMenu().textContent).toContain("chat.copySessionPath");
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
 
@@ -362,9 +369,69 @@ it("「打开文件路径」只在桌面端出现：web 访问会在宿主机上
     await rightClick(threadRow("定位会话"));
     await act(async () => menuItem(openMenu(), "chat.revealSessionFile").click());
     expect(onThreadAction).toHaveBeenCalledWith(codexId, "reveal");
+    await rightClick(threadRow("定位会话"));
+    expect(menuItem(openMenu(), "sessionKit.exportMarkdown").title).toBe("sessionKit.exportMarkdownHint");
+    await act(async () => menuItem(openMenu(), "sessionKit.exportMarkdown").click());
+    expect(onThreadAction).toHaveBeenCalledWith(codexId, "exportMarkdown");
   } finally {
     platform.isWeb = true;
   }
+});
+
+it("「复制恢复命令」只给能按会话 ID 恢复的引擎，提示里写明要在哪个目录运行", async () => {
+  const uuid = "12345678-abcd-4000-9000-123456789abc";
+  const threads = [
+    ["claude", uuid],
+    ["codex", uuid],
+    ["codebuddy", "cb-1"],
+    ["grok", uuid],
+    ["kimi", "kimi-1"],
+    ["opencode", "ses_1"],
+    ["qoder", uuid],
+    ["dsh", uuid],
+    ["minimax", "mvs_1"],
+    ["pi", uuid],
+    ["omp", uuid],
+    ["agy", uuid],
+    // Claude only resumes its own UUIDs.
+    ["claude", "not-a-uuid"],
+  ].map(([engine, id]) => ({ id: `${engine}/${id}`, label: `${engine} ${id}`, time: "1m" }));
+  await act(async () =>
+    root.render(<AiChatSidebar repos={[{ id: "a", label: "a", defaultOpen: true, threads }]} onThreadAction={vi.fn()} />),
+  );
+  const offered: string[] = [];
+  for (const thread of threads) {
+    await rightClick(threadRow(thread.label));
+    if (openMenu().textContent?.includes("sessionKit.copyResume")) offered.push(thread.id);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  }
+  expect(offered).toEqual([`claude/${uuid}`, `codex/${uuid}`, "codebuddy/cb-1", `grok/${uuid}`, "kimi/kimi-1"]);
+
+  // With the session in the catalog, the hint names its workspace folder
+  // (remote sessions: inside their remote environment).
+  const meta = {
+    engine: "kimi",
+    sessionId: "kimi-1",
+    workspacePath: "/ws/a",
+    filePath: "/x",
+    fileSize: 1,
+    fileMtimeMs: 1,
+    title: "t",
+    preview: "",
+    createdAt: null,
+    updatedAt: null,
+    messageCount: 1,
+    pinned: false,
+    customTitle: null,
+  };
+  await act(async () => useChatStore.setState({ sessions: [meta] }));
+  await rightClick(threadRow("kimi kimi-1"));
+  expect(menuItem(openMenu(), "sessionKit.copyResume").title).toBe("sessionKit.copyResumeHint");
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  await act(async () => useChatStore.setState({ sessions: [{ ...meta, remote: true, remotePath: "/home/u/s" }] }));
+  await rightClick(threadRow("kimi kimi-1"));
+  expect(menuItem(openMenu(), "sessionKit.copyResume").title).toBe("sessionKit.copyResumeHintRemote");
+  await act(async () => useChatStore.setState({ sessions: [] }));
 });
 
 it("renders plugin session-menu items and dispatches the parsed target", async () => {

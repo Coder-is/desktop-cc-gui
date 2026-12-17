@@ -35,12 +35,15 @@ function release(engine: EngineId) {
 }
 
 /** Install / update `engine` now. Ignored while that engine's run (from any
- *  entry point) is still going or its dialog is still up. */
-export function requestCliLifecycle(engine: EngineId) {
-  if (requested.includes(engine)) return;
-  if (cliVersionEntry(engine).updating) return;
+ *  entry point) is still going or its dialog is still up; returns whether
+ *  the request was taken (the CLI 管理 overview's 全部升级 reports the rest
+ *  as not started). */
+export function requestCliLifecycle(engine: EngineId): boolean {
+  if (requested.includes(engine)) return false;
+  if (cliVersionEntry(engine).updating) return false;
   requested = [...requested, engine];
   emit();
+  return true;
 }
 
 /** Test hook: drop every request. */

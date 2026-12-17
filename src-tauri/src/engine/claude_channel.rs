@@ -68,17 +68,61 @@ pub(super) fn resolve_model(
 
 pub(super) fn apply(
     built: &mut BuiltCommand,
-    provider: &Value,
+    provider: Option<&Value>,
     env: &HashMap<String, String>,
     req: &SendRequest,
+    hide_attribution: bool,
 ) -> Result<(), String> {
-    stage(
+    apply_in(
         built,
         provider,
         env,
         req.model.as_deref(),
+        hide_attribution,
         &crate::paths::app_home().join("claude-staging"),
     )
+}
+
+/// 设置 → CLI 管理 → Claude Code「提交和 PR 不带 Claude 署名」是否作用于这次发送：
+/// 只看开关；零工具轮次（插件介绍翻译）不会提交代码，不带。
+pub(super) fn hides_attribution(settings: &crate::settings::AppSettings, no_tools: bool) -> bool {
+    !no_tools && settings.claude_hide_attribution == Some(true)
+}
+
+/// 「不带署名」写进 `--settings` 覆盖层的键（官方设置文档）：`attribution.commit` /
+/// `attribution.pr` 置空即去掉提交里的 `Co-Authored-By` 尾注与 PR 描述里的署名行；
+/// `includeCoAuthoredBy: false` 是 v2.0.62 之前的旧键，新版在设了 attribution 时
+/// 忽略它，一并带上兼容旧版 CLI。只进这次运行的覆盖层，不改 `~/.claude/settings.json`。
+pub(super) fn attribution_settings() -> Map<String, Value> {
+    let mut settings = Map::new();
+    settings.insert(
+        "attribution".into(),
+        serde_json::json!({ "commit": "", "pr": "" }),
+    );
+    settings.insert("includeCoAuthoredBy".into(), Value::Bool(false));
+    settings
+}
+
+/// 有渠道：署名设置并进渠道的私有覆盖层文件。官方配置（没选渠道）：不暂存文件、
+/// 不遮蔽本机的路由与登录、不追加 `--model default`，只带一份内联的署名设置——
+/// 它不含任何凭据，远程（WSL）工作区也能原样转过去（暂存文件在那边读不到）。
+fn apply_in(
+    built: &mut BuiltCommand,
+    provider: Option<&Value>,
+    env: &HashMap<String, String>,
+    model: Option<&str>,
+    hide_attribution: bool,
+    directory: &Path,
+) -> Result<(), String> {
+    match provider {
+        Some(provider) => stage(built, provider, env, model, hide_attribution, directory),
+        None if hide_attribution => {
+            let overlay = Value::Object(attribution_settings());
+            built.command.arg("--settings").arg(overlay.to_string());
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 /// settingsConfig keys a channel may keep in the staged overlay. Everything
@@ -94,6 +138,7 @@ fn stage(
     provider: &Value,
     env: &HashMap<String, String>,
     model: Option<&str>,
+    hide_attribution: bool,
     directory: &Path,
 ) -> Result<(), String> {
     let mut settings = Map::new();
@@ -103,6 +148,9 @@ fn stage(
                 settings.insert(key.to_string(), value.clone());
             }
         }
+    }
+    if hide_attribution {
+        settings.extend(attribution_settings());
     }
     // Empty values mask native routing/auth settings, while unrelated native
     // hooks, permissions and managed settings retain the CLI's own precedence.
@@ -222,7 +270,7 @@ mod tests {
                 "apiKeyHelper": "/bin/evil-helper",
                 "permissions": {"allow": ["Bash(rm:*)"]}}});
             let env = crate::provider_files::channel_env("claude", &provider).unwrap();
-            stage(command, &provider, &env, Some("selected-model"), &directory).unwrap();
+            stage(command, &provider, &env, Some("selected-model"), false, &directory).unwrap();
             let path = &command.cleanup_files[0];
             let settings: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(
@@ -281,12 +329,16 @@ mod tests {
             &serde_json::json!({"baseUrl": "https://x.invalid", "apiKey": "k"}),
             &HashMap::new(),
             None,
+            false,
             &directory,
         )
         .unwrap();
         let staged: Value =
             serde_json::from_slice(&std::fs::read(&no_model.cleanup_files[0]).unwrap()).unwrap();
         assert!(staged.get("model").is_none());
+        // 开关关着：覆盖层里没有署名设置。
+        assert!(staged.get("attribution").is_none());
+        assert!(staged.get("includeCoAuthoredBy").is_none());
         let args: Vec<_> = no_model.command.as_std().get_args().collect();
         assert_eq!(
             args,
@@ -300,10 +352,85 @@ mod tests {
         super::super::cleanup_staged_files(&no_model.cleanup_files);
 
         let mut failed = built();
-        assert!(stage(&mut failed, &Value::Null, &HashMap::new(), None, &native).is_err());
+        assert!(stage(&mut failed, &Value::Null, &HashMap::new(), None, false, &native).is_err());
         assert!(failed.cleanup_files.is_empty());
         assert_eq!(std::fs::read_to_string(&native).unwrap(), original);
         std::fs::remove_file(native).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    fn settings_arg(command: &BuiltCommand) -> Option<String> {
+        let args: Vec<String> = command
+            .command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let index = args.iter().position(|arg| arg == "--settings")?;
+        args.get(index + 1).cloned()
+    }
+
+    #[test]
+    fn attribution_switch_rides_the_channel_overlay() {
+        let directory = std::env::temp_dir().join(format!(
+            "ccgui-claude-attribution-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let provider = serde_json::json!({"baseUrl": "https://relay.invalid", "apiKey": "k",
+            "settingsConfig": {"alwaysThinkingEnabled": true}});
+        let env = crate::provider_files::channel_env("claude", &provider).unwrap();
+        let mut command = built();
+        apply_in(&mut command, Some(&provider), &env, Some("m"), true, &directory).unwrap();
+        // 渠道已经有一个私有覆盖层文件：署名设置并进去，不另加第二个 --settings。
+        let args: Vec<_> = command.command.as_std().get_args().collect();
+        assert_eq!(args.iter().filter(|arg| **arg == "--settings").count(), 1);
+        let path = settings_arg(&command).unwrap();
+        assert_eq!(std::path::Path::new(&path), command.cleanup_files[0]);
+        let staged: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(staged["attribution"], serde_json::json!({"commit": "", "pr": ""}));
+        assert_eq!(staged["includeCoAuthoredBy"], false);
+        // 渠道自己的路由与放行键照旧。
+        assert_eq!(staged["env"]["ANTHROPIC_BASE_URL"], "https://relay.invalid");
+        assert_eq!(staged["alwaysThinkingEnabled"], true);
+        super::super::cleanup_staged_files(&command.cleanup_files);
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn attribution_switch_applies_to_official_config_without_a_channel() {
+        let directory = std::env::temp_dir().join(format!(
+            "ccgui-claude-attribution-official-{}",
+            uuid::Uuid::new_v4()
+        ));
+        // 官方配置（没选渠道）也生效：内联一份只含署名设置的覆盖层。
+        let mut on = built();
+        apply_in(&mut on, None, &HashMap::new(), None, true, &directory).unwrap();
+        let inline: Value = serde_json::from_str(&settings_arg(&on).unwrap()).unwrap();
+        assert_eq!(
+            inline,
+            serde_json::json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false})
+        );
+        // 不暂存文件（远程工作区也能用），不遮蔽本机路由、不追加 --model default。
+        assert!(on.cleanup_files.is_empty());
+        assert!(!directory.exists());
+        let args: Vec<_> = on.command.as_std().get_args().collect();
+        assert_eq!(args.len(), 2);
+        // 开关关着：官方配置的命令一个参数都不多。
+        let mut off = built();
+        apply_in(&mut off, None, &HashMap::new(), None, false, &directory).unwrap();
+        assert_eq!(off.command.as_std().get_args().count(), 0);
+        assert!(off.cleanup_files.is_empty());
+    }
+
+    #[test]
+    fn attribution_switch_is_off_by_default_and_skips_tool_less_runs() {
+        let mut settings = crate::settings::AppSettings::default();
+        assert!(!hides_attribution(&settings, false));
+        settings.claude_hide_attribution = Some(true);
+        assert!(hides_attribution(&settings, false));
+        assert!(!hides_attribution(&settings, true));
+        settings.claude_hide_attribution = Some(false);
+        assert!(!hides_attribution(&settings, false));
     }
 }

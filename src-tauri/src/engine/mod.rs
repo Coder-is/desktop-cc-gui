@@ -792,9 +792,14 @@ fn prepare_launch(
         )?;
     }
     let configured = match (engine, provider.as_ref()) {
-        ("claude", Some(provider)) => {
-            claude_channel::apply(&mut built, provider, &channel_env, &req)
-        }
+        // 渠道覆盖层 + 「提交和 PR 不带 Claude 署名」（官方配置也生效）。
+        ("claude", provider) => claude_channel::apply(
+            &mut built,
+            provider,
+            &channel_env,
+            &req,
+            claude_channel::hides_attribution(&settings, req.no_tools),
+        ),
         ("codebuddy", Some(_)) => codebuddy::apply_channel(
             &mut built,
             &channel_env,
@@ -2362,6 +2367,70 @@ mod codebuddy_launch_tests {
         assert_eq!(overlay["model"], "channel-model");
         assert_eq!(overlay["env"]["CODEBUDDY_MODEL"], "channel-model");
         cleanup_staged_files(&launch.built.cleanup_files);
+    }
+
+    fn claude_launch(home: &ScratchHome, hide: Option<bool>, no_tools: bool) -> Launch {
+        crate::paths::ensure_dirs().unwrap();
+        let settings = crate::settings::AppSettings {
+            claude_hide_attribution: hide,
+            ..crate::settings::AppSettings::default()
+        };
+        crate::settings::atomic_write(
+            &crate::paths::settings_path(),
+            &serde_json::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+        prepare_launch(
+            "claude",
+            home.dir.join("workspace").to_str().unwrap(),
+            None,
+            "hello".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            no_tools,
+            false,
+        )
+        .unwrap()
+    }
+
+    fn settings_value(launch: &Launch) -> Option<Value> {
+        let args: Vec<String> = launch
+            .built
+            .command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let index = args.iter().position(|arg| arg == "--settings")?;
+        serde_json::from_str(&args[index + 1]).ok()
+    }
+
+    #[test]
+    fn claude_attribution_switch_reaches_official_config_sends() {
+        let home = ScratchHome::new();
+        // 官方配置（没有选渠道）：开关打开就带一份内联的署名设置，不暂存文件。
+        let launch = claude_launch(&home, Some(true), false);
+        assert_eq!(
+            settings_value(&launch).unwrap()["attribution"],
+            serde_json::json!({"commit": "", "pr": ""})
+        );
+        assert!(launch.built.cleanup_files.is_empty());
+        // 默认关：命令里没有 --settings。
+        let launch = claude_launch(&home, None, false);
+        assert!(settings_value(&launch).is_none());
+        // 零工具轮次（插件介绍翻译）不提交代码，不带。
+        let launch = claude_launch(&home, Some(true), true);
+        assert!(settings_value(&launch).is_none());
     }
 }
 

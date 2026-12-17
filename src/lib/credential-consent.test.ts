@@ -159,3 +159,20 @@ describe("withCredentialConsent", () => {
     await expect(consent.withCredentialConsent(limitsOp())).resolves.toBe("limits");
   });
 });
+
+describe("prompt origin", () => {
+  it("says who asked: a plugin by default, CC GUI's own quota display when told", async () => {
+    const origins: unknown[] = [];
+    unsubscribe = consent.subscribeCredentialConsent(() => {
+      const request = consent.currentCredentialConsent();
+      if (!request) return;
+      origins.push(request.origin);
+      queueMicrotask(() => consent.answerCredentialConsent(false));
+    });
+    await expect(consent.withCredentialConsent(limitsOp(), "host")).rejects.toBe(REQUIRED);
+    // Declined: lookups stop asking, an explicit request still may.
+    await expect(consent.withCredentialConsent(limitsOp(), "host")).rejects.toBe(REQUIRED);
+    await expect(consent.requestCredentialConsent()).resolves.toBe(false);
+    expect(origins).toEqual(["host", "plugin"]);
+  });
+});

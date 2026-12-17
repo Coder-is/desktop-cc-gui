@@ -87,6 +87,11 @@ rmcp = { version = "3.4", features = ["server", "macros", "transport-io"] }
 # Global Esc-to-stop while a computer-use run is active; registered only for
 # the run's lifetime so Esc is never stolen outside a session.
 tauri-plugin-global-shortcut = "2"
+# ccgui:// links (deep_link.rs): the deep-link plugin registers the scheme and
+# delivers opened links; single-instance (release builds only) hands a link
+# opened while the app runs to that instance instead of starting a second one.
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 sysinfo = "0.36.1"
 libc = "0.2"
 # LAN web access: serves the built frontend and bridges the command/event

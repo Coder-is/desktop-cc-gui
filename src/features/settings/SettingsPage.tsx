@@ -15,6 +15,7 @@ import { pluginSettingsNavIcon } from "@/features/plugins/hub/PluginSettingsNavI
 import { useChatStore } from "@/features/chat/store";
 import { ENGINE_IDS, type EngineId } from "./providers";
 import { CliHeaderActions } from "./CliHeaderActions";
+import { CLI_MANAGE_PAGE, CliManageHeaderActions } from "./CliManageSection";
 import { attentionEngines, useCliLifecycle } from "./cliLifecycle";
 import { isWeb } from "@/lib/platform";
 import {
@@ -64,8 +65,10 @@ const renderPage = (key: string) => {
   }
   return <Component />;
 };
-/** CLI 管理 pages get the docs/version/update cluster next to the title. */
+/** CLI 管理 pages get the docs/version/update cluster next to the title; the
+ *  全部 CLI page its 上次检查 / 全部升级 / 检查更新 cluster. */
 const renderHeaderActions = (key: string) => {
+  if (key === CLI_MANAGE_PAGE) return <CliManageHeaderActions />;
   if (!key.startsWith("cli:")) return null;
   const engine = key.slice("cli:".length);
   if (!(ENGINE_IDS as readonly string[]).includes(engine)) return null;
@@ -98,10 +101,11 @@ export default function SettingsPage() {
     () => new Set(isWeb ? [] : attentionEngines(engines, lifecycle)),
     [engines, lifecycle],
   );
-  /** CLI 管理 rail keys in display order (user order wins over registry order). */
+  /** CLI 管理 rail keys in display order (user order wins over registry order).
+   *  The pinned 全部 CLI page is not part of the drag order. */
   const orderedCliKeys = useMemo(() => {
     const keys = sections
-      .filter((def) => def.group === "cli")
+      .filter((def) => def.group === "cli" && def.key !== CLI_MANAGE_PAGE)
       .sort((a, b) => a.order - b.order)
       .map((def) => def.key);
     return orderByStoredKeys(
@@ -177,7 +181,13 @@ export default function SettingsPage() {
             },
           ];
         }
-        const ordered = orderByStoredKeys(items, orderedCliKeys);
+        const pinnedItems = items.flatMap((item) =>
+          item.key === CLI_MANAGE_PAGE ? [{ ...item, pinned: true }] : [],
+        );
+        const ordered = orderByStoredKeys(
+          items.filter((item) => item.key !== CLI_MANAGE_PAGE),
+          orderedCliKeys,
+        );
         // CLIs whose binary isn't installed drop into a 未安装 bucket with
         // grayed icons, CLIs the user turned off into the 未启用 bucket.
         // Both buckets only exist once the engine
@@ -219,7 +229,8 @@ export default function SettingsPage() {
             id: "cli",
             label: meta ? t(meta.labelKey) : group,
             order,
-            items: enabledItems,
+            // 全部 CLI stays the first row and never joins the drag order.
+            items: [...pinnedItems, ...enabledItems],
             // The rail, the 未安装 bucket and the 未启用 bucket fold; the two
             // buckets start folded so the installed-and-enabled CLIs stay in
             // view, while the main rail starts open.
@@ -273,6 +284,9 @@ export default function SettingsPage() {
   const titles = useMemo(() => {
     const map: Record<string, string> = {};
     for (const def of sections) map[def.key] = def.label();
+    // The rail row reads 全部 CLI under the CLI 管理 heading; the page itself
+    // is titled CLI 管理.
+    if (map[CLI_MANAGE_PAGE] !== undefined) map[CLI_MANAGE_PAGE] = t("cliManage.title");
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sections, i18n.language]);

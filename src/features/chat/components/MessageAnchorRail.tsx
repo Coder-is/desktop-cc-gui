@@ -5,6 +5,10 @@ export type MessageAnchor = {
   id: string;
   title: string;
   description?: string;
+  /** Tool steps the turn ran (absent when none). */
+  steps?: number;
+  /** Tool calls in the turn that failed (absent when none): red dot. */
+  failures?: number;
 };
 
 type VisibleMessageAnchor = {
@@ -19,6 +23,8 @@ type MessageAnchorRailProps = {
   navigationLabel: string;
   getFallbackTitle: (index: number) => string;
   onScrollToAnchor: (anchorId: string) => void;
+  /** The turn's 「N 步 · M 个失败」 line in the preview card; null hides it. */
+  formatStats?: (anchor: MessageAnchor) => string | null;
 };
 
 /** Beyond this many user messages the rail buckets anchors into a bounded
@@ -92,6 +98,7 @@ export function MessageAnchorRail({
   navigationLabel,
   getFallbackTitle,
   onScrollToAnchor,
+  formatStats,
 }: MessageAnchorRailProps) {
   const previewId = useId();
   const [previewAnchorId, setPreviewAnchorId] = useState<string | null>(null);
@@ -135,6 +142,7 @@ export function MessageAnchorRail({
             ? -1
             : Math.abs(visibleIndex - previewAnchorIndex);
         const label = anchor.title.trim() || getFallbackTitle(originalIndex);
+        const stats = isPreviewVisible ? (formatStats?.(anchor) ?? null) : null;
         return (
           <div key={anchor.id} className="pointer-events-auto relative h-2 w-[52px] shrink-0">
             <button
@@ -165,6 +173,15 @@ export function MessageAnchorRail({
                       : "bg-separator-border-strong",
                 )}
               />
+              {/* A turn with a failed tool call: a red dot just past the
+                  widest dash, visible without hovering. */}
+              {anchor.failures ? (
+                <span
+                  aria-hidden
+                  data-anchor-failed=""
+                  className="absolute top-1/2 left-[34px] size-1.5 -translate-y-1/2 rounded-full bg-text-error-primary"
+                />
+              ) : null}
             </button>
             {isPreviewVisible ? (
               <div
@@ -183,6 +200,14 @@ export function MessageAnchorRail({
                 {anchor.description ? (
                   <span className="line-clamp-3 text-caption-1-regular [overflow-wrap:anywhere] text-text-secondary">
                     {anchor.description}
+                  </span>
+                ) : null}
+                {stats ? (
+                  <span className="flex items-center gap-1.5 text-caption-1-regular tabular-nums text-text-tertiary">
+                    {anchor.failures ? (
+                      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-text-error-primary" />
+                    ) : null}
+                    {stats}
                   </span>
                 ) : null}
               </div>

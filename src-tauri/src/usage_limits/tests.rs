@@ -625,3 +625,38 @@ fn public_get_future_is_send() {
     assert_send(&future);
     drop(future);
 }
+
+#[tokio::test]
+async fn cached_serves_the_persisted_copy_without_credentials_or_network() {
+    let path = scratch_cache_path();
+    let h = Harness::with_store(Store::new(Some(path.clone())));
+    // Nothing fetched yet: nothing to show (and nothing was asked).
+    let empty = cached_in(&h.store, &ProviderId::ALL);
+    assert!(empty.providers.is_empty());
+    assert!(h.http.calls.lock().is_empty());
+
+    h.http.push(claude::USAGE_URL, ok(claude_body()));
+    h.one(ProviderId::Claude, false).await;
+
+    // A restart: a new store over the same file. `cached_in` takes no
+    // credential source and no transport, so neither can be touched.
+    let restarted = Store::new(Some(path.clone()));
+    let response = cached_in(&restarted, &ProviderId::ALL);
+    assert_eq!(response.providers.len(), 1, "codex never succeeded");
+    let claude = &response.providers[0];
+    assert_eq!(claude.id, "claude");
+    assert_eq!(claude.status, "ok");
+    assert_eq!(claude.plan.as_deref(), Some("Max 20x"));
+    assert_eq!(claude.fetched_at, Some(T0));
+    assert_eq!(
+        window_ids(claude),
+        ["five_hour", "seven_day", "scoped:claude-fable-5-1"]
+    );
+    let json = serde_json::to_string(&response).expect("serializes");
+    assert!(!json.contains(CLAUDE_TOKEN));
+
+    // Only the requested providers.
+    let codex_only = cached_in(&restarted, &[ProviderId::Codex]);
+    assert!(codex_only.providers.is_empty());
+    let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
+}

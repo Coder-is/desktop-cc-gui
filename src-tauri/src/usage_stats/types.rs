@@ -15,6 +15,10 @@ pub struct QueryRequest {
     /// Minutes east of UTC (480 for UTC+8).
     #[serde(default)]
     pub tz_offset_minutes: i32,
+    /// Fill the `timed*` fields of each row (the 账号 page's speed figure).
+    /// Off by default, so plugin answers keep their published shape.
+    #[serde(default)]
+    pub include_timing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -40,6 +44,15 @@ pub struct UsageStatRow {
     pub reasoning: i64,
     /// Estimated USD; `None` when the model has no known price.
     pub cost: Option<f64>,
+    /// Requests in the group whose speed is known (see `timing`), their
+    /// output tokens and summed duration. Present only when the query set
+    /// `include_timing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timed_requests: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timed_output: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timed_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,6 +106,82 @@ pub struct PriceInfo {
     pub models: i64,
 }
 
+/// One page of individual responses, newest first.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsRequest {
+    /// Local `YYYY-MM-DD`, inclusive.
+    pub from: String,
+    /// Local `YYYY-MM-DD`, inclusive.
+    pub to: String,
+    /// Minutes east of UTC (480 for UTC+8).
+    #[serde(default)]
+    pub tz_offset_minutes: i32,
+    /// Only this engine id; absent = all.
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// Only this model id; absent = all.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub offset: i64,
+    /// 1–500.
+    pub limit: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageEventRow {
+    /// Epoch ms of the response (its first logged block).
+    pub ts_ms: i64,
+    pub engine: String,
+    pub model: String,
+    pub project: Option<String>,
+    /// Same token kinds as `UsageStatRow`.
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub reasoning: i64,
+    /// Request start to finished reply, when the log allows telling;
+    /// `None` for records scanned before durations were kept.
+    pub duration_ms: Option<i64>,
+    pub cost: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsPage {
+    pub rows: Vec<UsageEventRow>,
+    /// Matching responses over the whole filter (for page counts).
+    pub total: i64,
+    pub offset: i64,
+    pub limit: i64,
+    pub scanned_at: Option<i64>,
+    pub scanning: bool,
+}
+
+/// Unit prices one model is costed with (USD per token).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPriceRow {
+    pub model: String,
+    /// Price-table entry the model resolved to; `None` = no known price.
+    pub matched: Option<String>,
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    /// `None` with a known `input`: cache traffic is costed at the input rate.
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPrices {
+    pub info: PriceInfo,
+    pub models: Vec<ModelPriceRow>,
+}
+
 /// Normalized token counts for one model response. `input` excludes cache
 /// reads/writes; `reasoning` is a subset of `output`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -125,6 +214,8 @@ pub(crate) struct UsageEvent {
     pub project: Option<String>,
     pub session_id: Option<String>,
     pub tokens: Tokens,
+    /// Request duration when the parser can tell (see `timing`).
+    pub duration_ms: Option<i64>,
 }
 
 /// Engines whose logs this layer reads.

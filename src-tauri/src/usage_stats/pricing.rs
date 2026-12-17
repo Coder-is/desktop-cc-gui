@@ -141,6 +141,14 @@ impl PriceTable {
         price
     }
 
+    /// Table entry `model` resolves to, with its prices (uncached: for the
+    /// price list, not per-row costing).
+    pub fn lookup(&self, model: &str) -> Option<(String, ModelPrice)> {
+        let id = self.resolve(model)?;
+        let price = self.prices.get(&id).copied()?;
+        Some((id, price))
+    }
+
     /// Table id for `model`: exact → lowercase → without provider prefix →
     /// without date suffix → Claude dotted version → provider-prefixed
     /// table ids → longest prefix ending at a separator.

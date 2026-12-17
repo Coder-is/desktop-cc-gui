@@ -7,6 +7,7 @@ pub mod baidu_tongji;
 pub mod browser;
 pub mod browser_agent;
 pub mod ccpl_account;
+pub mod channel_quota;
 pub mod cli_download;
 pub mod cli_lifecycle;
 pub mod claude_allow_rules;
@@ -16,10 +17,12 @@ pub mod config;
 pub mod creator_skill;
 pub mod cu_overlay;
 pub mod db;
+pub mod deep_link;
 pub mod dsh_host;
 pub mod engine;
 pub mod event_sink;
 pub mod files;
+pub mod first_write_backup;
 pub mod fonts;
 pub mod git;
 pub mod git_ignore;
@@ -27,6 +30,7 @@ pub mod git_worktree;
 pub mod history;
 pub mod mcp;
 pub mod memory;
+pub mod memory_files;
 pub mod metrics;
 pub mod mission;
 pub mod network_check;
@@ -122,10 +126,10 @@ pub fn run() {
         }
         return;
     }
-    engine::images::sweep_pasted_images();
-    // Restore workspace .omp/mcp.json files left injected by a crash
-    // (computer use writes them per send and restores on run exit).
-    computer_use::sweep_mcp_injections();
+    // The pasted-image / computer-use MCP crash sweeps live in setup: a second
+    // launch (a ccgui:// link opened while the app runs) passes through here
+    // before the single-instance plugin hands it off, and must not touch the
+    // running instance's files.
     config::import_legacy_config_once();
     // A .app launched from Finder/Launchpad gets the launchd PATH
     // (/usr/bin:/bin:…), so `which::which` can't see CLIs installed via
@@ -141,7 +145,9 @@ pub fn run() {
         settings::apply_codex_home(&settings);
     }
 
-    plugins::asset_protocol::register(preview_protocol::register(tauri::Builder::default()))
+    plugins::asset_protocol::register(preview_protocol::register(deep_link::register(
+        tauri::Builder::default(),
+    )))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -162,6 +168,13 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // Startup sweeps of state a crash left behind. Here rather than
+            // before the builder: setup only runs in the instance that passed
+            // the single-instance check (see deep_link::register).
+            engine::images::sweep_pasted_images();
+            // Restore workspace .omp/mcp.json files left injected by a crash
+            // (computer use writes them per send and restores on run exit).
+            computer_use::sweep_mcp_injections();
             let db = Arc::new(db::Db::open().expect("failed to open app db"));
             // Sweep per-send credential staging left behind by a crash.
             engine::sweep_staging_dirs();
@@ -389,6 +402,11 @@ pub fn run() {
             // The pet is a separate transparent native window. It is created
             // only when the persisted setting is enabled; the default is off.
             pet_overlay::init(app.handle());
+            // ccgui:// links: register the scheme where the platform needs it
+            // at runtime, start receiving, and queue the one this launch came
+            // with. After the main window exists; the frontend pulls the queue
+            // once it has mounted (deep_link.rs).
+            deep_link::init(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -453,6 +471,10 @@ pub fn run() {
             ccpl_account::ccpl_set_pool,
             ccpl_account::ccpl_logout,
             ccpl_account::account_usage_query,
+            ccpl_account::account_usage_events,
+            ccpl_account::account_usage_prices,
+            ccpl_account::account_usage_update_prices,
+            ccpl_account::account_usage_rescan,
             // settings
             settings::get_app_settings,
             settings::update_app_settings,
@@ -514,6 +536,13 @@ pub fn run() {
             usage_limits::consent::cli_credential_consent_get,
             usage_limits::consent::cli_credential_consent_set,
             usage_limits::consent::cli_credential_sources,
+            // 渠道额度 / 余额（设置渠道行、输入框限额卡片）。官方订阅额度只给桌面窗口：
+            // usage_limits_get 读 CLI 登录凭据（过同意检查），usage_limits_cached 只读缓存文件；
+            // channel_quota_* 用渠道自己保存的 key 查它所属服务商，进 web/dispatch.rs。
+            usage_limits::usage_limits_get,
+            usage_limits::usage_limits_cached,
+            channel_quota::channel_quota_services,
+            channel_quota::channel_quota_get,
             // plugin marketplace (Phase 3, plan §6)
             plugins::market::plugin_fetch_index,
             plugins::market::plugin_fetch_featured,
@@ -557,6 +586,12 @@ pub fn run() {
             mcp::probe::mcp_probe_plan,
             mcp::catalog::mcp_catalog,
             mcp::catalog::mcp_catalog_install,
+            // 「全部引擎」视图：跨引擎同步 / 添加 / 移除（只写用户级配置）；
+            // desktop-only — the web bridge does not dispatch these.
+            mcp::hub::mcp_hub_list,
+            mcp::hub::mcp_hub_plan,
+            mcp::hub::mcp_hub_apply,
+            mcp::hub::mcp_hub_remove,
             // skills hub (设置 → 能力扩展 → Skills)
             skills_hub::skills_hub_query,
             skills_hub::skills_hub_mutate,
@@ -636,6 +671,11 @@ pub fn run() {
             prompts::prompts_update,
             prompts::prompts_delete,
             prompts::prompts_move,
+            // 全局记忆文件（设置 → 提示词）；desktop-only — the web bridge does
+            // not dispatch these (they write files in the CLIs' own homes).
+            memory_files::memory_files_list,
+            memory_files::memory_file_read,
+            memory_files::memory_file_write,
             // On-demand directory grants (desktop-only — see grant_root).
             files::grant_scope,
             files::grant_root,
@@ -749,7 +789,11 @@ pub fn run() {
             cli_lifecycle::cli_version_status,
             cli_lifecycle::cli_update_plan,
             cli_lifecycle::cli_update,
+            cli_lifecycle::installs::cli_installations,
             // baidu tongji (Linux-native transport; rejected elsewhere)
+            // ccgui:// 深链接（只认主窗口，不进 web/dispatch.rs）
+            deep_link::deep_link_pending,
+            deep_link::deep_link_ack,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

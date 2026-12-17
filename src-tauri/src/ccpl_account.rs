@@ -99,6 +99,13 @@ fn read_account() -> Option<StoredAccount> {
     Some(account)
 }
 
+/// 渠道额度显示用：某个渠道的令牌是不是当前登录账号的令牌（是的话那一行显示账号的今日额度）。
+/// 只读一次本地账号文件，令牌不出这个闭包。
+pub(crate) fn account_token_check() -> impl Fn(&str) -> bool {
+    let token = read_account().map(|account| account.token.trim().to_string());
+    move |key: &str| token.as_deref().is_some_and(|token| token == key.trim())
+}
+
 fn write_account(account: &StoredAccount) -> Result<(), String> {
     let path = account_path();
     if let Some(dir) = path.parent() {
@@ -316,6 +323,20 @@ pub fn ccpl_logout() -> Result<(), String> {
     }
 }
 
+/// `ccgui://` 深链接的登录确认框用（deep_link.rs）：已经登录、且链接里的服务器地址或令牌和保存的
+/// 账号不同时，返回当前账号的地址和用户名，确认框据此提示「会替换当前账号」。只读本地账号文件。
+pub(crate) fn account_replaced_by(base_url: &str, token: &str) -> Option<(String, String)> {
+    let account = read_account()?;
+    replaces_account(&account, base_url, token).then(|| (account.base_url, account.username))
+}
+
+/// 地址按登录时同样的规则规整后再比（`/v1`、结尾的 `/` 不算不同）。
+fn replaces_account(account: &StoredAccount, base_url: &str, token: &str) -> bool {
+    let incoming = normalize_base_url(base_url)
+        .unwrap_or_else(|_| base_url.trim().trim_end_matches('/').to_string());
+    incoming != account.base_url || token.trim() != account.token
+}
+
 /// 账号页的用量统计（按 CLI × 模型），数据来自本机各 CLI 自己的会话日志
 /// （usage_stats，只读、只在本地）。产品决定：没登录账号就不给看，所以这里先查登录态。
 /// 只在用户打开 / 刷新账号页时调用，不启动插件那套后台定时扫描。
@@ -324,10 +345,53 @@ pub async fn account_usage_query(
     app: tauri::AppHandle,
     query: crate::usage_stats::QueryRequest,
 ) -> Result<crate::usage_stats::QueryResponse, String> {
-    if read_account().is_none() {
-        return Err(error_text(401, &Value::Null));
-    }
+    require_signed_in()?;
     crate::usage_stats::query_for_page(&app, query).await
+}
+
+/// 账号页「请求明细」：按时间倒序逐条列出本机日志里的模型响应，分页（每页最多 500 条）。
+/// 只读索引，不触发扫描（同页的 `account_usage_query` 负责增量扫描）。
+#[tauri::command]
+pub async fn account_usage_events(
+    query: crate::usage_stats::EventsRequest,
+) -> Result<crate::usage_stats::EventsPage, String> {
+    require_signed_in()?;
+    crate::usage_stats::events(query).await
+}
+
+/// 账号页「价格」：这些模型按哪条价格、什么单价算费用，以及当前价格表的来源和日期。
+#[tauri::command]
+pub async fn account_usage_prices(
+    models: Vec<String>,
+) -> Result<crate::usage_stats::ModelPrices, String> {
+    require_signed_in()?;
+    crate::usage_stats::model_prices(models).await
+}
+
+/// 账号页「更新价格」：下载 LiteLLM 公开价格表（只下载、不上传），失败时继续用当前价格表。
+/// 用户点按钮才调；按钮在请求期间禁用，所以不另设冷却。
+#[tauri::command]
+pub async fn account_usage_update_prices() -> Result<crate::usage_stats::PriceInfo, String> {
+    require_signed_in()?;
+    crate::usage_stats::update_prices().await
+}
+
+/// 账号页「重新扫描全部」：从头重读磁盘上的全部日志，给还留着日志的旧记录补上耗时；
+/// 已被 CLI 清掉日志的用量保留。用户点按钮才调，进度经 `usage-stats://scan-progress`。
+#[tauri::command]
+pub async fn account_usage_rescan(
+    app: tauri::AppHandle,
+) -> Result<crate::usage_stats::ScanSummary, String> {
+    require_signed_in()?;
+    crate::usage_stats::rescan(app).await
+}
+
+/// 本机用量统计只给登录了 ccpl 账号的用户看（产品决定）。
+fn require_signed_in() -> Result<(), String> {
+    match read_account() {
+        Some(_) => Ok(()),
+        None => Err(error_text(401, &Value::Null)),
+    }
 }
 
 #[cfg(test)]
@@ -409,5 +473,20 @@ mod tests {
         assert_eq!(username_from_me(&serde_json::json!({"username": "alice", "label": "laptop"})), "alice");
         assert_eq!(username_from_me(&serde_json::json!({"username": " ", "label": "laptop"})), "laptop");
         assert_eq!(username_from_me(&serde_json::json!({"hint": "sk-…"})), "");
+    }
+
+    #[test]
+    fn a_link_replaces_the_account_only_with_another_server_or_token() {
+        let account = StoredAccount {
+            base_url: "https://cc.example.com".into(),
+            username: "alice".into(),
+            token: "sk-ccpl-old".into(),
+            provider: String::new(),
+        };
+        assert!(!replaces_account(&account, "https://cc.example.com", "sk-ccpl-old"));
+        assert!(!replaces_account(&account, "https://cc.example.com/v1/", " sk-ccpl-old "));
+        assert!(replaces_account(&account, "https://cc.example.com", "sk-ccpl-new"));
+        assert!(replaces_account(&account, "https://other.example.com", "sk-ccpl-old"));
+        assert!(replaces_account(&account, "http://cc.example.com", "sk-ccpl-old"));
     }
 }

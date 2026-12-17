@@ -145,6 +145,12 @@ impl Store {
     pub(crate) fn persist(&self, provider: ProviderId, good: &GoodData) {
         self.disk.lock().put(provider.as_str(), good.clone());
     }
+
+    /// The last good data, as persisted: the on-disk copy, kept current by
+    /// every [`Store::persist`]. Touches neither credentials nor the network.
+    pub(crate) fn last_good(&self, provider: ProviderId) -> Option<GoodData> {
+        self.disk.lock().get(provider.as_str())
+    }
 }
 
 #[derive(Serialize, Deserialize)]

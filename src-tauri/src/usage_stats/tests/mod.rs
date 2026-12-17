@@ -7,6 +7,7 @@ mod query;
 mod real_machine;
 mod scan;
 mod sources;
+mod store;
 
 use super::parsers::{FileParser, ParseCtx};
 use super::sources::SourceSpec;
@@ -123,6 +124,34 @@ pub(super) fn claude_line(
     .to_string()
 }
 
+/// A `type:"user"` line (prompt, or tool results when `tool_result`), with
+/// the key order Claude Code writes and a `toolUseResult` carrying nested
+/// timestamps and usage that must not be read as the line's own.
+pub(super) fn claude_user(ts: &str, tool_result: bool, sidechain: bool) -> String {
+    let content = if tool_result {
+        json!([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "file text"}])
+    } else {
+        json!("please do the thing")
+    };
+    format!(
+        r#"{{"parentUuid":"p","isSidechain":{sidechain},"type":"user","message":{{"role":"user","content":{content}}},"uuid":"u-{ts}","timestamp":"{ts}","toolUseResult":{{"timestamp":"2020-01-01T00:00:00Z","usage":{{"output_tokens":5}}}},"cwd":"/work/alpha","sessionId":"sess-1"}}"#
+    )
+}
+
+/// An `attachment` line (hook output, file mention, reminder).
+pub(super) fn claude_attachment(ts: &str) -> String {
+    json!({"type": "attachment", "timestamp": ts, "uuid": format!("att-{ts}"),
+           "attachment": {"type": "hook_output", "text": "ok"}, "sessionId": "sess-1"})
+    .to_string()
+}
+
+/// Mark a Claude line as part of a sidechain (subagent) conversation.
+pub(super) fn sidechain(line: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+    value["isSidechain"] = json!(true);
+    value.to_string()
+}
+
 pub(super) fn codex_meta(id: &str, cwd: &str, forked_from: Option<&str>) -> String {
     let mut payload = json!({"id": id, "cwd": cwd, "base_instructions": "x".repeat(2000)});
     if let Some(parent) = forked_from {
@@ -133,7 +162,11 @@ pub(super) fn codex_meta(id: &str, cwd: &str, forked_from: Option<&str>) -> Stri
 }
 
 pub(super) fn codex_turn(model: &str) -> String {
-    json!({"timestamp": "2026-10-27T10:00:01.000Z", "type": "turn_context",
+    codex_turn_at("2026-10-27T10:00:01.000Z", model)
+}
+
+pub(super) fn codex_turn_at(ts: &str, model: &str) -> String {
+    json!({"timestamp": ts, "type": "turn_context",
            "payload": {"model": model, "cwd": "/work/codex"}})
     .to_string()
 }

@@ -10,7 +10,8 @@
 //!   computer-use 时用的字段相同）；其余引擎不开放，界面说明原因；
 //! - 只新增不覆盖：同名服务已存在就报冲突，原条目不动；
 //! - 与启停共用 WRITE_LOCK；JSON 保留键序，TOML 用 toml_edit 保留注释与
-//!   无关字段，经 `settings::atomic_write` 原子替换；
+//!   无关字段，经 `settings::atomic_write` 原子替换；写入函数与「全部引擎」视图
+//!   共用 `hub::write`，某个文件第一次被本应用改写前先备份原文件；
 //! - 版本写死，不跟 latest 漂移；添加时不运行任何命令。Windows 上 `npx` 是
 //!   `.cmd` 脚本，CLI 不能直接启动，按 Claude Code 文档的写法包一层 `cmd /c`。
 
@@ -247,59 +248,14 @@ fn codex_server_args(document: &DocumentMut, name: &str) -> Option<Vec<String>> 
 }
 
 /// 在 Claude 用户级配置里新增一个服务；同名已存在报冲突，文件不存在报 not_found。
+/// 与「全部引擎」视图的添加 / 同步共用 `hub::write`（只新增不覆盖、首次改写前备份）。
 fn install_claude(path: &Path, item: &CatalogItem, windows: bool) -> Result<(), McpError> {
-    if !path.is_file() {
-        return Err(McpError::not_found(format!(
-            "{} does not exist; start Claude Code once so it creates its config",
-            path.display()
-        )));
-    }
-    let raw = read_text(path)?;
-    let mut root = parse_json(&raw, &path.to_string_lossy())?;
-    let object = root
-        .as_object_mut()
-        .ok_or_else(|| McpError::format("root of .claude.json is not an object; nothing written"))?;
-    let servers = object
-        .entry("mcpServers")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| McpError::format("mcpServers is not an object; nothing written"))?;
-    if servers.contains_key(item.id) {
-        return Err(McpError::conflict(format!(
-            "an MCP server named \"{}\" already exists; it was left unchanged",
-            item.id
-        )));
-    }
-    servers.insert(item.id.to_string(), claude_entry(item, windows));
-    let mut text = serde_json::to_string_pretty(&root)
-        .map_err(|error| McpError::internal(error.to_string()))?;
-    text.push('\n');
-    crate::settings::atomic_write(path, &text).map_err(McpError::internal)
+    super::hub::write::insert_claude_server(path, item.id, claude_entry(item, windows))
 }
 
 /// 在 Codex 用户级 config.toml 里新增一张 `[mcp_servers.<name>]`；文件不存在就新建。
 fn install_codex(path: &Path, item: &CatalogItem, windows: bool) -> Result<(), McpError> {
-    let mut document = codex_document(path)?;
-    if !document.contains_key("mcp_servers") {
-        let mut servers = toml_edit::Table::new();
-        servers.set_implicit(true);
-        document.insert("mcp_servers", toml_edit::Item::Table(servers));
-    }
-    let servers = document
-        .get_mut("mcp_servers")
-        .and_then(|item| item.as_table_like_mut())
-        .ok_or_else(|| McpError::format("mcp_servers is not a table; nothing written"))?;
-    if servers.contains_key(item.id) {
-        return Err(McpError::conflict(format!(
-            "an MCP server named \"{}\" already exists; it was left unchanged",
-            item.id
-        )));
-    }
-    servers.insert(item.id, toml_edit::Item::Table(codex_table(item, windows)));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| McpError::from_io(error, parent))?;
-    }
-    crate::settings::atomic_write(path, &document.to_string()).map_err(McpError::internal)
+    super::hub::write::insert_codex_server(path, item.id, codex_table(item, windows))
 }
 
 /// 一个条目对一个目标来源的状态。

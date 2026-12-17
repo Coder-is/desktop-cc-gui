@@ -23,6 +23,7 @@ import { ComposerSlotExtras } from "@/features/plugins/boundary/composer-slot-ex
 import { COMPOSER_DRAFT_TOPIC, pluginBus } from "@/features/plugins/runtime/events";
 import { USAGE_PART_LABEL_KEYS, usageBreakdown } from "./usage-breakdown";
 import { useComposerFileDrop } from "./use-composer-file-drop";
+import { useSessionQuota } from "@/features/quota/use-session-quota";
 import {
   hasPendingUserInput,
   setAutoCompactEnabled,
@@ -264,6 +265,13 @@ function FooterStatusBar({
   const refreshSessionUsage = useChatStore((s) => s.refreshSessionUsage);
   const wide = useChatStore((s) => s.wideLayout);
   const [refreshing, setRefreshing] = useState(false);
+  // The limits card's plan section: the session's engine + channel quota,
+  // looked up only when the popover opens (features/quota).
+  const quota = useSessionQuota(active);
+  const loadQuota = quota.load;
+  const handleLimitsOpen = useCallback(() => {
+    void loadQuota(false);
+  }, [loadQuota]);
 
   // 压缩/刷新按本格子的会话 key 发出：分屏时不能再落到全局 active 上。
   const sessionKeyValue = active
@@ -398,13 +406,14 @@ function FooterStatusBar({
     if (!active || refreshing) return;
     setRefreshing(true);
     try {
-      await refreshSessionUsage(sessionKeyValue);
+      // The card's refresh also re-reads the plan quota shown under it.
+      await Promise.all([refreshSessionUsage(sessionKeyValue), loadQuota(true)]);
     } finally {
       // No minimum-visible-busy delay here: the refresh button's feedback
       // finishes the spin lap (and checks) on its own.
       setRefreshing(false);
     }
-  }, [active, refreshing, refreshSessionUsage, sessionKeyValue]);
+  }, [active, loadQuota, refreshing, refreshSessionUsage, sessionKeyValue]);
 
   const visibleWorkspaces = useMemo(
     () => {
@@ -462,6 +471,11 @@ function FooterStatusBar({
         autoCompactDisabled={!sessionKeyValue}
         onAutoCompactEnabledChange={(enabled) => setAutoCompactEnabled(sessionKeyValue, enabled)}
         onAutoCompactThresholdChange={(threshold) => setAutoCompactThreshold(sessionKeyValue, threshold)}
+        planTitle={quota.card.title}
+        planName={quota.card.plan}
+        planNote={quota.card.note}
+        planLimits={quota.card.limits}
+        onLimitsOpen={handleLimitsOpen}
       />
     </div>
   );

@@ -11,9 +11,18 @@
 //! absent). A forked/branched session copies these entries verbatim, so the
 //! copy upserts onto the original instead of double counting. The 8-hex
 //! entry id alone is too short to be globally unique across sessions.
+//!
+//! Duration: both CLIs stamp `message.timestamp` (epoch ms) when the
+//! assistant message is created, just before the provider request goes out,
+//! and write the entry — `timestamp`, ISO — once the message has finished
+//! streaming (`message_end`). Entry time − message time is the request's
+//! duration; a retried request reuses the first attempt's message, so the
+//! back-off is included. Forks and branches copy entries verbatim, so the
+//! copy measures the same. Either stamp missing → no duration.
 
 use super::{clean, de_count, de_opt_count, de_opt_string, model_or_unknown, UsageEvent};
 use crate::usage_stats::time::{epoch_ms_from_number, parse_iso_ms};
+use crate::usage_stats::timing::duration_between;
 use crate::usage_stats::types::{Engine, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -135,12 +144,17 @@ impl PiParser {
         if tokens.is_zero() {
             return None;
         }
-        let ts_ms = match message.timestamp.as_ref() {
+        let message_ms = match message.timestamp.as_ref() {
             Some(Value::Number(n)) => n.as_f64().and_then(epoch_ms_from_number),
             Some(Value::String(text)) => parse_iso_ms(text),
             _ => None,
-        }
-        .or_else(|| line.timestamp.as_deref().and_then(parse_iso_ms))?;
+        };
+        let entry_ms = line.timestamp.as_deref().and_then(parse_iso_ms);
+        let ts_ms = message_ms.or(entry_ms)?;
+        let duration_ms = match (message_ms, entry_ms) {
+            (Some(start), Some(end)) => duration_between(start, end),
+            _ => None,
+        };
         let id = message.response_id.or(line.id)?;
         Some(UsageEvent {
             key: format!("{}:{ts_ms}:{id}", self.engine),
@@ -150,6 +164,7 @@ impl PiParser {
             project: self.state.cwd.clone(),
             session_id: self.state.session_id.clone(),
             tokens,
+            duration_ms,
         })
     }
 }

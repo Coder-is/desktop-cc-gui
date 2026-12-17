@@ -26,9 +26,14 @@ export interface CredentialSource {
   host: string;
 }
 
+/** Who asked: a plugin's limits lookup, or CC GUI's own quota display
+ *  (settings channel rows, composer limits card). Only the prompt's
+ *  explanation differs. */
+export type CredentialConsentOrigin = "plugin" | "host";
+
 let pending: ((ok: boolean) => void) | null = null;
 /** Stable snapshot for useSyncExternalStore (a new object only on change). */
-let snapshot: { sources: CredentialSource[] } | null = null;
+let snapshot: { sources: CredentialSource[]; origin: CredentialConsentOrigin } | null = null;
 const listeners = new Set<() => void>();
 /** Grant/revoke observers (the detail page's state line). */
 const changeListeners = new Set<(granted: boolean) => void>();
@@ -54,7 +59,10 @@ export function subscribeCredentialConsentChange(cb: (granted: boolean) => void)
   return () => changeListeners.delete(cb);
 }
 
-export function currentCredentialConsent(): { sources: CredentialSource[] } | null {
+export function currentCredentialConsent(): {
+  sources: CredentialSource[];
+  origin: CredentialConsentOrigin;
+} | null {
   return snapshot;
 }
 
@@ -82,29 +90,31 @@ export async function setCredentialConsent(granted: boolean): Promise<void> {
   for (const cb of changeListeners) cb(granted);
 }
 
-async function askAndGrant(): Promise<boolean> {
+async function askAndGrant(origin: CredentialConsentOrigin): Promise<boolean> {
   if (declined) return false;
   // An earlier prompt in the chain may have granted already.
   if (await getCredentialConsent()) return true;
-  return promptAndGrant();
+  return promptAndGrant(origin);
 }
 
-/** Explicit "allow" from the plugin detail page: the same prompt, so the
- *  user always sees which stores are read before granting. */
-export function requestCredentialConsent(): Promise<boolean> {
+/** Explicit "allow" (plugin detail page, a quota row's own button): the same
+ *  prompt, so the user always sees which stores are read before granting. */
+export function requestCredentialConsent(
+  origin: CredentialConsentOrigin = "plugin",
+): Promise<boolean> {
   // A prompt queued ahead of this one may already have granted.
   const asked = chain
     .catch(() => false)
-    .then(async () => (await getCredentialConsent()) || promptAndGrant());
+    .then(async () => (await getCredentialConsent()) || promptAndGrant(origin));
   chain = asked;
   return asked;
 }
 
-async function promptAndGrant(): Promise<boolean> {
+async function promptAndGrant(origin: CredentialConsentOrigin): Promise<boolean> {
   const sources = await getCredentialSources();
   const ok = await new Promise<boolean>((resolve) => {
     pending = resolve;
-    snapshot = { sources };
+    snapshot = { sources, origin };
     emit();
   });
   if (!ok) {
@@ -118,10 +128,13 @@ async function promptAndGrant(): Promise<boolean> {
 /** Run `op`; when the backend refuses for missing consent, ask the desktop
  *  user once and retry. Any other error, a declined prompt or a failed
  *  persist rethrows the original error unchanged. */
-export function withCredentialConsent<T>(op: () => Promise<T>): Promise<T> {
+export function withCredentialConsent<T>(
+  op: () => Promise<T>,
+  origin: CredentialConsentOrigin = "plugin",
+): Promise<T> {
   return op().catch(async (e) => {
     if (isWeb || !errorText(e).startsWith(CONSENT_PREFIX)) throw e;
-    const asked = chain.catch(() => false).then(askAndGrant);
+    const asked = chain.catch(() => false).then(() => askAndGrant(origin));
     chain = asked;
     const granted = await asked.catch(() => false);
     if (!granted) throw e;

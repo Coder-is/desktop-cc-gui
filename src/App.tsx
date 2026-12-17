@@ -28,6 +28,7 @@ import { WEB_ACCESS_AUTO_START_KEY } from "@/features/settings/web-access-keys";
 import { NativeTitleTooltip } from "@/components/base/tooltip/native-title-tooltip";
 import { syncCcplChannels } from "@/features/settings/ccplChannels";
 import { CliLifecycleDialogHost } from "@/features/settings/CliLifecycleDialogHost";
+import { DeepLinkHost } from "@/features/deep-link/DeepLinkHost";
 import { checkCliVersionsAfterStartup } from "@/features/settings/cliLifecycle";
 import { useChatStore } from "@/features/chat/store";
 
@@ -179,6 +180,9 @@ function MainApp() {
       {/* CLI install / update dialog opened from the composer menu, the
           first-run banner and the session error banner. */}
       {!isWeb && <CliLifecycleDialogHost />}
+      {/* ccgui:// links opened in a browser: one confirmation at a time;
+          the queue lives in the desktop backend, web clients never see it. */}
+      {!isWeb && <DeepLinkHost />}
       <ShortcutsGuideModal />
       <PetRuntime />
     </LazyMotion>

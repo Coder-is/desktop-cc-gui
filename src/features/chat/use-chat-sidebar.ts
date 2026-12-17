@@ -17,7 +17,8 @@ import { recentPointerAnchor } from "@/lib/pointer-anchor";
 import { parseDraftSessionKey, sessionKey, useChatStore, sortedWorkspaceGroups } from "./store";
 import { parseNativeKey } from "./store/session-links";
 import { engineName } from "./store/engine-handoff";
-import { claudeResumeCommand } from "./claude-resume-command";
+import { resumeCommand } from "./session-kit/resume-command";
+import { copySessionTranscript, exportSessionMarkdown } from "./session-kit/session-export";
 import { dismissCenterSurfaces } from "./center-surfaces";
 import { focusComposerWhenVisible } from "./focus-composer";
 import { relativeTime } from "./time";
@@ -393,13 +394,28 @@ export function useChatSidebar({
           void pinSession(session.engine, session.sessionId, !session.pinned);
         } else if (action === "rename") {
           setDialog({ kind: "rename", session });
-        } else if (action === "copyClaudeResume") {
-          const command = claudeResumeCommand(session.engine, session.sessionId);
+        } else if (action === "copyResume") {
+          const command = resumeCommand(session.engine, session.sessionId);
           if (command) {
             void copyText(command).then((copied) => {
-              if (!copied) useChatStore.setState({ actionError: t("chat.copyClaudeResumeFailed") });
+              if (!copied) useChatStore.setState({ actionError: t("sessionKit.copyResumeFailed") });
             });
           }
+        } else if (action === "copyTranscript") {
+          void copySessionTranscript(session, t).then(
+            (copied) => {
+              if (!copied) useChatStore.setState({ actionError: t("sessionKit.copyTranscriptFailed") });
+            },
+            (error: unknown) => {
+              useChatStore.setState({ actionError: t("sessionKit.loadFailed", { error: errorText(error) }) });
+            },
+          );
+        } else if (action === "exportMarkdown") {
+          // Desktop only: web access has no save dialog (the file would land on the host).
+          if (isWeb) return;
+          void exportSessionMarkdown(session, t).catch((error: unknown) => {
+            useChatStore.setState({ actionError: t("sessionKit.exportFailed", { error: errorText(error) }) });
+          });
         } else if (action === "copyPath") {
           void copyText(sessionFileLocation(session));
         } else if (action === "reveal") {

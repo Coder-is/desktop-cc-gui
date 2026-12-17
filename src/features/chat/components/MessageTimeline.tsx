@@ -1342,6 +1342,14 @@ export const MessageTimeline = memo(function MessageTimeline({
         navigationLabel={t("chat.anchorNavigation")}
         getFallbackTitle={(index) => t("chat.anchorUserTitle", { index: index + 1 })}
         onScrollToAnchor={handleScrollToAnchor}
+        formatStats={(anchor) =>
+          anchor.steps
+            ? [
+                t("sessionKit.anchorSteps", { count: anchor.steps }),
+                ...(anchor.failures ? [t("sessionKit.failures", { count: anchor.failures })] : []),
+              ].join(" · ")
+            : null
+        }
       />
       <ScrollControl scrollRef={scrollRef} onJump={scrollToEdge} />
       {searchOpen && (

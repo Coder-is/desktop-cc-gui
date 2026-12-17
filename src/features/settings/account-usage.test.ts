@@ -2,18 +2,31 @@ import { describe, expect, it } from "vitest";
 import type { AccountUsageRow } from "@/lib/ipc";
 import {
   addDays,
-  groupByEngine,
+  averageSpeed,
+  cacheHitRate,
+  dailyValues,
+  enginesWithData,
+  filterRows,
+  folderName,
+  groupByModel,
+  groupByProject,
   heatmapWeeks,
   initials,
+  modelsWithData,
+  money,
   monthLabels,
-  folderName,
+  outputSpeed,
   peakHour,
-  usageInsights,
+  perMillion,
   quotaUsage,
-  untilQuotaReset,
+  rangeStart,
   summarize,
+  totalsOf,
+  untilQuotaReset,
+  usageInsights,
   weeklyTotals,
 } from "./account-usage";
+import { responseTime } from "./useUsageFormat";
 
 function row(bucket: string, engine: string, model: string, tokens: number, cost: number | null = null): AccountUsageRow {
   return {
@@ -39,23 +52,89 @@ describe("addDays", () => {
   });
 });
 
+describe("filters", () => {
+  const rows = [
+    row("2026-11-22", "claude", "claude-opus-5-5", 300, 1),
+    row("2026-11-20", "claude", "claude-sonnet-5-5", 100),
+    row("2026-11-10", "codex", "gpt-6.2", 500, 2),
+    { ...row("2026-11-22", "pi", "deepseek-v4", 0), requests: 0 },
+  ];
+
+  it("maps each range to its first day; all history has none", () => {
+    expect(rangeStart("today", "2026-11-22")).toBe("2026-11-22");
+    expect(rangeStart("7d", "2026-11-22")).toBe("2026-11-16");
+    expect(rangeStart("30d", "2026-11-22")).toBe("2026-10-24");
+    expect(rangeStart("all", "2026-11-22")).toBeNull();
+  });
+
+  it("narrows by engine, model and first day together", () => {
+    expect(filterRows(rows, { engine: "claude", model: null, fromDay: null })).toHaveLength(2);
+    expect(filterRows(rows, { engine: null, model: "gpt-6.2", fromDay: null })).toHaveLength(1);
+    expect(filterRows(rows, { engine: null, model: null, fromDay: "2026-11-16" })).toHaveLength(3);
+    expect(filterRows(rows, { engine: "claude", model: "claude-opus-5-5", fromDay: "2026-11-21" })).toHaveLength(1);
+    expect(filterRows(rows, { engine: "codex", model: "claude-opus-5-5", fromDay: null })).toHaveLength(0);
+  });
+
+  it("offers only engines and models that served requests", () => {
+    expect(enginesWithData(rows)).toEqual(["claude", "codex"]);
+    expect(enginesWithData([...rows, row("2026-11-22", "kimi", "k2", 1)])).toEqual(["claude", "codex", "kimi"]);
+    expect(modelsWithData(rows)).toEqual(["gpt-6.2", "claude-opus-5-5", "claude-sonnet-5-5"]);
+  });
+});
+
+describe("totals", () => {
+  it("adds every token kind, counts unpriced requests and keeps the cost of the priced ones", () => {
+    const rows: AccountUsageRow[] = [
+      { ...row("2026-11-22", "claude", "opus", 100, 0.5), output: 50, cacheRead: 300, cacheWrite: 100, requests: 3 },
+      { ...row("2026-11-22", "codex", "x", 20), reasoning: 5, output: 10, requests: 2 },
+    ];
+    const totals = totalsOf(rows);
+    expect(totals).toMatchObject({ requests: 5, tokens: 580, input: 120, output: 60, cacheRead: 300, cacheWrite: 100, reasoning: 5 });
+    expect(totals.cost).toBe(0.5);
+    expect(totals.unpricedRequests).toBe(2);
+    // read / (input + read + write) = 300 / 520
+    expect(cacheHitRate(totals)).toBeCloseTo(300 / 520);
+  });
+
+  it("reports an unknown cost as null rather than $0, and no cache rate without prompts", () => {
+    expect(totalsOf([row("2026-11-22", "codex", "x", 10, null)]).cost).toBeNull();
+    expect(totalsOf([]).cost).toBeNull();
+    expect(cacheHitRate(totalsOf([]))).toBeNull();
+  });
+
+  it("averages speed over the timed requests only", () => {
+    const rows: AccountUsageRow[] = [
+      { ...row("2026-11-22", "claude", "opus", 1), output: 900, timedRequests: 2, timedOutput: 600, timedMs: 10_000 },
+      { ...row("2026-11-22", "claude", "opus", 1), output: 40, timedRequests: 1, timedOutput: 200, timedMs: 2_000 },
+      // Rows from a query without timing count as untimed.
+      { ...row("2026-11-21", "codex", "gpt", 1), output: 5000 },
+    ];
+    const totals = totalsOf(rows);
+    expect(totals.timedRequests).toBe(3);
+    expect(averageSpeed(totals)).toBeCloseTo((800 * 1000) / 12_000);
+    expect(averageSpeed(totalsOf([row("2026-11-22", "claude", "opus", 1)]))).toBeNull();
+  });
+
+  it("shows a response's speed only from 1 s and 50 output tokens on", () => {
+    expect(outputSpeed(200, 4_000)).toBe(50);
+    expect(outputSpeed(50, 1_000)).toBe(50);
+    expect(outputSpeed(500, 999)).toBeNull();
+    expect(outputSpeed(49, 9_000)).toBeNull();
+    // Scanned before durations were kept.
+    expect(outputSpeed(500, null)).toBeNull();
+    expect(outputSpeed(500, undefined)).toBeNull();
+  });
+});
+
 describe("summarize", () => {
   const today = "2026-11-22";
-  it("adds all token kinds per day and finds today, total and peak", () => {
+  it("finds the peak day", () => {
     const rows = [
       { ...row("2026-11-22", "claude", "opus", 100, 0.5), output: 50, cacheRead: 25, cacheWrite: 5 },
       row("2026-11-22", "codex", "gpt", 20, null),
       row("2026-11-20", "claude", "opus", 1000, 2),
     ];
-    const s = summarize(rows, today);
-    expect(s.todayTokens).toBe(200);
-    expect(s.todayCost).toBe(0.5);
-    expect(s.totalTokens).toBe(1200);
-    expect(s.peak).toEqual({ day: "2026-11-20", tokens: 1000 });
-  });
-
-  it("reports an unknown cost as null rather than $0", () => {
-    expect(summarize([row(today, "codex", "x", 10, null)], today).todayCost).toBeNull();
+    expect(summarize(rows, today).peak).toEqual({ day: "2026-11-20", tokens: 1000 });
   });
 
   it("counts streaks; the current one may end yesterday before today's first use", () => {
@@ -68,39 +147,13 @@ describe("summarize", () => {
   });
 });
 
-describe("groupByEngine", () => {
-  const rows = [
-    row("2026-11-22", "claude", "claude-opus-5-5", 300, 1),
-    row("2026-11-22", "claude", "claude-sonnet-5-5", 100, null),
-    row("2026-11-21", "claude", "claude-opus-5-5", 50, 0.2),
-    row("2026-11-22", "codex", "gpt-6.2", 500, 2),
-  ];
-
-  it("groups by CLI then model, heaviest first", () => {
-    const all = groupByEngine(rows, null);
-    expect(all.map((e) => [e.engine, e.tokens])).toEqual([
-      ["codex", 500],
-      ["claude", 450],
-    ]);
-    expect(all[1].models.map((m) => [m.model, m.tokens, m.cost])).toEqual([
-      ["claude-opus-5-5", 350, 1.2],
-      ["claude-sonnet-5-5", 100, null],
-    ]);
-  });
-
-  it("filters by the range start day", () => {
-    const today = groupByEngine(rows, "2026-11-22");
-    expect(today.find((e) => e.engine === "claude")?.tokens).toBe(400);
-  });
-});
-
 describe("heatmap", () => {
   it("ends with the week holding today, Sunday-first, future days blank", () => {
     // 2026-11-22 is a Sunday.
     const grid = heatmapWeeks(new Map([["2026-11-22", 10]]), "2026-11-22", 2);
     expect(grid).toHaveLength(2);
     expect(grid[0][0].day).toBe("2026-11-15");
-    expect(grid[1][0]).toMatchObject({ day: "2026-11-22", tokens: 10, level: 4, future: false });
+    expect(grid[1][0]).toMatchObject({ day: "2026-11-22", value: 10, level: 4, future: false });
     expect(grid[1][1]).toMatchObject({ day: "2026-11-23", future: true, level: 0 });
   });
 
@@ -117,8 +170,75 @@ describe("heatmap", () => {
 
   it("sums weeks and labels a column where a new month starts", () => {
     const grid = heatmapWeeks(new Map([["2026-11-02", 5], ["2026-11-03", 7]]), "2026-11-08", 2);
-    expect(weeklyTotals(grid).map((w) => w.tokens)).toEqual([12, 0]);
+    expect(weeklyTotals(grid).map((w) => w.value)).toEqual([12, 0]);
     expect(monthLabels(grid)).toEqual([11, null]);
+  });
+
+  it("reads each day by the chosen metric", () => {
+    const rows = [
+      { ...row("2026-11-20", "claude", "opus", 100, 0.5), requests: 3, output: 20 },
+      { ...row("2026-11-20", "codex", "gpt", 10, null), requests: 1 },
+      { ...row("2026-11-21", "claude", "opus", 1, 2), requests: 9 },
+    ];
+    expect([...dailyValues(rows, "tokens")]).toEqual([["2026-11-20", 130], ["2026-11-21", 1]]);
+    expect([...dailyValues(rows, "requests")]).toEqual([["2026-11-20", 4], ["2026-11-21", 9]]);
+    expect([...dailyValues(rows, "cost")]).toEqual([["2026-11-20", 0.5], ["2026-11-21", 2]]);
+    // The busiest day differs by metric: the grid levels follow it.
+    const byRequests = heatmapWeeks(dailyValues(rows, "requests"), "2026-11-21", 1)[0];
+    const byTokens = heatmapWeeks(dailyValues(rows, "tokens"), "2026-11-21", 1)[0];
+    expect(byRequests.find((c) => c.day === "2026-11-21")?.level).toBe(4);
+    expect(byTokens.find((c) => c.day === "2026-11-20")?.level).toBe(4);
+  });
+});
+
+describe("groups", () => {
+  const rows: AccountUsageRow[] = [
+    { ...row("2026-11-22", "claude", "claude-opus-5-5", 300, 1), project: "D:\\work\\ccpl", cacheRead: 600, requests: 2 },
+    { ...row("2026-11-21", "claude", "claude-opus-5-5", 100, 0.5), project: "/home/me/api", requests: 1 },
+    { ...row("2026-11-22", "pi", "claude-opus-5-5", 50, null), project: "/home/me/api" },
+    { ...row("2026-11-22", "codex", "gpt-6.2", 2000, null), project: null, requests: 4 },
+    { ...row("2026-11-22", "codex", "gpt-6.2", 0, null), requests: 0 },
+  ];
+
+  it("folds days and projects into engine × model rows, most tokens first", () => {
+    const models = groupByModel(rows);
+    expect(models.map((g) => [g.engine, g.model, g.requests, g.tokens, g.cost])).toEqual([
+      ["codex", "gpt-6.2", 4, 2000, null],
+      ["claude", "claude-opus-5-5", 3, 1000, 1.5],
+      ["pi", "claude-opus-5-5", 1, 50, null],
+    ]);
+    expect(cacheHitRate(models[1])).toBeCloseTo(600 / 1000);
+  });
+
+  it("folds models into project rows; logs without a project stay one row", () => {
+    const projects = groupByProject(rows);
+    expect(projects.map((g) => [g.project, g.requests, g.tokens, g.cost])).toEqual([
+      [null, 4, 2000, null],
+      ["D:\\work\\ccpl", 2, 900, 1],
+      ["/home/me/api", 2, 150, 0.5],
+    ]);
+  });
+});
+
+describe("formatting", () => {
+  it("keeps four decimals only for small per-request amounts", () => {
+    expect(money(null)).toBe("—");
+    expect(money(12.345)).toBe("$12.35");
+    expect(money(0.084, true)).toBe("$0.0840");
+    expect(money(1.5, true)).toBe("$1.50");
+  });
+
+  it("shows unit prices per million tokens", () => {
+    expect(perMillion(0.000005)).toBe("$5.00");
+    expect(perMillion(5e-7)).toBe("$0.50");
+    expect(perMillion(null)).toBe("—");
+  });
+
+  it("writes today's responses as a clock time and older ones with their date", () => {
+    const now = new Date(2026, 11, 17, 15, 0, 0);
+    expect(responseTime(new Date(2026, 11, 17, 14, 58, 6).getTime(), now)).toBe("14:58:06");
+    expect(responseTime(new Date(2026, 11, 15, 9, 5, 0).getTime(), now)).toBe("12-15 09:05");
+    expect(responseTime(new Date(2025, 0, 2, 9, 5, 0).getTime(), now)).toBe("2025-01-02 09:05");
   });
 });
 
@@ -158,7 +278,7 @@ describe("quota reset and usage", () => {
 });
 
 describe("insights", () => {
-  it("finds the top CLI, model and project with their shares, and the cache hit rate", () => {
+  it("finds the top CLI, model and project with their shares", () => {
     const rows = [
       { ...row("2026-11-20", "claude", "claude-opus-5-5", 600), project: "D:\\work\\ccpl", cacheRead: 300, cacheWrite: 100 },
       { ...row("2026-11-21", "codex", "gpt-6.2", 400), project: "/home/me/api" },
@@ -168,14 +288,12 @@ describe("insights", () => {
     expect(insights.topEngine).toEqual({ engine: "claude", share: 1000 / 1400 });
     expect(insights.topModel).toEqual({ engine: "claude", model: "claude-opus-5-5", share: 1000 / 1400 });
     expect(insights.topProject?.path).toBe("D:\\work\\ccpl");
-    // prompt = (600+300+100) + 400 = 1400, cached = 300.
-    expect(insights.cacheHitRate).toBeCloseTo(300 / 1400);
     expect(folderName("D:\\work\\ccpl")).toBe("ccpl");
     expect(folderName("/home/me/api/")).toBe("api");
   });
 
   it("has nothing to say without usage", () => {
-    expect(usageInsights([])).toEqual({ topEngine: null, topModel: null, topProject: null, cacheHitRate: null });
+    expect(usageInsights([])).toEqual({ topEngine: null, topModel: null, topProject: null });
     expect(peakHour([])).toBeNull();
   });
 

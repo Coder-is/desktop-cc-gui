@@ -33,6 +33,9 @@ use crate::engine::{command_for_binary, resolve};
 use crate::event_sink::{BroadcastEmit, EventSink, CLI_UPDATE_PROGRESS_EVENT};
 use crate::AppState;
 
+/// Every copy of a CLI on the machine (设置 → CLI 管理 overview page).
+pub mod installs;
+
 const CLI_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(420);
 /// Bytes of installer output quoted back in a failure error.
@@ -275,21 +278,37 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
     let settings = crate::settings::read_settings().unwrap_or_default();
     let bin = crate::engine::engine_bin(&settings, &engine);
     let kind = update_kind(&engine, &bin);
-    // An engine with no install / update action shows its local version only:
-    // an "update available" it could not act on would just nag.
-    let package = kind.and(npm_package(&engine).or_else(|| installer_package(&engine)));
     // Local probe and registry probe are independent — run them concurrently
     // so the header waits on the slower of the two, not the sum. Both
     // channels ask the release servers directly (no `npm view` process).
-    let (local, latest) = tokio::join!(probe_local_version(&bin), async {
-        if kind == Some("download") {
-            return crate::cli_download::latest_version(&engine).await;
-        }
-        match package {
-            Some(package) => probe_latest_version(package).await,
-            None => None,
-        }
-    });
+    let (local, latest) = tokio::join!(
+        probe_local_version(&bin),
+        latest_version_for(&engine, kind)
+    );
+    Ok(version_status(engine, kind, local, latest))
+}
+
+/// Newest release on the channel the install / update button acts through.
+/// An engine with no install / update action gets none: an "update
+/// available" it could not act on would just nag.
+async fn latest_version_for(engine: &str, kind: Option<&'static str>) -> Option<String> {
+    if kind == Some("download") {
+        return crate::cli_download::latest_version(engine).await;
+    }
+    match kind.and(npm_package(engine).or_else(|| installer_package(engine))) {
+        Some(package) => probe_latest_version(package).await,
+        None => None,
+    }
+}
+
+/// The header's status from a local probe and the channel's newest release
+/// (shared with the CLI 管理 overview, installs.rs).
+fn version_status(
+    engine: String,
+    kind: Option<&'static str>,
+    local: CliProbe,
+    latest: Option<String>,
+) -> CliVersionStatus {
     let update_available = match (
         local.version.as_deref().and_then(parse_version),
         latest.as_deref().and_then(parse_version),
@@ -297,14 +316,14 @@ pub async fn cli_version_status(engine: String) -> Result<CliVersionStatus, Stri
         (Some(local), Some(latest)) => latest > local,
         _ => false,
     };
-    Ok(CliVersionStatus {
+    CliVersionStatus {
         update_kind: kind,
         engine,
         installed: local.installed,
         local_version: local.version,
         latest_version: latest,
         update_available,
-    })
+    }
 }
 
 /// Execution plan of a one-click install / update: same argv the run uses, so

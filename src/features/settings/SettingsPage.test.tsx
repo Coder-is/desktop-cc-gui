@@ -27,6 +27,7 @@ vi.mock("@/lib/ipc", () => ({
 
 import { settingsRegistry } from "@ccgui/plugin-sdk";
 import i18n from "@/lib/i18n";
+import { CLI_NAV_ORDER_KEY } from "@/lib/cli-nav-order";
 import { useChatStore } from "@/features/chat/store";
 import { usePluginsStore } from "@/features/plugins/manager/usePlugins";
 import SettingsPage from "./SettingsPage";
@@ -249,8 +250,12 @@ describe("SettingsPage CLI rail", () => {
     expect(labels).toContain("Qoder CLI");
     expect(labels).toContain("Antigravity CLI");
 
-    // Main rail holds only the installed+enabled CLI.
-    expect(itemsUnder("settings.cliManage")).toEqual(["Claude Code"]);
+    // Main rail holds only the installed+enabled CLI, under the pinned
+    // 全部 CLI overview that always leads it.
+    expect(itemsUnder("settings.cliManage")).toEqual([
+      i18n.t("cliManage.navLabel"),
+      "Claude Code",
+    ]);
 
     // 未安装 holds every uninstalled CLI (the probe lists 4 engines, the rail
     // registers all of them); 未启用 only the installed disabled one — an
@@ -526,5 +531,30 @@ describe("SettingsPage capabilities rail", () => {
         dispose();
       });
     }
+  });
+
+  it("pins 全部 CLI above the sortable CLI rows, outside the stored drag order", async () => {
+    localStorage.setItem(CLI_NAV_ORDER_KEY, JSON.stringify(["cli:codex", "cli:claude"]));
+    try {
+      // Unknown engine states: every CLI stays in the main, drag-sortable rail
+      // (grip buttons carry no text).
+      await render([]);
+      const items = itemsUnder("settings.cliManage").filter(Boolean);
+      expect(items.slice(0, 3)).toEqual([i18n.t("cliManage.navLabel"), "Codex CLI", "Claude Code"]);
+      // The CLI rows carry the drag grip; the pinned row is a plain nav button.
+      const grip = i18n.t("settings.cliDrag");
+      expect(railRow("Codex CLI")?.parentElement?.querySelector(`[aria-label="${grip}"]`)).not.toBeNull();
+      expect(
+        railRow(i18n.t("cliManage.navLabel"))?.parentElement?.querySelector(`[aria-label="${grip}"]`),
+      ).toBeNull();
+    } finally {
+      localStorage.removeItem(CLI_NAV_ORDER_KEY);
+    }
+  });
+
+  it("titles the 全部 CLI page CLI 管理", async () => {
+    await render([engine("claude", true, true)], "cliManage");
+    expect(railRow(i18n.t("cliManage.navLabel"))?.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector("h2")?.textContent).toBe(i18n.t("cliManage.title"));
   });
 });

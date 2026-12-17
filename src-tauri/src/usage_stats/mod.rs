@@ -2,8 +2,9 @@
 //! (Claude Code, Codex, pi, oh-my-pi). Logs are read incrementally into a
 //! private SQLite index (`<app home>/usage-stats.db`) of deduplicated model
 //! responses; queries group them by local day/hour × engine × model × project
-//! and price them from LiteLLM's public table. Nothing leaves the machine
-//! except the optional price-table download.
+//! and price them from LiteLLM's public table, or list them one by one with
+//! the request duration where the log allows telling (`timing`). Nothing
+//! leaves the machine except the optional price-table download.
 //!
 //! The approach is borrowed from TokenTracker (MIT, © 2026 xiufengsun); this
 //! is an independent Rust implementation, with rules that mirror it marked
@@ -16,12 +17,16 @@ mod scan;
 mod sources;
 mod store;
 mod time;
+mod timing;
 mod types;
 
 #[cfg(test)]
 mod tests;
 
-pub use types::{PriceInfo, QueryRequest, QueryResponse, ScanSummary, SourceStatus, UsageStatRow};
+pub use types::{
+    EventsPage, EventsRequest, ModelPrices, PriceInfo, QueryRequest, QueryResponse, ScanSummary,
+    SourceStatus, UsageStatRow,
+};
 
 use scan::{ScanMode, ScanProgress};
 use std::collections::HashMap;
@@ -88,6 +93,41 @@ pub async fn query(req: QueryRequest) -> Result<QueryResponse, String> {
 pub async fn query_for_page(app: &AppHandle, req: QueryRequest) -> Result<QueryResponse, String> {
     remember_app(app);
     query(req).await
+}
+
+/// One page of individual responses, newest first, with cost and duration.
+/// Reads the index as it is: the page's `query_for_page` call already keeps
+/// it fresh, so this never starts a scan.
+pub async fn events(req: EventsRequest) -> Result<EventsPage, String> {
+    let valid = query::validate_events(&req)?;
+    let db = db_path();
+    let mut page = tokio::task::spawn_blocking(move || {
+        let conn = store::open(&db)?;
+        let scanned_at = store::get_meta_i64(&conn, "last_scan_at").ok().flatten();
+        let mut page = query::run_events(&conn, &valid, &pricing::current())?;
+        page.scanned_at = scanned_at;
+        Ok::<_, String>(page)
+    })
+    .await
+    .map_err(|e| format!("usage events task: {e}"))??;
+    page.scanning = SCANNING.load(Ordering::SeqCst);
+    Ok(page)
+}
+
+/// Unit prices each of `models` is costed with, and the table in use.
+pub async fn model_prices(models: Vec<String>) -> Result<ModelPrices, String> {
+    if models.len() > query::MAX_PRICE_MODELS {
+        return Err(format!("at most {} models per call", query::MAX_PRICE_MODELS));
+    }
+    tokio::task::spawn_blocking(move || {
+        let table = pricing::current();
+        ModelPrices {
+            info: table.info(),
+            models: query::model_prices(&models, &table),
+        }
+    })
+    .await
+    .map_err(|e| format!("model prices task: {e}"))
 }
 
 /// Each source's roots, file count and readability (readdir only).

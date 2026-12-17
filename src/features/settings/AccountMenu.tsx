@@ -18,7 +18,7 @@ import { isWeb } from "@/lib/platform";
 import { useChatStore } from "@/features/chat/store";
 import { useAccountStore, type AccountQuota } from "./account-store";
 import { useAccountAvatarImage } from "./account-avatar";
-import { initials } from "./account-usage";
+import { initials, localDay, money } from "./account-usage";
 import { attentionEngines, useCliLifecycle } from "./cliLifecycle";
 
 export const ACCOUNT_SETTINGS_PATH = "/settings?page=ccplAccount";
@@ -68,6 +68,7 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
   const { t } = useTranslation();
   const status = useAccountStore((s) => s.status);
   const quota = useAccountStore((s) => s.quota);
+  const localToday = useAccountStore((s) => s.localToday);
   const load = useAccountStore((s) => s.load);
   const [open, setOpen] = useState(false);
 
@@ -98,6 +99,13 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
     }
   };
   const line = signedIn ? quotaLine(t, quota) : null;
+  // This device's spend today (local CLI logs), as of the 账号 page's last
+  // query; a figure from an earlier day is not "today" any more.
+  const localSpend =
+    signedIn && localToday && localToday.cost != null && localToday.day === localDay(new Date())
+      ? t("usageStats.localToday", { cost: money(localToday.cost) })
+      : null;
+  const detail = [line, localSpend].filter(Boolean).join(" · ") || null;
   const baseLabel = signedIn ? t("account.menuLabel", { name }) : t("account.signInOrRegister");
   const triggerLabel =
     attention.length > 0
@@ -137,7 +145,11 @@ export function AccountMenu({ onNavigate }: { onNavigate: (path: string) => void
               <AccountAvatar name={name} />
               <div className="flex min-w-0 flex-col">
                 <span className="truncate text-body-2-medium text-text-primary">{name}</span>
-                {line && <span className="truncate text-caption-1-regular text-text-tertiary">{line}</span>}
+                {detail && (
+                  <span className="truncate text-caption-1-regular text-text-tertiary" title={detail}>
+                    {detail}
+                  </span>
+                )}
               </div>
             </div>
             <DropdownDivider />

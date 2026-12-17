@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 pub(crate) mod catalog;
 mod config;
+pub(crate) mod hub;
 pub mod launch;
 pub(crate) mod lazy;
 pub(crate) mod probe;
@@ -61,7 +62,8 @@ pub(crate) fn probe_target(
 }
 
 /// 写入同一路径的串行化锁：写入前回读 + 原子替换，配合这把锁避免本应用
-/// 内部并发写互相覆盖。Claude/Codex（config）、新引擎（sources）、推荐 MCP（catalog）
+/// 内部并发写互相覆盖。Claude/Codex（config）、新引擎（sources）、推荐 MCP（catalog）、
+/// 「全部引擎」视图的同步 / 添加 / 移除（hub）
 /// 与「始终允许」规则撤销（claude_allow_rules，同写 .claude/settings.local.json）共用一把。
 pub(crate) static WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 // `runtime` is called from the engine event pipeline (register/record/end),

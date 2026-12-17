@@ -45,9 +45,25 @@ fn real_machine_sanity() {
         to: "2030-01-01".into(),
         bucket: None,
         tz_offset_minutes: 480,
+        include_timing: true,
     };
     let prices = load_preferred(&scratch.path("no-online-copy.json"));
     let response = run(&conn, &validate(&req).unwrap(), &prices).unwrap();
+    let timed: (i64, i64, i64) = response.rows.iter().fold((0, 0, 0), |acc, row| {
+        (
+            acc.0 + row.timed_requests.unwrap_or(0),
+            acc.1 + row.timed_output.unwrap_or(0),
+            acc.2 + row.timed_ms.unwrap_or(0),
+        )
+    });
+    let with_duration: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events WHERE duration_ms IS NOT NULL", [], |r| r.get(0))
+        .unwrap();
+    println!(
+        "durations: {with_duration} of {rebuilt_events} events; speed-eligible {} → avg {:.1} tok/s",
+        timed.0,
+        if timed.2 > 0 { timed.1 as f64 * 1000.0 / timed.2 as f64 } else { 0.0 }
+    );
     let mut by_model: BTreeMap<(String, String), Totals> = BTreeMap::new();
     for row in &response.rows {
         let entry = by_model

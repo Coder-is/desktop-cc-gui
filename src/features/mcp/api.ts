@@ -1,6 +1,6 @@
 /**
- * MCP transport: `mcp_inventory` / `mcp_set_enabled` / `mcp_catalog*` with
- * normalized errors. These commands are desktop-only (the web bridge does not
+ * MCP transport: `mcp_inventory` / `mcp_set_enabled` / `mcp_catalog*` /
+ * `mcp_hub_*` with normalized errors. These commands are desktop-only (the web bridge does not
  * dispatch them), so the page shows a local-management notice under `isWeb`.
  */
 import { invoke } from "@/lib/transport";
@@ -8,6 +8,11 @@ import type {
   McpCatalogEntry,
   McpConfigEntry,
   McpErrorCode,
+  McpHubApplyOutcome,
+  McpHubDraft,
+  McpHubList,
+  McpHubPlan,
+  McpHubPresence,
   McpInventory,
   McpLaunchMode,
   McpProbePlan,
@@ -116,6 +121,54 @@ export const mcpApi = {
     try {
       return await invoke<McpProbeResult>("mcp_probe", {
         request: { entryId: entry.id, workspace, planFingerprint },
+      });
+    } catch (error) {
+      throw normalize(error);
+    }
+  },
+  /** 「全部引擎」：各引擎用户级配置里的服务（按名字合并）与可写目标；只读文件。 */
+  hubList: async (): Promise<McpHubList> => {
+    try {
+      return await invoke<McpHubList>("mcp_hub_list");
+    } catch (error) {
+      throw normalize(error);
+    }
+  },
+  /** 同步（`fromSource`）或添加（`draft`）前的确认内容；不写任何东西。 */
+  hubPlan: async (request: {
+    name: string;
+    fromSource?: string;
+    draft?: McpHubDraft;
+  }): Promise<McpHubPlan> => {
+    try {
+      return await invoke<McpHubPlan>("mcp_hub_plan", { request });
+    } catch (error) {
+      throw normalize(error);
+    }
+  },
+  /** 写入确认过的那一份定义：指纹对不上（定义变了）或目标不再可写时以
+   *  `conflict` 整体拒绝；写入阶段的失败按目标分别返回。 */
+  hubApply: async (request: {
+    name: string;
+    fromSource?: string;
+    draft?: McpHubDraft;
+    specFingerprint: string;
+    targets: string[];
+  }): Promise<McpHubApplyOutcome[]> => {
+    try {
+      const result = await invoke<{ results: McpHubApplyOutcome[] }>("mcp_hub_apply", {
+        request,
+      });
+      return result.results;
+    } catch (error) {
+      throw normalize(error);
+    }
+  },
+  /** 从一个引擎的用户级配置里删掉这一条；这一条在清单读取后变过就以 `conflict` 拒绝。 */
+  hubRemove: async (presence: McpHubPresence, name: string): Promise<void> => {
+    try {
+      await invoke<null>("mcp_hub_remove", {
+        request: { source: presence.source, name, fingerprint: presence.fingerprint ?? null },
       });
     } catch (error) {
       throw normalize(error);

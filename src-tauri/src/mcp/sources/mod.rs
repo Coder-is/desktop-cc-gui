@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 
 mod read;
 mod write;
+mod raw;
 
 pub(super) use read::{probe_target_from_json, probe_target_from_toml};
 pub(super) use write::write_enabled;
+pub(super) use raw::{read_user_servers, user_source_ids, RawServers};
 use read::{read_dsh_profile, read_json_source, read_toml_source};
 
 #[cfg(test)]

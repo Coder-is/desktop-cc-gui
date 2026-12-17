@@ -27,6 +27,10 @@ export interface ToolPayloadViewerProps {
   path?: string | null;
   args?: unknown;
   result?: unknown;
+  /** The call failed (session-kit `toolOutcome`): its result is shown as an
+   *  error even when the payload carries no error flag of its own (an exit
+   *  code, a failed status). */
+  failed?: boolean;
 }
 
 /** Cap rendered payload size in DOM so MB-scale tool outputs (e.g. bash logs,
@@ -350,6 +354,13 @@ function formatExecutionResult(result: unknown): {
     if (stderr) return { text: stderr, isError: true };
     if (stdout) return { text: stdout, isError: false };
 
+    // A failed call recorded as `{ text, isError }` (Claude, pi / omp, Qoder)
+    // and Codex's `{ aggregatedOutput, exitCode }` are output, not a record.
+    for (const key of ["text", "aggregatedOutput"]) {
+      const value = obj[key];
+      if (typeof value === "string" && value.trim()) return { text: value.trim(), isError };
+    }
+
     // Fallback to JSON serialization
     try {
       const text = JSON.stringify(result, null, 2);
@@ -381,17 +392,20 @@ export const BashCommandViewer = memo(function BashCommandViewer({
   command,
   description,
   result,
+  failed = false,
 }: {
   toolName: string;
   command: string;
   description?: string;
   result?: unknown;
+  failed?: boolean;
 }) {
   const { t } = useTranslation();
   const { copied, copy } = useCopied();
   const [showResult, setShowResult] = useState(true);
 
-  const formattedResult = useMemo(() => executionResultOf(result), [result]);
+  const executed = useMemo(() => executionResultOf(result), [result]);
+  const formattedResult = executed && failed && !executed.isError ? { ...executed, isError: true } : executed;
 
   return (
     <div className="mt-1.5 overflow-hidden rounded-md border border-border-secondary bg-background-primary-default text-[12px] font-mono leading-[1.55]">
@@ -473,9 +487,11 @@ export const BashCommandViewer = memo(function BashCommandViewer({
 export const GenericToolViewer = memo(function GenericToolViewer({
   args,
   result,
+  failed = false,
 }: {
   args?: unknown;
   result?: unknown;
+  failed?: boolean;
 }) {
   const { t } = useTranslation();
   const [showResult, setShowResult] = useState(true);
@@ -486,10 +502,11 @@ export const GenericToolViewer = memo(function GenericToolViewer({
   // Inline base64 would print as megabytes of text; the thumbnails show it.
   // The redacted copy is a fresh object each time, so only the plain result
   // goes through the identity cache.
-  const formattedResult = useMemo(
+  const executed = useMemo(
     () => (images.length > 0 ? formatExecutionResult(redactImageData(result)) : executionResultOf(result)),
     [result, images],
   );
+  const formattedResult = executed && failed && !executed.isError ? { ...executed, isError: true } : executed;
 
   if (!formattedArgs && !formattedResult && images.length === 0) return null;
 
@@ -538,9 +555,11 @@ export const ToolPayloadViewer = memo(function ToolPayloadViewer({
   path,
   args,
   result,
+  failed = false,
 }: ToolPayloadViewerProps) {
-  // 1. Check if it is an edit tool with diffable args
-  if (isEditTool(toolName)) {
+  // 1. Check if it is an edit tool with diffable args. A failed edit changed
+  //    nothing: its error text matters more than the diff it meant to apply.
+  if (isEditTool(toolName) && !failed) {
     const preview = diffPreviewOf(args, path);
     if (preview) return <FileDiffViewer preview={preview} />;
   }
@@ -555,11 +574,12 @@ export const ToolPayloadViewer = memo(function ToolPayloadViewer({
           command={bashArgs.command}
           description={bashArgs.description}
           result={result}
+          failed={failed}
         />
       );
     }
   }
 
   // 3. Fallback to generic viewer
-  return <GenericToolViewer args={args} result={result} />;
+  return <GenericToolViewer args={args} result={result} failed={failed} />;
 });

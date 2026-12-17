@@ -233,3 +233,120 @@ export interface McpCatalogEntry {
   args: string[];
   targets: McpCatalogTarget[];
 }
+
+// ===== 「全部引擎」视图（`mcp/hub`）=====
+
+/** 一个用户级来源能否在「全部引擎」视图里写入（同步目标 / 添加 / 移除）。 */
+export interface McpHubTarget {
+  engine: McpEngineId;
+  source: McpConfigSource;
+  path: string;
+  exists: boolean;
+  writable: boolean;
+  /** 不能写入的原因码（`mcpHub.reason.<code>`）。 */
+  reasonCode?: string;
+  /** 可写目标承载的传输方式（stdio / http / sse / ws）。 */
+  transports: string[];
+}
+
+/** 一台服务在某个引擎用户级配置里的那一条（值不出后端：只有键名与脱敏地址）。 */
+export interface McpHubPresence {
+  engine: McpEngineId;
+  source: McpConfigSource;
+  path: string;
+  transport: "stdio" | "http" | "sse" | "ws" | "unknown";
+  /** 解析失败的原因码（`mcpHub.invalid.<code>`）；这样的条目不能当同步来源。 */
+  invalid?: string;
+  command: string | null;
+  argsCount: number;
+  url: string | null;
+  envKeys: string[];
+  headerKeys: string[];
+  /** 定义指纹（不可逆哈希）；移除时后端回读比对。 */
+  fingerprint?: string;
+  removable: boolean;
+}
+
+export interface McpHubServer {
+  name: string;
+  presences: McpHubPresence[];
+  /** 各引擎里的同名定义一致。 */
+  consistent: boolean;
+}
+
+export interface McpHubList {
+  servers: McpHubServer[];
+  targets: McpHubTarget[];
+  errors: McpSourceError[];
+}
+
+export interface McpHubPair {
+  key: string;
+  value: string;
+}
+
+/** 「添加 MCP」表单里的定义。 */
+export interface McpHubDraft {
+  transport: "stdio" | "http" | "sse";
+  command?: string | null;
+  args?: string[];
+  env?: McpHubPair[];
+  url?: string | null;
+  headers?: McpHubPair[];
+}
+
+/** 确认框里的一项：值已打码（纯 `${VAR}` 引用原样显示）。 */
+export interface McpHubMasked {
+  key: string;
+  value: string;
+  masked: boolean;
+}
+
+export type McpHubTargetStatus =
+  | "available"
+  | "same"
+  | "conflict"
+  | "unsupported_transport"
+  | "readonly"
+  | "missing_config"
+  | "unreadable"
+  | "is_source";
+
+export interface McpHubPlanTarget {
+  engine: McpEngineId;
+  source: McpConfigSource;
+  path: string;
+  status: McpHubTargetStatus;
+  /** 将写入的片段（值已打码）。 */
+  snippet?: string;
+  /** 目标格式承载不了、不会写进去的字段。 */
+  dropped: string[];
+  message?: string;
+}
+
+/** 同步 / 添加前的确认内容（`mcp_hub_plan`），不写任何东西。 */
+export interface McpHubPlan {
+  name: string;
+  fromSource?: McpConfigSource;
+  fromEngine?: McpEngineId;
+  transport: string;
+  command: string | null;
+  args: string[];
+  cwd: string | null;
+  /** 已脱敏。 */
+  url: string | null;
+  env: McpHubMasked[];
+  headers: McpHubMasked[];
+  hasVarRefs: boolean;
+  /** 写入时后端重新计算比对；定义变了就拒绝。 */
+  specFingerprint: string;
+  targets: McpHubPlanTarget[];
+}
+
+export interface McpHubApplyOutcome {
+  engine: McpEngineId;
+  source: McpConfigSource;
+  ok: boolean;
+  code?: McpErrorCode;
+  message?: string;
+}

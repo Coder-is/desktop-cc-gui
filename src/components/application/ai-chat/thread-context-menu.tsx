@@ -1,8 +1,10 @@
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import Archive from "lucide-react/dist/esm/icons/archive";
+import ClipboardCopy from "lucide-react/dist/esm/icons/clipboard-copy";
 import Columns2 from "lucide-react/dist/esm/icons/columns-2";
 import Copy from "lucide-react/dist/esm/icons/copy";
+import FileDown from "lucide-react/dist/esm/icons/file-down";
 import FilePenLine from "lucide-react/dist/esm/icons/file-pen-line";
 import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import Link2 from "lucide-react/dist/esm/icons/link-2";
@@ -20,7 +22,9 @@ import {
 import { ContextMenu, type ContextMenuEntry } from "@/components/context-menu";
 import type { ThreadAction } from "@/components/application/ai-chat/sidebar-types";
 import { openSessionBeside, sessionFromThreadId } from "@/features/chat/split/store";
-import { claudeResumeCommand } from "@/features/chat/claude-resume-command";
+import { useChatStore } from "@/features/chat/store";
+import { resumeCommand } from "@/features/chat/session-kit/resume-command";
+import type { SessionMeta } from "@/lib/ipc";
 import { isWeb } from "@/lib/platform";
 
 export interface ThreadMenuState {
@@ -50,16 +54,27 @@ function parseThreadTarget(threadId: string): SessionMenuTarget | null {
     : null;
 }
 
+/** Where the resume command has to run: the session's workspace folder (a
+ *  remote session's lives inside its remote environment). */
+function resumeHint(t: TFunction, session: SessionMeta | undefined): string {
+  const path = session?.workspacePath?.trim();
+  if (session?.remote) return t("sessionKit.copyResumeHintRemote", { path: path || "~" });
+  return path ? t("sessionKit.copyResumeHint", { path }) : t("sessionKit.copyResumeHintNoPath");
+}
+
 /** Host session actions in one group; destructive deletion stays separate. */
 function buildHostSections({
   threadId,
   isDraft,
+  session,
   t,
   onThreadAction,
   onCopyId,
 }: {
   threadId: string;
   isDraft: boolean;
+  /** The row's session, when the catalog knows it (resume hint path). */
+  session?: SessionMeta;
   t: TFunction;
   onThreadAction?: (id: string, action: ThreadAction) => void;
   onCopyId?: (id: string) => void;
@@ -83,14 +98,33 @@ function buildHostSections({
   }
   if (onThreadAction && !isDraft) {
     const target = parseThreadTarget(threadId);
-    if (target && claudeResumeCommand(target.engine, target.sessionId)) {
+    // Only CLIs that resume a conversation by its id get the entry
+    // (session-kit/resume-command.ts lists them and the flag each uses).
+    if (target && resumeCommand(target.engine, target.sessionId)) {
       actions.push({
-        id: "copy-claude-resume",
-        label: t("chat.copyClaudeResume"),
+        id: "copy-resume",
+        label: t("sessionKit.copyResume"),
         icon: <SquareTerminal className="size-4" aria-hidden />,
-        // Claude resumes by ID from any directory but keeps working in the current one.
-        title: t("chat.copyClaudeResumeHint"),
-        onSelect: () => onThreadAction(threadId, "copyClaudeResume"),
+        // The CLI resumes by ID from any folder but keeps working in the one it runs in.
+        title: resumeHint(t, session),
+        onSelect: () => onThreadAction(threadId, "copyResume"),
+      });
+    }
+    actions.push({
+      id: "copy-transcript",
+      label: t("sessionKit.copyTranscript"),
+      icon: <ClipboardCopy className="size-4" aria-hidden />,
+      title: t("sessionKit.copyTranscriptHint"),
+      onSelect: () => onThreadAction(threadId, "copyTranscript"),
+    });
+    // Web access has no save dialog: the file would land on the host.
+    if (!isWeb) {
+      actions.push({
+        id: "export-markdown",
+        label: t("sessionKit.exportMarkdown"),
+        icon: <FileDown className="size-4" aria-hidden />,
+        title: t("sessionKit.exportMarkdownHint"),
+        onSelect: () => onThreadAction(threadId, "exportMarkdown"),
       });
     }
     actions.push({
@@ -203,10 +237,14 @@ export function ThreadContextMenu({
   const { t } = useTranslation();
   const pluginDefs = useRegistry(sessionMenuRegistry);
   const isDraft = menu.threadId.startsWith("new:");
+  const session = useChatStore((s) =>
+    s.sessions.find((meta) => `${meta.engine}/${meta.sessionId}` === menu.threadId),
+  );
 
   const hostSections = buildHostSections({
     threadId: menu.threadId,
     isDraft,
+    session,
     t,
     onThreadAction,
     onCopyId,

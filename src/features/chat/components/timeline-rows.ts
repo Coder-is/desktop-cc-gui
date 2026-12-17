@@ -11,6 +11,11 @@ export type ProcessItem = {
   args?: unknown;
   /** Tool-call execution result/output. */
   result?: unknown;
+  /** When the step started (the row's timestamp). */
+  ts?: string | null;
+  /** Tool call to result, when known (history line timestamps, or the live
+   *  result's arrival). */
+  durationMs?: number | null;
 };
 
 export type TimelineRow =
@@ -81,6 +86,8 @@ function getProcessItem(message: Message): ProcessItem {
       path: message.path,
       args: message.args,
       result: message.result,
+      ts: message.ts,
+      durationMs: message.durationMs,
     };
     processItemCache.set(message, item);
   }

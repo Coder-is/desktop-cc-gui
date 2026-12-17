@@ -81,8 +81,10 @@ function PanelHeader({
         disabled={loading || refreshFeedback === "running"}
         onClick={onRefresh}
       >
-        <ActionFeedbackIcon icon={RefreshCw} feedback={refreshFeedback} spin />
-        {t("common.refresh")}
+        <span className="inline-flex items-center gap-1">
+          <ActionFeedbackIcon icon={RefreshCw} feedback={refreshFeedback} spin />
+          {t("common.refresh")}
+        </span>
       </Button>
       <Button
         variant="secondary"

@@ -311,7 +311,7 @@ export function CredentialConsentDialogHost() {
       onCancel={() => answerCredentialConsent(false)}
     >
       <p className="mt-2 text-body-2-regular text-text-secondary">
-        {t("plugins.credentialConsent.detail")}
+        {t(request.origin === "host" ? "quota.consentDetail" : "plugins.credentialConsent.detail")}
       </p>
       <ul className="mt-3 flex flex-col gap-2">
         {request.sources.map((source) => (

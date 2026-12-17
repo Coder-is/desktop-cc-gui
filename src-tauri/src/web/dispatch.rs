@@ -768,6 +768,31 @@ pub(super) async fn dispatch(
             let a: NetworkCheckArgs = parse_args(&raw)?;
             ser(crate::network_check::network_check(a.engine, a.provider_id).await)
         }
+        // Channel balance / plan allowance: the channel's own saved key goes
+        // only to the service that issued it, nothing secret comes back, so a
+        // remote client may show it read-only. The official subscription
+        // limits (usage_limits_get / usage_limits_cached) stay desktop-only:
+        // they read other programs' logins behind the desktop consent.
+        "channel_quota_services" => {
+            #[derive(serde::Deserialize)]
+            struct Args {
+                engine: String,
+            }
+            let a: Args = parse_args(&raw)?;
+            ser(crate::channel_quota::channel_quota_services(a.engine))
+        }
+        "channel_quota_get" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                engine: String,
+                provider_id: String,
+                #[serde(default)]
+                refresh: Option<bool>,
+            }
+            let a: Args = parse_args(&raw)?;
+            ser(crate::channel_quota::channel_quota_get(a.engine, a.provider_id, a.refresh).await)
+        }
         // settings
         "get_app_settings" => ser(crate::settings::get_app_settings()),
         "set_workspace_default_engine" => {
@@ -834,6 +859,13 @@ pub(super) async fn dispatch(
             )
         }
         "list_engines" => ser(crate::engine::list_engines().await),
+        // CLI 管理 overview: read-only (paths, versions, sources; the same
+        // `--version` probes the page runs on the desktop). Install / update
+        // stay desktop-only like cli_update.
+        "cli_installations" => {
+            let a: EngineArgs = parse_args(&raw)?;
+            ser(crate::cli_lifecycle::installs::cli_installations(a.engine).await)
+        }
         "list_engine_models" => {
             let a: EngineArgs = parse_args(&raw)?;
             ser(

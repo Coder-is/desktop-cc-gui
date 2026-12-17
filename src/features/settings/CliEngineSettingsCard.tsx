@@ -13,6 +13,8 @@
  *     their implicit ~/.<engine> homes).
  *   自定义模型 — AppSettings.customModels[engine] list, merged into the chat
  *     model picker by use-engine-models.
+ *   提交和 PR 不带 Claude 署名 — AppSettings.claudeHideAttribution (Claude
+ *     only, `ClaudeAttributionRow.tsx`).
  *
  * The official row's state lives in useCliConfig; the bin/models rows use
  * the local read-modify-write AppSettings funnel below (same discipline as
@@ -33,6 +35,7 @@ import { ipc, type AppSettings } from "@/lib/ipc";
 import { pickDirectory, pickFile } from "@/lib/platform";
 import { cx } from "@/utils/cx";
 import { Badge, ChannelAvatar, ROW } from "./CliChannelRow";
+import { ClaudeAttributionRow } from "./ClaudeAttributionRow";
 import { notifyCliConfigChanged, PSEUDO_LOCAL, type EngineId } from "./providers";
 import type { CliConfigState } from "./useCliConfig";
 
@@ -135,9 +138,12 @@ function RowChevron({ label }: { label: string }) {
 
 function OfficialRow({
   cli,
+  quota,
   onEdit,
 }: {
   cli: CliConfigState;
+  /** Subscription limits of the CLI's own login (features/quota). */
+  quota?: React.ReactNode;
   /** pi/omp: open the models.json/models.yml editor in the auth section. */
   onEdit: () => void;
 }) {
@@ -167,6 +173,7 @@ function OfficialRow({
       desc={t("settings.cliOfficialDesc")}
       onClick={() => !busy && activate(PSEUDO_LOCAL)}
     >
+      {quota}
       <span onClick={(e) => e.stopPropagation()} className="flex items-center gap-2">
         {editButton}
         <Switch
@@ -611,9 +618,12 @@ function CustomModelsDialog({
 
 export function CliEngineSettingsCard({
   cli,
+  officialQuota,
   onEditOfficial,
 }: {
   cli: CliConfigState;
+  /** Shown on the 官方配置 row before 编辑 (features/quota). */
+  officialQuota?: React.ReactNode;
   /** pi/omp official edit: open the models config editor in the auth
    *  section below (their files are never cc-gui-managed). */
   onEditOfficial: () => void;
@@ -621,10 +631,11 @@ export function CliEngineSettingsCard({
   const { engine } = cli;
   return (
     <SettingsCard>
-      {engine !== "dsh" && <OfficialRow cli={cli} onEdit={onEditOfficial} />}
+      {engine !== "dsh" && <OfficialRow cli={cli} quota={officialQuota} onEdit={onEditOfficial} />}
       {engine !== "dsh" && engine !== "codex" && <BinPathRow engine={engine as BinEngine} />}
       {engine === "codex" && <CodexHomeRow />}
       <CustomModelsRow engine={engine} />
+      {engine === "claude" && <ClaudeAttributionRow />}
     </SettingsCard>
   );
 }

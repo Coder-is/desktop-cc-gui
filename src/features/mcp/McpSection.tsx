@@ -11,10 +11,13 @@
  * query states that rather than pretending there are no servers.
  * 「推荐 MCP」（McpCatalogDialog）把固定版本的开源服务一键写进 Claude Code /
  * Codex 的用户级配置；写完后重读清单。
+ * 页签条最前面的「全部引擎」（McpHubView）把各引擎用户级配置里的服务按名字合并，
+ * 可以跨引擎同步、一次添加到多个引擎或从某个引擎移除。
  */
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Activity from "lucide-react/dist/esm/icons/activity";
+import Layers from "lucide-react/dist/esm/icons/layers";
 import Plus from "lucide-react/dist/esm/icons/plus";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
 import Search from "lucide-react/dist/esm/icons/search";
@@ -30,6 +33,7 @@ import { isWeb } from "@/lib/transport";
 import { cx } from "@/utils/cx";
 import { McpCatalogDialog } from "./McpCatalogDialog";
 import { McpDetailDialog } from "./McpDetailDialog";
+import { McpHubView } from "./McpHubView";
 import { EnableToggle, LaunchModeToggle } from "./launch-ui";
 import { ProbeActionButton, ProbeStatusChip } from "./probe-ui";
 import {
@@ -51,6 +55,9 @@ import type {
 import { useMcpInventory } from "./useMcpInventory";
 
 type KindFilter = "all" | "config" | "runtime";
+
+/** 「全部引擎」页签的 id（深链 `engine=all`）。 */
+const ALL_ENGINES = "all";
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h3 className="text-body-medium text-text-primary">{children}</h3>;
@@ -315,19 +322,30 @@ function SupportNote({ engine }: { engine: McpEngineInventory }) {
   return null;
 }
 
-/** Engine tab strip: every engine gets a tab, configured count or not. */
+/** Engine tab strip: every engine gets a tab, configured count or not. The
+ *  leading 「全部引擎」 chip opens the merged user-level view (McpHubView). */
 function EngineTabs({
   engines,
   activeId,
   onSelect,
 }: {
   engines: McpEngineInventory[];
-  activeId: McpEngineId | null;
-  onSelect: (id: McpEngineId) => void;
+  activeId: McpEngineId | typeof ALL_ENGINES | null;
+  onSelect: (id: McpEngineId | typeof ALL_ENGINES) => void;
 }) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-wrap items-center gap-1.5">
+      <Chip
+        selected={activeId === ALL_ENGINES}
+        title={t("mcpHub.tabTitle")}
+        onClick={() => onSelect(ALL_ENGINES)}
+      >
+        <span className="flex items-center gap-1">
+          <Layers className="size-3" aria-hidden />
+          {t("mcpHub.tab")}
+        </span>
+      </Chip>
       {engines.map((item) => (
         <Chip
           key={item.id}
@@ -412,8 +430,10 @@ function McpToolbar({
         disabled={loading || refreshFeedback === "running"}
         onClick={onRefresh}
       >
-        <ActionFeedbackIcon icon={RefreshCw} feedback={refreshFeedback} spin />
-        {t("common.refresh")}
+        <span className="inline-flex items-center gap-1">
+          <ActionFeedbackIcon icon={RefreshCw} feedback={refreshFeedback} spin />
+          {t("common.refresh")}
+        </span>
       </Button>
     </div>
   );
@@ -605,9 +625,10 @@ export function McpSection() {
   const { t } = useTranslation();
   const activeWorkspace = useChatStore((state) => state.active?.workspacePath ?? null);
   const store = useMcpInventory(activeWorkspace);
-  const [engineId, setEngineId] = useState<McpEngineId>(
+  const [engineId, setEngineId] = useState<McpEngineId | typeof ALL_ENGINES>(
     () => (engineIdFromHash(window.location.hash) as McpEngineId | null) ?? "claude",
   );
+  const showingAll = engineId === ALL_ENGINES;
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<KindFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -623,9 +644,11 @@ export function McpSection() {
   // keeps the `engine` lookup (and everything derived from it) stable between
   // renders that do not change the inventory.
   const engines = useMemo(() => store.inventory?.engines ?? [], [store.inventory]);
+  // 「全部引擎」页签不对应某个引擎：没有选中的分区，也就不触发打开即检测。
   const engine = useMemo(
-    () => engines.find((item) => item.id === engineId) ?? engines[0] ?? null,
-    [engines, engineId],
+    () =>
+      showingAll ? null : (engines.find((item) => item.id === engineId) ?? engines[0] ?? null),
+    [engines, engineId, showingAll],
   );
   // 弹窗跟随回读后的清单，切换开关后显示的是文件里的真实状态。
   const selected = useMemo(
@@ -678,16 +701,24 @@ export function McpSection() {
     return <LocalOnlyNotice message={t("mcp.desktopOnly")} />;
   }
 
+  const selectTab = (id: McpEngineId | typeof ALL_ENGINES) => {
+    setEngineId(id);
+    setSelectedId(null);
+  };
+
+  if (showingAll) {
+    return (
+      <div className="flex w-full flex-col gap-4">
+        <EngineTabs engines={engines} activeId={ALL_ENGINES} onSelect={selectTab} />
+        {/* 写入后按引擎的分区也要重读，切回某个引擎页签时看到的是文件里的现状。 */}
+        <McpHubView onChanged={() => void store.reload()} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex w-full flex-col gap-4">
-      <EngineTabs
-        engines={engines}
-        activeId={engine?.id ?? null}
-        onSelect={(id) => {
-          setEngineId(id);
-          setSelectedId(null);
-        }}
-      />
+      <EngineTabs engines={engines} activeId={engine?.id ?? null} onSelect={selectTab} />
       <McpToolbar
         query={query}
         onQueryChange={setQuery}

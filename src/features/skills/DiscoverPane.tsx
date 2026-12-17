@@ -114,8 +114,10 @@ function DiscoverSearchBar({
         {t("skills.discover.search")}
       </Button>
       <Button variant="secondary" size="small" disabled={busy} onClick={onRefresh}>
-        <ActionFeedbackIcon icon={RefreshCw} feedback={refreshFeedback} spin />
-        {t("common.refresh")}
+        <span className="inline-flex items-center gap-1">
+          <ActionFeedbackIcon icon={RefreshCw} feedback={refreshFeedback} spin />
+          {t("common.refresh")}
+        </span>
       </Button>
     </div>
   );
@@ -165,8 +167,10 @@ function BrowseModeBar({
           disabled={scanBusy}
           onClick={onScan}
         >
-          <ActionFeedbackIcon icon={RefreshCw} feedback={scanFeedback} spin />
-          {t("skills.discover.scan")}
+          <span className="inline-flex items-center gap-1">
+            <ActionFeedbackIcon icon={RefreshCw} feedback={scanFeedback} spin />
+            {t("skills.discover.scan")}
+          </span>
         </Button>
       ) : null}
     </div>

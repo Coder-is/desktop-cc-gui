@@ -2,13 +2,17 @@
 //! Codex fork lineage. Own file (not app.db) so a full rebuild is a cheap
 //! table wipe and never touches session data.
 
-use super::types::UsageEvent;
+use super::timing::{SPEED_MIN_DURATION_MS, SPEED_MIN_OUTPUT};
+use super::types::{Tokens, UsageEvent};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Bump when the schema or any parser's semantics change: an older DB is
-/// wiped and rebuilt from the logs on next open.
+/// Bump only when existing rows cannot be kept: an older DB is wiped and
+/// rebuilt from the logs on next open, and that loses the usage whose logs
+/// the CLIs already deleted. New nullable columns go in `ADDED_COLUMNS`
+/// instead — added in place, version unchanged, so an older CC GUI still
+/// opens the file and simply ignores them.
 const SCHEMA_VERSION: &str = "1";
 
 const SCHEMA: &str = "
@@ -37,7 +41,8 @@ CREATE TABLE IF NOT EXISTS events (
     output      INTEGER NOT NULL,
     cache_read  INTEGER NOT NULL,
     cache_write INTEGER NOT NULL,
-    reasoning   INTEGER NOT NULL
+    reasoning   INTEGER NOT NULL,
+    duration_ms INTEGER
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts_ms);
 CREATE TABLE IF NOT EXISTS codex_lineage (
@@ -45,6 +50,13 @@ CREATE TABLE IF NOT EXISTS codex_lineage (
     root_id    TEXT NOT NULL
 );
 ";
+
+/// `events` columns added after the first release, with their type. Rows
+/// scanned before a column existed read NULL there.
+const ADDED_COLUMNS: [(&str, &str); 1] = [
+    // Request duration (ms); NULL = unknown.
+    ("duration_ms", "INTEGER"),
+];
 
 const DROP_ALL: &str = "
 DROP TABLE IF EXISTS meta;
@@ -84,6 +96,31 @@ pub(crate) struct AggRow {
     pub cache_read: i64,
     pub cache_write: i64,
     pub reasoning: i64,
+    /// Requests meeting the speed rule, their output and summed duration.
+    pub timed_requests: i64,
+    pub timed_output: i64,
+    pub timed_ms: i64,
+}
+
+/// One stored response, as listed on the 请求明细 page.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EventRecord {
+    pub ts_ms: i64,
+    pub engine: String,
+    pub model: String,
+    pub project: Option<String>,
+    pub tokens: Tokens,
+    pub duration_ms: Option<i64>,
+}
+
+/// Which stored responses a page lists: `[from_ms, to_ms)`, optionally one
+/// engine and one model.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EventFilter {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub engine: Option<String>,
+    pub model: Option<String>,
 }
 
 pub(crate) fn open(path: &Path) -> Result<Connection, String> {
@@ -126,14 +163,40 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         .optional()
         .unwrap_or(None);
     if version.as_deref() == Some(SCHEMA_VERSION) {
-        return Ok(());
+        return add_missing_columns(conn);
     }
-    // Only a fresh or pre-release database lands here today. A future
-    // SCHEMA_VERSION bump must migrate `events` (ALTER / copy) instead of
-    // dropping it, for the same reason `reset_cursors` keeps events.
+    // Only a fresh or pre-release database lands here. Never route a
+    // released schema through this wipe: events whose logs the CLI already
+    // deleted cannot be rebuilt (see `reset_cursors`); extend `ADDED_COLUMNS`.
     conn.execute_batch(DROP_ALL)?;
     conn.execute_batch(SCHEMA)?;
     set_meta(conn, "schema_version", SCHEMA_VERSION)
+}
+
+/// Add each `ADDED_COLUMNS` entry the `events` table lacks, in place. Reads
+/// the table info first, so an up-to-date file needs no write lock.
+fn add_missing_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for (name, kind) in ADDED_COLUMNS {
+        if has_column(conn, name)? {
+            continue;
+        }
+        if let Err(error) = conn.execute_batch(&format!("ALTER TABLE events ADD COLUMN {name} {kind}")) {
+            // Another connection may have added it in between.
+            if !has_column(conn, name)? {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('events') WHERE name = ?1",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
 }
 
 /// Full rescan: forget every cursor and lineage pair so every log on disk is
@@ -228,13 +291,15 @@ pub(crate) fn prune_cursors(
 
 /// Upsert one event. Usage numbers and model follow the latest line (last
 /// write wins); the earliest timestamp and the first known session/project
-/// are kept so a resumed or forked copy does not move history. Returns true
-/// when a row was inserted or actually changed.
+/// are kept so a resumed or forked copy does not move history. The duration
+/// keeps the longest one seen: later blocks of one response extend it, and a
+/// replayed copy (re-stamped within milliseconds, so no duration) never
+/// shortens it. Returns true when a row was inserted or actually changed.
 pub(crate) fn upsert_event(conn: &Connection, event: &UsageEvent) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO events(key, ts_ms, engine, model, project, session_id,
-                            input, output, cache_read, cache_write, reasoning)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                            input, output, cache_read, cache_write, reasoning, duration_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(key) DO UPDATE SET
            ts_ms = MIN(events.ts_ms, excluded.ts_ms),
            model = excluded.model,
@@ -242,7 +307,11 @@ pub(crate) fn upsert_event(conn: &Connection, event: &UsageEvent) -> rusqlite::R
            session_id = COALESCE(events.session_id, excluded.session_id),
            input = excluded.input, output = excluded.output,
            cache_read = excluded.cache_read, cache_write = excluded.cache_write,
-           reasoning = excluded.reasoning
+           reasoning = excluded.reasoning,
+           duration_ms = CASE
+             WHEN excluded.duration_ms IS NULL THEN events.duration_ms
+             WHEN events.duration_ms IS NULL THEN excluded.duration_ms
+             ELSE MAX(events.duration_ms, excluded.duration_ms) END
          WHERE excluded.ts_ms < events.ts_ms
             OR events.model IS NOT excluded.model
             OR (events.project IS NULL AND excluded.project IS NOT NULL)
@@ -250,7 +319,9 @@ pub(crate) fn upsert_event(conn: &Connection, event: &UsageEvent) -> rusqlite::R
             OR events.input <> excluded.input OR events.output <> excluded.output
             OR events.cache_read <> excluded.cache_read
             OR events.cache_write <> excluded.cache_write
-            OR events.reasoning <> excluded.reasoning",
+            OR events.reasoning <> excluded.reasoning
+            OR (excluded.duration_ms IS NOT NULL
+                AND (events.duration_ms IS NULL OR excluded.duration_ms > events.duration_ms))",
     )?;
     let t = &event.tokens;
     let changed = stmt.execute(params![
@@ -264,7 +335,8 @@ pub(crate) fn upsert_event(conn: &Connection, event: &UsageEvent) -> rusqlite::R
         t.output,
         t.cache_read,
         t.cache_write,
-        t.reasoning
+        t.reasoning,
+        event.duration_ms
     ])?;
     Ok(changed > 0)
 }
@@ -301,28 +373,96 @@ pub(crate) fn aggregate(
         "SELECT strftime(?1, (ts_ms + ?2) / 1000, 'unixepoch') AS bucket,
                 engine, model, project,
                 COUNT(DISTINCT session_id), COUNT(*),
-                SUM(input), SUM(output), SUM(cache_read), SUM(cache_write), SUM(reasoning)
-         FROM events
-         WHERE ts_ms >= ?3 AND ts_ms < ?4
+                SUM(input), SUM(output), SUM(cache_read), SUM(cache_write), SUM(reasoning),
+                SUM(timed), SUM(timed * output), SUM(timed * duration_ms)
+         FROM (SELECT *, (duration_ms >= ?5 AND output >= ?6) IS 1 AS timed FROM events
+               WHERE ts_ms >= ?3 AND ts_ms < ?4)
          GROUP BY bucket, engine, model, project
          ORDER BY bucket, engine, model, project",
     )?;
-    let rows = stmt.query_map(params![format, offset_ms, from_ms, to_ms], |r| {
-        Ok(AggRow {
-            bucket: r.get(0)?,
-            engine: r.get(1)?,
-            model: r.get(2)?,
-            project: r.get(3)?,
-            sessions: r.get(4)?,
-            requests: r.get(5)?,
-            input: r.get(6)?,
-            output: r.get(7)?,
-            cache_read: r.get(8)?,
-            cache_write: r.get(9)?,
-            reasoning: r.get(10)?,
-        })
-    })?;
+    let rows = stmt.query_map(
+        params![
+            format,
+            offset_ms,
+            from_ms,
+            to_ms,
+            SPEED_MIN_DURATION_MS,
+            SPEED_MIN_OUTPUT
+        ],
+        |r| {
+            Ok(AggRow {
+                bucket: r.get(0)?,
+                engine: r.get(1)?,
+                model: r.get(2)?,
+                project: r.get(3)?,
+                sessions: r.get(4)?,
+                requests: r.get(5)?,
+                input: r.get(6)?,
+                output: r.get(7)?,
+                cache_read: r.get(8)?,
+                cache_write: r.get(9)?,
+                reasoning: r.get(10)?,
+                timed_requests: r.get(11)?,
+                timed_output: r.get(12)?,
+                // NULL × 0 is NULL: untimed rows add nothing.
+                timed_ms: r.get::<_, Option<i64>>(13)?.unwrap_or(0),
+            })
+        },
+    )?;
     rows.collect()
+}
+
+/// Responses matching `filter`, newest first (`offset` / `limit` page), plus
+/// how many match in total.
+pub(crate) fn events_page(
+    conn: &Connection,
+    filter: &EventFilter,
+    offset: i64,
+    limit: i64,
+) -> rusqlite::Result<(Vec<EventRecord>, i64)> {
+    const WHERE: &str = "ts_ms >= ?1 AND ts_ms < ?2
+                         AND (?3 IS NULL OR engine = ?3) AND (?4 IS NULL OR model = ?4)";
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM events WHERE {WHERE}"),
+        params![filter.from_ms, filter.to_ms, filter.engine, filter.model],
+        |r| r.get(0),
+    )?;
+    // `key` breaks ties so pages never overlap; the ts index carries the
+    // primary key, so this order still walks the index.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT ts_ms, engine, model, project, input, output, cache_read, cache_write,
+                reasoning, duration_ms
+         FROM events WHERE {WHERE}
+         ORDER BY ts_ms DESC, key DESC
+         LIMIT ?5 OFFSET ?6"
+    ))?;
+    let rows = stmt.query_map(
+        params![
+            filter.from_ms,
+            filter.to_ms,
+            filter.engine,
+            filter.model,
+            limit,
+            offset
+        ],
+        |r| {
+            Ok(EventRecord {
+                ts_ms: r.get(0)?,
+                engine: r.get(1)?,
+                model: r.get(2)?,
+                project: r.get(3)?,
+                tokens: Tokens {
+                    input: r.get(4)?,
+                    output: r.get(5)?,
+                    cache_read: r.get(6)?,
+                    cache_write: r.get(7)?,
+                    reasoning: r.get(8)?,
+                },
+                duration_ms: r.get(9)?,
+            })
+        },
+    )?;
+    Ok((rows.collect::<rusqlite::Result<_>>()?, total))
 }
 
 pub(crate) fn first_event_ms(conn: &Connection) -> rusqlite::Result<Option<i64>> {

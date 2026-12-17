@@ -50,6 +50,7 @@ import {
 } from "@/components/application/ai-chat/file-tags";
 import { ipc } from "@/lib/ipc";
 import { listenSettingsChanged } from "@/lib/events";
+import { currentCredentialConsent } from "@/lib/credential-consent";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 import { ASSUMED_CONTEXT_WINDOW } from "@/features/chat/usage";
 import type { AutoCompactSettings } from "@/features/chat/auto-compact-context";
@@ -381,6 +382,10 @@ const CONTEXT_POPOVER_CLASSES = cx(
 
 const EMPTY_LIMITS: UsageLimit[] = [];
 const EMPTY_PLAN = "";
+/** The CLI-login consent prompt (lib/credential-consent.ts) is showing. Its
+ *  buttons sit in a modal outside the limits popover but answer the quota
+ *  lookup that popover started, so they must not dismiss it. */
+const credentialConsentPending = () => currentCredentialConsent() !== null;
 
 /**
  * One-click network-proxy switch for the composer footer: the glyph carries
@@ -504,6 +509,11 @@ export function StatusBar({
   autoCompactDisabled,
   onAutoCompactEnabledChange,
   onAutoCompactThresholdChange,
+  planTitle,
+  planName,
+  planNote,
+  planLimits,
+  onLimitsOpen,
 }: {
   branch?: string;
   branches?: BranchMenuItem[];
@@ -525,6 +535,15 @@ export function StatusBar({
   autoCompactDisabled?: boolean;
   onAutoCompactEnabledChange?: (enabled: boolean) => void;
   onAutoCompactThresholdChange?: (threshold: number) => void;
+  /** Plan section of the limits card for the session's engine + channel
+   *  (features/quota): header override, plan / service name, a quiet note
+   *  line, and the limit rows. */
+  planTitle?: string;
+  planName?: string;
+  planNote?: string;
+  planLimits?: UsageLimit[];
+  /** The limits popover opened — the moment the plan quota is looked up. */
+  onLimitsOpen?: () => void;
 }) {
   const { t } = useTranslation();
   // `isNonModal` popovers don't dismiss on outside press (react-aria couples
@@ -532,10 +551,12 @@ export function StatusBar({
   const [contextOpen, setContextOpen] = useState(false);
   const contextTriggerRef = useRef<HTMLButtonElement>(null);
   const contextPopoverRef = useRef<HTMLElement>(null);
-  useDismissOnOutsidePress(contextOpen, () => setContextOpen(false), [
-    contextTriggerRef,
-    contextPopoverRef,
-  ]);
+  useDismissOnOutsidePress(
+    contextOpen,
+    () => setContextOpen(false),
+    [contextTriggerRef, contextPopoverRef],
+    { ignore: credentialConsentPending },
+  );
   const allowContextOpenChange = useTriggerToggle(contextOpen, contextTriggerRef);
   // Plugin chips (SDK 0.3.9, permission ui:composer-status) render in the
   // left group after the branch switcher, each behind its own boundary.
@@ -544,6 +565,8 @@ export function StatusBar({
     () => ({ max: contextMax ?? ASSUMED_CONTEXT_WINDOW, segments: contextSegments ?? [] }),
     [contextMax, contextSegments],
   );
+  // With a plan section the card's refresh re-reads that quota too.
+  const hasPlan = Boolean(planNote) || (planLimits?.length ?? 0) > 0;
   const limitsText = useMemo(
     () => ({
       contextWindow: t("chat.contextWindow"),
@@ -554,14 +577,14 @@ export function StatusBar({
       compactContextTooltip: t("chat.compactContextTooltip"),
       compacting: t("chat.compacting"),
       refreshUsage: t("chat.refreshUsage"),
-      refreshUsageTooltip: t("chat.refreshUsageTooltip"),
+      refreshUsageTooltip: hasPlan ? t("quota.refreshCardTooltip") : t("chat.refreshUsageTooltip"),
       refreshing: t("chat.refreshing"),
       autoCompactThreshold: t("chat.autoCompactThreshold"),
       autoCompactEnable: t("chat.autoCompactEnable"),
       autoCompactDisable: t("chat.autoCompactDisable"),
       autoCompactNoSession: t("chat.autoCompactNoSession"),
     }),
-    [t],
+    [hasPlan, t],
   );
   return (
     <div className="flex h-[26px] w-full items-center justify-between select-none">
@@ -607,7 +630,11 @@ export function StatusBar({
         {/* Context meter is always on: 0% until the first usage report. */}
         <AriaDialogTrigger
           isOpen={contextOpen}
-          onOpenChange={(o) => allowContextOpenChange(o) && setContextOpen(o)}
+          onOpenChange={(o) => {
+            if (!allowContextOpenChange(o)) return;
+            setContextOpen(o);
+            if (o) onLimitsOpen?.();
+          }}
         >
           <AriaButton
             ref={contextTriggerRef}
@@ -622,6 +649,10 @@ export function StatusBar({
           <AriaPopover
             ref={contextPopoverRef}
             isNonModal
+            // Non-modal popovers still close when focus leaves them; clicking
+            // the consent prompt this popover's quota lookup raised moves focus
+            // there — keep the popover open so the quota shows once answered.
+            shouldCloseOnInteractOutside={() => !credentialConsentPending()}
             placement="top end"
             offset={8}
             className={CONTEXT_POPOVER_CLASSES}
@@ -629,8 +660,10 @@ export function StatusBar({
             <AriaDialog aria-label={t("chat.contextWindow")} className="outline-none">
               <AgentLimitsCard
                 context={limitsContext}
-                plan={EMPTY_PLAN}
-                limits={EMPTY_LIMITS}
+                plan={planName ?? EMPTY_PLAN}
+                planTitle={planTitle}
+                planNote={planNote}
+                limits={planLimits ?? EMPTY_LIMITS}
                 text={limitsText}
                 onCompact={onCompactContext}
                 onRefresh={onRefreshUsage}

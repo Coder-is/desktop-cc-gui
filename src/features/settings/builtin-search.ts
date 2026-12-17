@@ -396,8 +396,8 @@ function cliPageEntries(engine: EngineId): SettingsSearchEntry[] {
 
 /** 智能体 (`BotsPane.tsx`): its two pane tabs (自定义 / 内置目录); the tab
  *  itself is the searchable target (the pane content is the user's bots), so a
- *  hit selects that tab. 提示词 (`PromptsPane.tsx`) indexes nothing — its list
- *  is the user's own prompts, so the page is reachable by title alone. */
+ *  hit selects that tab. 提示词 (`PromptsPane.tsx`) indexes its two tabs (提示词库
+ *  / 全局记忆文件) the same way; the prompt list itself is the user's own data. */
 const agentsEntries: SettingsSearchEntry[] = [
   {
     page: "agents",
@@ -410,6 +410,18 @@ const agentsEntries: SettingsSearchEntry[] = [
     anchor: "builtIn",
     labelKey: "settings.agentTabBuiltIn",
     activatorAnchor: "builtIn",
+  },
+  {
+    page: "prompts",
+    anchor: "promptLibrary",
+    labelKey: "memoryFiles.tabLibrary",
+    activatorAnchor: "promptLibrary",
+  },
+  {
+    page: "prompts",
+    anchor: "memoryFiles",
+    labelKey: "memoryFiles.tab",
+    activatorAnchor: "memoryFiles",
   },
 ];
 

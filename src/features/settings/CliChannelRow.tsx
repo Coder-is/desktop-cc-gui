@@ -78,6 +78,7 @@ export function ChannelRow({
   current,
   busy,
   drag,
+  quota,
   onToggle,
   onEdit,
   onDelete,
@@ -87,6 +88,8 @@ export function ChannelRow({
   current: boolean;
   busy: boolean;
   drag: RepoDragChrome | null;
+  /** Balance / plan allowance shown before the switch (features/quota). */
+  quota?: ReactNode;
   /** on=true → make current; on=false (only possible when current) → fall back to 官方配置. */
   onToggle: (on: boolean) => void;
   onEdit: () => void;
@@ -142,6 +145,7 @@ export function ChannelRow({
           <p className="truncate text-body-2-regular text-text-secondary">{subtitle}</p>
         )}
       </div>
+      {quota}
       {/* stopPropagation: action clicks must not re-activate the row.
           Order mirrors the reference: switch → divider → edit → delete. */}
       <span onClick={(e) => e.stopPropagation()}>
