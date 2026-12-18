@@ -3546,6 +3546,120 @@ mod retry_lifecycle_tests {
         assert_eq!(events[3]["data"], "background task finished");
     }
 
+    /// A background subagent's lines (`parent_tool_use_id` set) that arrive
+    /// after the main turn's result must not reopen it (`turn_resumed`), and
+    /// none of their deltas, tool rows or model reports may reach the main
+    /// timeline; only the CLI's real follow-up turn reopens the run. Covers
+    /// the partial-message shape and the shape Claude Code 2.1.351 actually
+    /// streams for a background `Agent` (assistant snapshots with the
+    /// subagent's model and tool calls, user lines with their tool results).
+    #[tokio::test]
+    async fn claude_background_subagent_stream_does_not_resume_main_turn() {
+        let sub = |line: Value| {
+            let mut line = line;
+            line["parent_tool_use_id"] = serde_json::json!("toolu_bg_agent");
+            line
+        };
+        let events = replay_engine_output(
+            "claude",
+            Box::new(claude::ClaudeEngine::new()),
+            &[
+                serde_json::json!({"type":"system","subtype":"init"}),
+                claude_tasks_changed(&["bg-agent"]),
+                claude_text_delta("main started"),
+                claude_result(),
+                sub(serde_json::json!({
+                    "type":"stream_event",
+                    "event":{"type":"message_start","message":{"id":"msg_sub"}}
+                })),
+                sub(serde_json::json!({
+                    "type":"stream_event",
+                    "event":{"type":"content_block_start","index":0,"content_block":{
+                        "type":"tool_use","id":"toolu_sub_bash","name":"Bash"
+                    }}
+                })),
+                sub(serde_json::json!({
+                    "type":"stream_event",
+                    "event":{"type":"content_block_delta","index":0,"delta":{
+                        "type":"input_json_delta",
+                        "partial_json":"{\"command\":\"echo sub\"}"
+                    }}
+                })),
+                sub(serde_json::json!({
+                    "type":"stream_event",
+                    "event":{"type":"content_block_stop","index":0}
+                })),
+                sub(serde_json::json!({
+                    "type":"user",
+                    "message":{"role":"user","content":[{
+                        "type":"tool_result","tool_use_id":"toolu_sub_bash","content":"sub output"
+                    }]}
+                })),
+                sub(serde_json::json!({
+                    "type":"stream_event",
+                    "event":{"type":"content_block_delta","index":1,"delta":{
+                        "type":"text_delta","text":"subagent working"
+                    }}
+                })),
+                sub(serde_json::json!({
+                    "type":"assistant",
+                    "message":{"role":"assistant","model":"claude-haiku-sub","content":[
+                        {"type":"tool_use","id":"toolu_sub_glob","name":"Glob","input":{"pattern":"*.rs"}}
+                    ]}
+                })),
+                serde_json::json!({"type":"system","subtype":"task_progress","task_id":"bg-agent"}),
+                sub(serde_json::json!({
+                    "type":"user",
+                    "message":{"role":"user","content":[{
+                        "type":"tool_result","tool_use_id":"toolu_sub_glob","content":"a.rs\nb.rs"
+                    }]},
+                    "tool_use_result":{"filenames":["a.rs","b.rs"],"numFiles":2}
+                })),
+                sub(serde_json::json!({
+                    "type":"assistant",
+                    "message":{"role":"assistant","model":"claude-haiku-sub","content":[
+                        {"type":"text","text":"subagent answer"}
+                    ]}
+                })),
+                serde_json::json!({
+                    "type":"system","subtype":"task_notification",
+                    "task_id":"bg-agent","status":"completed"
+                }),
+                claude_tasks_changed(&[]),
+                serde_json::json!({"type":"system","subtype":"init"}),
+                claude_text_delta("background agent finished"),
+                claude_result(),
+            ],
+        )
+        .await;
+        let kinds: Vec<_> = events
+            .iter()
+            .map(|event| event["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["delta", "done", "turn_resumed", "delta", "done"],
+            "{events:?}"
+        );
+        let text: String = events
+            .iter()
+            .filter(|event| event["kind"] == "delta")
+            .filter_map(|event| event["data"].as_str())
+            .collect();
+        assert_eq!(text, "main startedbackground agent finished", "{events:?}");
+        let leaked = events.iter().any(|event| {
+            let raw = event.to_string();
+            raw.contains("toolu_sub_")
+                || raw.contains("subagent working")
+                || raw.contains("subagent answer")
+                || raw.contains("claude-haiku-sub")
+        });
+        assert!(
+            !leaked,
+            "subagent activity leaked into the main timeline: {events:?}"
+        );
+    }
+
     /// Raw stream captured from the real CLI (`run_in_background` Bash,
     /// `sleep 8`): the first result fires while the task runs, the follow-up
     /// turn arrives after `task_notification` and must reach the user.

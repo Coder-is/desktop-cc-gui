@@ -508,10 +508,44 @@ impl Engine for ClaudeEngine {
     }
 
     fn parse_line(&self, line: &str, out: &mut Vec<EngineEvent>) {
+        self.parse_line_with(line, out, true);
+    }
+}
+
+impl ClaudeEngine {
+    /// Parse one line of the Claude-style stdout protocol (CodeBuddy speaks it
+    /// too). `drop_subagent_lines` opts into the `parent_tool_use_id` filter:
+    /// subagent (Agent/Task) lines share this stdout with the main turn but are
+    /// not main-turn output. Parsing them leaks the subagent's tool results
+    /// into the main timeline (an unknown call id falls back to the newest tool
+    /// row, so they overwrite the Agent row's result), reports the subagent's
+    /// model as the session's, and — once the main turn has ended while a
+    /// background agent keeps working — reopens the settled run
+    /// (`turn_resumed`) on its first tool result, locking the composer into the
+    /// queue for as long as the agent runs. CodeBuddy reports its foreground
+    /// subagents the same way and their writes belong in the main timeline, so
+    /// it passes `false`.
+    pub(crate) fn parse_line_with(
+        &self,
+        line: &str,
+        out: &mut Vec<EngineEvent>,
+        drop_subagent_lines: bool,
+    ) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
         };
         let event_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+        // Content lines only: a `control_*` line is the CLI waiting for our
+        // answer, and dropping one would park the run forever.
+        if drop_subagent_lines
+            && !event_type.starts_with("control_")
+            && value
+                .get("parent_tool_use_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty())
+        {
+            return;
+        }
         match event_type {
             "system" => {
                 push_session_id(&value, "session_id", out);
@@ -2898,5 +2932,153 @@ mod tests {
         assert!(!args
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
+    }
+
+    /// 子代理（`parent_tool_use_id` 非空）的行不属于主轮次：不得产出
+    /// delta / 工具行 / 工具结果 / 模型报告。否则子代理的工具结果会按「最后
+    /// 一个工具行」落到主时间线上，主会话显示成子代理用的模型，后台子代理还会
+    /// 把已结束的主轮次重新拉回运行中。
+    #[test]
+    fn subagent_lines_are_ignored() {
+        let agent = "toolu_subagent_parent";
+        let lines = [
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {"type": "message_start", "message": {"id": "msg_sub"}},
+                "parent_tool_use_id": agent,
+            }),
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_start", "index": 0,
+                    "content_block": {"type": "tool_use", "id": "toolu_sub_bash", "name": "Bash"}
+                },
+                "parent_tool_use_id": agent,
+            }),
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "input_json_delta", "partial_json": "{\"command\":\"echo sub\"}"}
+                },
+                "parent_tool_use_id": agent,
+            }),
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {"type": "content_block_stop", "index": 0},
+                "parent_tool_use_id": agent,
+            }),
+            serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta", "index": 1,
+                    "delta": {"type": "text_delta", "text": "subagent answer"}
+                },
+                "parent_tool_use_id": agent,
+            }),
+            // Claude Code 2.1.351 streams a background Agent as full
+            // assistant snapshots (subagent model + tool calls) and user lines
+            // carrying the tool results.
+            serde_json::json!({
+                "type": "assistant",
+                "session_id": "main-session",
+                "message": {"role": "assistant", "model": "claude-haiku-sub", "content": [
+                    {"type": "tool_use", "id": "toolu_sub_read", "name": "Read",
+                     "input": {"file_path": "/tmp/ws/a.rs"}}
+                ]},
+                "parent_tool_use_id": agent,
+            }),
+            serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_sub_read",
+                    "content": "fn main() {}"
+                }]},
+                "tool_use_result": {"type": "text", "file": {"filePath": "/tmp/ws/a.rs"}},
+                "parent_tool_use_id": agent,
+            }),
+            serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_sub_bash",
+                    "content": "Permission to use Bash has been denied.",
+                    "is_error": true
+                }]},
+                "parent_tool_use_id": agent,
+            }),
+        ];
+        let engine = ClaudeEngine::new();
+        for line in lines {
+            let mut out = Vec::new();
+            engine.parse_line(&line.to_string(), &mut out);
+            assert!(
+                out.is_empty(),
+                "subagent line leaked into main turn: {line} -> {out:?}"
+            );
+        }
+
+        // 主轮次（parent_tool_use_id 为 null 或空串）照常解析。
+        for parent in [Value::Null, serde_json::json!("  ")] {
+            let mut out = Vec::new();
+            engine.parse_line(
+                &serde_json::json!({
+                    "type": "stream_event",
+                    "event": {
+                        "type": "content_block_delta", "index": 0,
+                        "delta": {"type": "text_delta", "text": "main"}
+                    },
+                    "parent_tool_use_id": parent,
+                })
+                .to_string(),
+                &mut out,
+            );
+            assert!(
+                matches!(out.as_slice(), [EngineEvent::Delta(text)] if text == "main"),
+                "{out:?}"
+            );
+        }
+
+        // 不过滤时（CodeBuddy 的入口）子代理行照旧解析。
+        let mut out = Vec::new();
+        engine.parse_line_with(
+            &serde_json::json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "kept"}
+                },
+                "parent_tool_use_id": agent,
+            })
+            .to_string(),
+            &mut out,
+            false,
+        );
+        assert!(
+            matches!(out.as_slice(), [EngineEvent::Delta(text)] if text == "kept"),
+            "{out:?}"
+        );
+
+        // 子代理要权限时 CLI 在等回包：控制请求即使带 parent_tool_use_id 也必须
+        // 照常产出审批事件，丢了它子代理会永远停在等权限上。
+        let mut out = Vec::new();
+        engine.parse_line(
+            &serde_json::json!({
+                "type": "control_request",
+                "request_id": "req-sub-1",
+                "parent_tool_use_id": agent,
+                "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "pwd"}}
+            })
+            .to_string(),
+            &mut out,
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [EngineEvent::ControlPermission { request_id, .. }] if request_id == "req-sub-1"
+            ),
+            "{out:?}"
+        );
     }
 }
