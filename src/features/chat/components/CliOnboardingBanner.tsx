@@ -10,6 +10,7 @@ import {
 } from "@/features/settings/cliLifecycle";
 import type { EngineId } from "@/features/settings/providers";
 import {
+  cliProgressMegabytes,
   cliProgressPercent,
   useCliRunProgress,
   useCliVersionStatuses,
@@ -68,17 +69,22 @@ export function CliOnboardingBanner({ className }: { className?: string }) {
   );
 }
 
-/** 下载 <CLI>; while its download runs, the percentage (when known). */
+/** 下载 <CLI>; while its download runs, the percentage (when known) or the
+ *  megabytes fetched so far. */
 function InstallButton({ engine, name, running }: { engine: EngineId; name: string; running: boolean }) {
   const { t } = useTranslation();
-  const percent = cliProgressPercent(useCliRunProgress(engine));
+  const progress = useCliRunProgress(engine);
+  const percent = cliProgressPercent(progress);
+  const megabytes = cliProgressMegabytes(progress);
   return (
     <Button size="xs" disabled={running} onClick={() => requestCliLifecycle(engine)}>
       {!running
         ? t("chat.cliOnboardingInstall", { engine: name })
-        : percent === null
-          ? t("chat.cliOnboardingDownloading", { engine: name })
-          : t("chat.cliOnboardingDownloadingPercent", { engine: name, percent })}
+        : percent !== null
+          ? t("chat.cliOnboardingDownloadingPercent", { engine: name, percent })
+          : megabytes !== null
+            ? t("chat.cliOnboardingDownloadingMb", { engine: name, mb: megabytes })
+            : t("chat.cliOnboardingDownloading", { engine: name })}
     </Button>
   );
 }

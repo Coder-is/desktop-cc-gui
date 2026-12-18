@@ -179,6 +179,22 @@ describe("CliHeaderActions", () => {
     });
   });
 
+  it("an npm update with no size reads 更新中 with the megabytes fetched", async () => {
+    mocks.cliVersionStatus.mockResolvedValue(versionStatus("dsh", { updateKind: "npm" }));
+    await render("dsh");
+    await act(async () => {
+      claimCliRun("dsh");
+    });
+    expect(container.textContent).toContain("更新中…");
+    await act(async () => {
+      setCliRunProgress("dsh", { done: 85.3 * 1024 * 1024, total: null });
+    });
+    expect(container.textContent).toContain("更新中 85.3 MB");
+    await act(async () => {
+      releaseCliRun("dsh");
+    });
+  });
+
   it("an install of a CLI the app cannot manage shows its version only", async () => {
     mocks.cliVersionStatus.mockResolvedValue(
       versionStatus("qoder", { updateKind: null, latestVersion: null, updateAvailable: false }),

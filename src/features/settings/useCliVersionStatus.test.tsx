@@ -18,7 +18,13 @@ vi.mock("@/features/terminal/sessions", () => ({
 
 import type { CliVersionStatus } from "@/lib/ipc";
 import type { EngineId } from "./providers";
-import { useCliVersionStatus, type CliVersionStatusView } from "./useCliVersionStatus";
+import {
+  cliProgressMegabytes,
+  cliShortVersion,
+  cliVersionEntry,
+  useCliVersionStatus,
+  type CliVersionStatusView,
+} from "./useCliVersionStatus";
 
 // React 18's act() requires this flag to be set by the test environment.
 declare global {
@@ -140,6 +146,36 @@ describe("useCliVersionStatus session store", () => {
     expect(latest.error).toBeNull();
   });
 
+  it("an install counts as running until the re-probe shows the new version", async () => {
+    // Ending it at the installer's exit showed the old version with
+    // 更新至 x.y.z again for a moment, and the run card left before the
+    // "updated" notice could name the new version.
+    mocks.cliVersionStatus.mockResolvedValue(versionStatus("omp", { localVersion: "1.0.0" }));
+    await render("omp");
+    const probe = Promise.withResolvers<CliVersionStatus>();
+    mocks.cliVersionStatus.mockReturnValue(probe.promise);
+    mocks.cliUpdate.mockResolvedValue({ ok: true, version: "1.1.0" });
+    let settled = false;
+
+    await act(async () => {
+      void latest.update("run-3").then(() => {
+        settled = true;
+      });
+    });
+    expect(mocks.cliUpdate).toHaveBeenCalledWith("omp", "run-3");
+    expect(latest.updating).toBe(true);
+    expect(latest.status?.localVersion).toBe("1.0.0");
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      probe.resolve(versionStatus("omp", { localVersion: "1.1.0", updateAvailable: false }));
+      await probe.promise;
+    });
+    expect(latest.updating).toBe(false);
+    expect(latest.status?.localVersion).toBe("1.1.0");
+    expect(settled).toBe(true);
+  });
+
   it("update failure surfaces the error and rejects", async () => {
     mocks.cliVersionStatus.mockResolvedValue(versionStatus("pi"));
     mocks.cliUpdate.mockRejectedValue(new Error("npm boom"));
@@ -166,6 +202,8 @@ describe("useCliVersionStatus session store", () => {
 
       await act(async () => latest.watchTerminal("tab-ok"));
       expect(latest.updating).toBe(true);
+      // The run card says the installer is in the terminal, not "preparing".
+      expect(cliVersionEntry("opencode").terminal).toBe(true);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3000);
       });
@@ -178,6 +216,7 @@ describe("useCliVersionStatus session store", () => {
         await vi.advanceTimersByTimeAsync(1100);
       });
       expect(latest.updating).toBe(false);
+      expect(cliVersionEntry("opencode").terminal).toBe(false);
       expect(latest.error).toBeNull();
       expect(mocks.cliVersionStatus.mock.calls.length).toBe(probesBefore + 1);
     } finally {
@@ -211,5 +250,24 @@ describe("useCliVersionStatus session store", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("CLI run progress helpers", () => {
+  it("prints megabytes only while the download size is unknown", () => {
+    const mib = 1024 * 1024;
+    expect(cliProgressMegabytes(null)).toBeNull();
+    expect(cliProgressMegabytes({ done: 0, total: null })).toBeNull();
+    // npm reports what it fetched, never a total.
+    expect(cliProgressMegabytes({ done: 85.34 * mib, total: null })).toBe("85.3");
+    // With a size, the percentage tells it instead.
+    expect(cliProgressMegabytes({ done: 10 * mib, total: 100 * mib })).toBeNull();
+  });
+
+  it("reads the version number out of a --version line", () => {
+    expect(cliShortVersion("2.1.352 (Claude Code)")).toBe("2.1.352");
+    expect(cliShortVersion("codex-cli 0.142.0")).toBe("0.142.0");
+    expect(cliShortVersion("v1.2.3-beta.1")).toBe("1.2.3-beta.1");
+    expect(cliShortVersion("unknown")).toBe("unknown");
   });
 });

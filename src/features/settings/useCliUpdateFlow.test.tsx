@@ -277,6 +277,46 @@ describe("useCliUpdateFlow", () => {
     });
   });
 
+  it("详情 brings the dialog up over a run in progress, even one still planning", async () => {
+    const planned = Promise.withResolvers<CliUpdatePlan>();
+    mocks.cliUpdatePlan.mockReturnValue(planned.promise);
+    const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();
+    mocks.cliUpdate.mockReturnValue(run.promise);
+    await render("kimi");
+
+    // Nothing running: nothing to show.
+    await act(async () => latest.show());
+    expect(latest.state.visible).toBe(false);
+
+    await act(async () => {
+      void latest.begin();
+    });
+    expect(latest.state.status).toBe("planning");
+    await act(async () => latest.show());
+    expect(latest.state.visible).toBe(true);
+
+    // The plan arriving keeps the dialog the user asked for.
+    await act(async () => {
+      planned.resolve(plan("kimi"));
+      await planned.promise;
+    });
+    expect(latest.state.status).toBe("running");
+    expect(latest.state.visible).toBe(true);
+
+    // Closed, it can be brought back while the run goes on; success ends it.
+    await act(async () => latest.close());
+    expect(latest.state.visible).toBe(false);
+    expect(latest.state.status).toBe("running");
+    await act(async () => latest.show());
+    expect(latest.state.visible).toBe(true);
+    await act(async () => {
+      run.resolve({ ok: true, version: "1.1.0" });
+      await run.promise;
+    });
+    expect(latest.state.status).toBe("idle");
+    expect(latest.state.visible).toBe(false);
+  });
+
   it("closing hides the dialog but never stops the run", async () => {
     mocks.cliUpdatePlan.mockResolvedValue(plan("kimi"));
     const run = Promise.withResolvers<{ ok: boolean; version: string | null }>();

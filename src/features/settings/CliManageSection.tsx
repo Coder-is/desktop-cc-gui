@@ -46,7 +46,9 @@ import {
 } from "./cliOverview";
 import { ENGINE_DOCS_URLS, ENGINE_IDS, notifyCliConfigChanged, type EngineId } from "./providers";
 import {
+  cliProgressMegabytes,
   cliProgressPercent,
+  cliShortVersion as shortVersion,
   useCliRunProgress,
   useCliVersionStatuses,
 } from "./useCliVersionStatus";
@@ -100,11 +102,6 @@ function compareVersions(a: number[], b: number[]): number {
     if (a[index] !== b[index]) return a[index] - b[index];
   }
   return 0;
-}
-
-/** The version number of a `--version` line, falling back to the line. */
-export function shortVersion(text: string): string {
-  return text.match(/\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?/)?.[0] ?? text;
 }
 
 function hhmm(at: number): string {
@@ -647,7 +644,8 @@ function VersionCell({ entry, status }: { entry: OverviewEntry | undefined; stat
 }
 
 /** Download / upgrade through the one-click flow; while it runs the same
- *  button shows the progress (with a fill when the download size is known).
+ *  button shows the progress (with a fill when the download size is known,
+ *  the megabytes fetched so far when it is not).
  *  Base `Button` + a positioned fill layer, so the button keeps the shared
  *  sizes and focus ring. */
 function RowAction({
@@ -664,14 +662,18 @@ function RowAction({
   onUpgrade: () => void;
 }) {
   const { t } = useTranslation();
-  const percent = cliProgressPercent(useCliRunProgress(engine));
+  const progress = useCliRunProgress(engine);
+  const percent = cliProgressPercent(progress);
+  const megabytes = cliProgressMegabytes(progress);
   if (!status) return null;
   const install = !status.installed;
   if (updating) {
     const label =
       percent !== null
         ? t(install ? "settings.cliDownloadingPercent" : "settings.cliUpdatingPercent", { percent })
-        : t(install ? "settings.cliDownloading" : "settings.cliUpdating");
+        : megabytes !== null
+          ? t(install ? "settings.cliDownloadingMb" : "settings.cliUpdatingMb", { mb: megabytes })
+          : t(install ? "settings.cliDownloading" : "settings.cliUpdating");
     // A run in flight ignores clicks but keeps its progress readable (the
     // header's segment does the same), so no disabled gray-out.
     return (

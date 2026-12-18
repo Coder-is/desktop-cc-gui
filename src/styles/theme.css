@@ -141,6 +141,15 @@
     to { transform: scaleX(1); }
   }
 
+  /* 不知道总量的进度条（npm 安装只报已下载多少、下载完后的解包）：一段 40%
+   * 宽的条从左滑到右，表示还在动。只动 transform，不每帧触发布局。见
+   * docs/ui-ux-spec.zh-CN.md 的「CLI 一键下载」条目。 */
+  --animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
+  @keyframes progress-indeterminate {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(250%); }
+  }
+
   /* 编辑器查找/替换浮层入场：淡入 + 轻微下滑。规则见
    * docs/ui-ux-spec.zh-CN.md §3 的「代码编辑器查找/替换」条目。 */
   --animate-editor-search-in: editor-search-in 150ms ease-out;

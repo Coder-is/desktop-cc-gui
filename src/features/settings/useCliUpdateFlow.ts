@@ -86,6 +86,9 @@ export interface CliUpdateFlow {
   begin: (options?: { fromDialog?: boolean }) => Promise<boolean>;
   /** Hide the dialog. A run in progress keeps going. */
   close: () => void;
+  /** Bring the dialog up over a run in progress (the run card's 详情), with
+   *  its plan and live log; no-op when nothing is running. */
+  show: () => void;
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -108,7 +111,8 @@ export function useCliUpdateFlow(
     async (plan: CliUpdatePlan, visible: boolean, generation: number) => {
       const terminalCommand = plan.terminalCommand;
       if (terminalCommand) {
-        setState({ ...IDLE, status: "launching", visible, plan });
+        // `cur.visible`: 详情 was opened while the run was still planning.
+        setState((cur) => ({ ...IDLE, status: "launching", visible: visible || cur.visible, plan }));
         const launch = await launchCliInstallInTerminal(terminalCommand);
         // The installer runs in its tab either way: follow it to completion
         // even if the dialog was closed meanwhile.
@@ -127,7 +131,7 @@ export function useCliUpdateFlow(
       }
 
       const runId = `${engine}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      setState({ ...IDLE, status: "running", visible, plan, runId });
+      setState((cur) => ({ ...IDLE, status: "running", visible: visible || cur.visible, plan, runId }));
       const onEvents = (events: CliUpdateProgress[]) => {
         const lines: CliUpdateLogLine[] = [];
         let progress: CliDownloadProgress | null = null;
@@ -214,5 +218,13 @@ export function useCliUpdateFlow(
     );
   }, []);
 
-  return { state, begin, close };
+  const show = useCallback(() => {
+    setState((cur) =>
+      cur.status === "planning" || cur.status === "launching" || cur.status === "running"
+        ? { ...cur, visible: true }
+        : cur,
+    );
+  }, []);
+
+  return { state, begin, close, show };
 }

@@ -11,7 +11,12 @@ import { openExternal } from "@/lib/platform";
 import { cx } from "@/utils/cx";
 import { ENGINE_DOCS_URLS, type EngineId } from "./providers";
 import { requestCliLifecycle } from "./CliLifecycleDialogHost";
-import { cliProgressPercent, useCliRunProgress, useCliVersionStatus } from "./useCliVersionStatus";
+import {
+  cliProgressMegabytes,
+  cliProgressPercent,
+  useCliRunProgress,
+  useCliVersionStatus,
+} from "./useCliVersionStatus";
 import { dismissCliLifecycle, useCliLifecycle } from "./cliLifecycle";
 import { useChatStore } from "@/features/chat/store";
 
@@ -22,7 +27,8 @@ import { useChatStore } from "@/features/chat/store";
  * the one-click download/update button naming the target version (↓ 下载
  * x.y.z / ↑ 更新至 x.y.z). One click starts it; while it runs, the same
  * segment shows 下载中 / 更新中 with the percentage and a fill when the
- * download reports its size. A failure opens the install dialog with the
+ * download reports its size, or the megabytes fetched so far when it does
+ * not (npm). A failure opens the install dialog with the
  * reason and the log. One piece of information (current → target) reads as
  * one control, and every element shares the small-button 32px height. While
  * that install / update still carries a red dot elsewhere (composer menu,
@@ -75,6 +81,7 @@ export function CliHeaderActions({ engine }: { engine: EngineId }) {
           loading={loading}
           updating={updating}
           percent={cliProgressPercent(progress)}
+          megabytes={cliProgressMegabytes(progress)}
           onBegin={() => requestCliLifecycle(engine)}
         />
       </span>
@@ -163,6 +170,7 @@ function LifecycleButton({
   loading,
   updating,
   percent,
+  megabytes,
   onBegin,
 }: {
   status: CliVersionStatus | null;
@@ -170,6 +178,8 @@ function LifecycleButton({
   updating: boolean;
   /** Download percentage of the running install, when its size is known. */
   percent: number | null;
+  /** Megabytes fetched so far, when the size is not known (npm). */
+  megabytes: string | null;
   onBegin: () => void;
 }) {
   // No lifecycle action when the engine has no install channel (an install
@@ -201,7 +211,12 @@ function LifecycleButton({
         />
       )}
       <span className="relative inline-flex items-center gap-1 tabular-nums">
-        <LifecycleContent status={status} updating={updating} percent={percent} />
+        <LifecycleContent
+          status={status}
+          updating={updating}
+          percent={percent}
+          megabytes={megabytes}
+        />
       </span>
     </button>
   );
@@ -211,10 +226,12 @@ function LifecycleContent({
   status,
   updating,
   percent,
+  megabytes,
 }: {
   status: CliVersionStatus;
   updating: boolean;
   percent: number | null;
+  megabytes: string | null;
 }) {
   const { t } = useTranslation();
   const install = !status.installed;
@@ -226,6 +243,11 @@ function LifecycleContent({
             percent,
           })}
         </>
+      );
+    }
+    if (megabytes !== null) {
+      return (
+        <>{t(install ? "settings.cliDownloadingMb" : "settings.cliUpdatingMb", { mb: megabytes })}</>
       );
     }
     return <>{t(install ? "settings.cliDownloading" : "settings.cliUpdating")}</>;

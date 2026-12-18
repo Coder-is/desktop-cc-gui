@@ -6,6 +6,7 @@ import { Button } from "@/components/base/buttons/button";
 import { ModalShell } from "@/components/dialogs";
 import type { CliUpdatePlan } from "@/lib/ipc";
 import type { EngineId } from "./providers";
+import { CliRunProgressBar, cliRunProgressText } from "./CliRunProgress";
 import type { CliDownloadProgress, CliUpdateFlow, CliUpdateFlowState } from "./useCliUpdateFlow";
 
 /**
@@ -267,42 +268,15 @@ function GoToTerminalButton({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** Megabytes with one decimal, for the download progress line. */
-function megabytes(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1);
-}
-
-/** The app's own download: a bar plus "已下载 x / y MB（z%）". Without a
- *  reported size the bar stays empty and only the downloaded amount shows. */
+/** The run's download: a bar plus "已下载 x / y MB（z%）"; without a size
+ *  (npm) the bar slides and only the downloaded amount shows. */
 function DownloadProgress({ progress }: { progress: CliDownloadProgress }) {
   const { t } = useTranslation();
-  const ratio =
-    progress.total && progress.total > 0 ? Math.min(1, progress.done / progress.total) : null;
-  const percent = ratio === null ? null : Math.floor(ratio * 100);
+  const text = cliRunProgressText(t, progress);
   return (
     <div className="mb-2 flex flex-col gap-1.5">
-      <div
-        role="progressbar"
-        aria-label={t("settings.cliUpdateDownloadProgressLabel")}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent ?? undefined}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-background-tertiary-default"
-      >
-        <div
-          className="h-full rounded-full bg-button-primary transition-[width] duration-150 ease-out"
-          style={{ width: `${(ratio ?? 0) * 100}%` }}
-        />
-      </div>
-      <p className="text-caption-1-regular text-text-secondary tabular-nums">
-        {percent === null || progress.total === null
-          ? t("settings.cliUpdateDownloadProgressUnknown", { done: megabytes(progress.done) })
-          : t("settings.cliUpdateDownloadProgress", {
-              done: megabytes(progress.done),
-              total: megabytes(progress.total),
-              percent,
-            })}
-      </p>
+      <CliRunProgressBar progress={progress} />
+      {text && <p className="text-caption-1-regular text-text-secondary tabular-nums">{text}</p>}
     </div>
   );
 }

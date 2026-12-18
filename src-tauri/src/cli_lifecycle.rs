@@ -18,9 +18,14 @@
 //! `<bin> --version` spawn, so polling would keep the machine awake for
 //! nothing.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tauri::State;
@@ -37,7 +42,21 @@ use crate::AppState;
 pub mod installs;
 
 const CLI_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(420);
+/// An npm install is never stopped in its first 7 minutes (the old fixed
+/// timeout). Past that it goes on while it keeps moving — an output line or
+/// downloaded bytes at least every 2 minutes — so a slow link finishes the
+/// ~160 MB Claude Code package instead of being cut off mid-download, and a
+/// stalled one (npm itself never times out a body that stops arriving) still
+/// ends.
+const NPM_INSTALL_DEADLINE: Deadline = Deadline {
+    patience: Duration::from_secs(420),
+    idle: Duration::from_secs(120),
+    cap: Duration::from_secs(30 * 60),
+};
+/// How often the npm download watch looks at npm's cache.
+const NPM_PROGRESS_POLL: Duration = Duration::from_millis(500);
+/// `npm config get cache` normally answers in about a second.
+const NPM_CONFIG_TIMEOUT: Duration = Duration::from_secs(20);
 /// Bytes of installer output quoted back in a failure error.
 const ERROR_TAIL_CAP: usize = 2048;
 /// Chars per streamed output line; minified progress-bar lines would
@@ -46,7 +65,7 @@ const PROGRESS_LINE_CAP: usize = 1000;
 /// Per-stream capture cap for run_capture/run_streaming. Callers need the
 /// first line (version probes) or a failure tail — both fit in a few KB,
 /// and normal npm output stays well under this. Without a cap a chatty or
-/// stuck installer buffered unboundedly for up to INSTALL_TIMEOUT.
+/// stuck installer buffered unboundedly until its deadline.
 const CAPTURE_CAP_BYTES: usize = 1024 * 1024;
 
 /// npm-distributed engines → registry package, for npm installs and their
@@ -481,7 +500,10 @@ async fn download_and_activate(engine: &str, reporter: &ProgressReporter) -> Res
 }
 
 /// npm global install argv, shared by the plan preview and the run so the
-/// dialog always shows exactly what will execute.
+/// dialog always shows exactly what will execute. `--loglevel=http` prints a
+/// line per registry request as it completes; at the default level npm says
+/// nothing until the install is over, and the live log sat on "waiting for
+/// output" for minutes.
 fn npm_install_argv(package: &str) -> (String, Vec<String>) {
     let npm = resolve::resolve_launchable_cli_binary("npm");
     let args = vec![
@@ -491,6 +513,7 @@ fn npm_install_argv(package: &str) -> (String, Vec<String>) {
         "--fetch-retries=5".to_string(),
         "--no-audit".to_string(),
         "--no-fund".to_string(),
+        "--loglevel=http".to_string(),
         format!("{package}@latest"),
     ];
     (npm, args)
@@ -613,11 +636,22 @@ async fn run_npm_install(package: &str, reporter: &ProgressReporter) -> Result<(
     let (npm, args) = npm_install_argv(package);
     let mut command = command_for_binary(&npm);
     command.args(&args);
-    let output = run_streaming(&mut command, INSTALL_TIMEOUT, reporter)
-        .await
-        .map_err(|e| format!("无法运行 npm（{npm}）：{e}"))?;
+    let watch = NpmDownloadWatch::start(npm.clone(), reporter.clone());
+    let started = Instant::now();
+    let output = run_streaming(&mut command, NPM_INSTALL_DEADLINE, reporter).await;
+    let elapsed = started.elapsed();
+    watch.stop().await;
+    let output = output.map_err(|e| format!("无法运行 npm（{npm}）：{e}"))?;
     if output.timed_out {
-        return Err("npm 安装超时（420 秒），请检查网络后重试。".to_string());
+        let cap_minutes = NPM_INSTALL_DEADLINE.cap.as_secs() / 60;
+        return Err(if elapsed >= NPM_INSTALL_DEADLINE.cap {
+            format!("npm 安装超过 {cap_minutes} 分钟仍未完成，已停止。请检查网络后重试。")
+        } else {
+            format!(
+                "npm 安装已经 {} 秒没有任何进展（没有输出，下载量也不再增加），已停止。请检查网络后重试。",
+                NPM_INSTALL_DEADLINE.idle.as_secs()
+            )
+        });
     }
     if !output.status.map(|s| s.success()).unwrap_or(false) {
         let combined = format!("{}\n{}", output.stdout, output.stderr);
@@ -634,17 +668,152 @@ async fn run_npm_install(package: &str, reporter: &ProgressReporter) -> Result<(
     Ok(())
 }
 
+// ==================== npm download progress ====================
+
+/// Live download size of a running `npm install`. npm prints nothing while a
+/// package downloads (Claude Code's platform package is ~160 MB: minutes on
+/// a slow link), so the run looked stuck. npm's cache (cacache) streams every
+/// download into `<cache>/_cacache/tmp/<unique name>` as the bytes arrive and
+/// moves the file into place when it completes, so the files there show what
+/// has been downloaded so far. The registry gives no tarball size up front:
+/// the progress carries the downloaded amount only (`total: null`).
+///
+/// Finding the cache takes one `npm config get cache` (it honours `.npmrc`
+/// and `npm_config_cache`, which a guessed default path would miss), run
+/// next to the install so the install does not wait for it; the watch itself
+/// only lists one directory twice a second.
+struct NpmDownloadWatch {
+    stop: mpsc::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl NpmDownloadWatch {
+    fn start(npm: String, reporter: ProgressReporter) -> Self {
+        // Files npm touches from now on are this run's; older ones are left
+        // over from an interrupted install. The slack absorbs coarse file
+        // timestamps.
+        let since = SystemTime::now()
+            .checked_sub(Duration::from_secs(2))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let (stop, stopped) = mpsc::channel::<()>();
+        let task = tokio::spawn(async move {
+            let Some(cache) = npm_cache_dir(&npm).await else {
+                return;
+            };
+            let tmp = cache.join("_cacache").join("tmp");
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut tally = DownloadTally::new(since);
+                let mut reported = 0;
+                // Wakes on every poll; `stop` (or dropping the sender) ends it.
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(NPM_PROGRESS_POLL) {
+                    let done = tally.scan(&tmp);
+                    if done > reported {
+                        reported = done;
+                        reporter.emit_bytes(done, None);
+                    }
+                }
+            })
+            .await;
+        });
+        Self { stop, task }
+    }
+
+    /// End the watch before the run reports its outcome: a poll in flight
+    /// finishes, a cache lookup still going is dropped.
+    async fn stop(self) {
+        let Self { stop, mut task } = self;
+        let _ = stop.send(());
+        if timeout(NPM_PROGRESS_POLL * 2, &mut task).await.is_err() {
+            task.abort();
+        }
+    }
+}
+
+/// npm's cache directory, as npm itself resolves it.
+async fn npm_cache_dir(npm: &str) -> Option<PathBuf> {
+    let mut command = command_for_binary(npm);
+    command.args(["config", "get", "cache"]);
+    let output = run_capture(&mut command, NPM_CONFIG_TIMEOUT).await.ok()?;
+    if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+        return None;
+    }
+    output
+        .stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Downloaded bytes seen in a cacache `tmp` directory: the largest size seen
+/// per file, summed. A finished download leaves the directory, so its last
+/// size is kept and the total never goes backwards.
+struct DownloadTally {
+    since: SystemTime,
+    seen: HashMap<OsString, u64>,
+}
+
+impl DownloadTally {
+    fn new(since: SystemTime) -> Self {
+        Self {
+            since,
+            seen: HashMap::new(),
+        }
+    }
+
+    fn scan(&mut self, dir: &Path) -> u64 {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                // Stat the file itself: the directory listing's size (what
+                // `DirEntry::metadata` reads on Windows) is only brought up to
+                // date once the writer closes the file.
+                let Ok(meta) = std::fs::metadata(entry.path()) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.modified().map_or(true, |at| at < self.since) {
+                    continue;
+                }
+                let size = self.seen.entry(entry.file_name()).or_insert(0);
+                *size = (*size).max(meta.len());
+            }
+        }
+        self.seen.values().sum()
+    }
+}
+
 // ==================== Progress streaming ====================
 
 /// Per-run reporter: streams installer output lines to the frontend as
 /// batched `cli://update-progress` events (32ms/64KB, same as terminal
 /// output), so the dialog renders the install as it happens. The `run_id`
 /// scopes events to one confirmed run; the frontend ignores anything else.
+/// Every event also counts as a sign of life for the run's [`Deadline`].
 #[derive(Clone)]
 struct ProgressReporter {
     sink: Arc<EventSink>,
     run_id: Arc<str>,
     engine: Arc<str>,
+    activity: Arc<Activity>,
+}
+
+/// When a run last reported anything (an output line, downloaded bytes).
+struct Activity {
+    origin: Instant,
+    /// Milliseconds after `origin`.
+    last: AtomicU64,
+}
+
+impl Activity {
+    fn touch(&self) {
+        let now = u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last.store(now, Ordering::Relaxed);
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.origin
+            .elapsed()
+            .saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)))
+    }
 }
 
 impl ProgressReporter {
@@ -653,11 +822,16 @@ impl ProgressReporter {
             sink: EventSink::with_name(emitters, CLI_UPDATE_PROGRESS_EVENT),
             run_id: run_id.into(),
             engine: engine.into(),
+            activity: Arc::new(Activity {
+                origin: Instant::now(),
+                last: AtomicU64::new(0),
+            }),
         }
     }
 
     /// phase: "started" | "stdout" | "stderr" | "finished"
     fn emit(&self, phase: &'static str, line: Option<String>, exit_ok: Option<bool>) {
+        self.activity.touch();
         self.sink.push(serde_json::json!({
             "runId": self.run_id,
             "engine": self.engine,
@@ -667,29 +841,67 @@ impl ProgressReporter {
         }));
     }
 
+    /// Bytes downloaded so far (phase "progress"; callers throttle).
+    fn emit_bytes(&self, done: u64, total: Option<u64>) {
+        self.activity.touch();
+        self.sink.push(serde_json::json!({
+            "runId": self.run_id,
+            "engine": self.engine,
+            "phase": "progress",
+            "line": null,
+            "exitOk": null,
+            "done": done,
+            "total": total,
+        }));
+    }
+
     /// The app's own download: steps become log lines, byte counts the
-    /// dialog's progress bar (phase "progress", throttled at the source).
+    /// dialog's progress bar (throttled at the source).
     fn emit_download(&self, event: crate::cli_download::Event) {
         match event {
             crate::cli_download::Event::Line(line) => self.emit("stdout", Some(line), None),
-            crate::cli_download::Event::Bytes { done, total } => {
-                self.sink.push(serde_json::json!({
-                    "runId": self.run_id,
-                    "engine": self.engine,
-                    "phase": "progress",
-                    "line": null,
-                    "exitOk": null,
-                    "done": done,
-                    "total": total,
-                }))
-            }
+            crate::cli_download::Event::Bytes { done, total } => self.emit_bytes(done, total),
         }
+    }
+
+    /// How long since the run last reported anything.
+    fn idle_for(&self) -> Duration {
+        self.activity.idle_for()
     }
 
     fn flush(&self) {
         self.sink.flush();
     }
 }
+
+/// When a streamed install is given up on: never before `patience`, then
+/// once nothing was reported for `idle`, and at `cap` even while it still
+/// moves.
+#[derive(Debug, Clone, Copy)]
+struct Deadline {
+    patience: Duration,
+    idle: Duration,
+    cap: Duration,
+}
+
+impl Deadline {
+    /// Stopped at `limit`, whatever it reports.
+    #[cfg(test)]
+    const fn fixed(limit: Duration) -> Self {
+        Self {
+            patience: limit,
+            idle: Duration::ZERO,
+            cap: limit,
+        }
+    }
+
+    fn expired(&self, age: Duration, idle: Duration) -> bool {
+        age >= self.cap || (age >= self.patience && idle >= self.idle)
+    }
+}
+
+/// How often a streamed run checks its [`Deadline`].
+const DEADLINE_CHECK: Duration = Duration::from_millis(250);
 
 // ==================== Shared process helpers ====================
 
@@ -768,11 +980,13 @@ fn spawn_read_all<R: AsyncRead + Unpin + Send + 'static>(pipe: R) -> JoinHandle<
     })
 }
 /// Like `run_capture`, but each output line is also pushed to the progress
-/// reporter as it arrives. The full text is still captured for failure
-/// tails, so error reporting is unchanged.
+/// reporter as it arrives, and the run ends at its [`Deadline`] — which
+/// counts everything the reporter sends (lines, and bytes a download watch
+/// reports through it) as a sign of life. The full text is still captured
+/// for failure tails, so error reporting is unchanged.
 async fn run_streaming(
     command: &mut Command,
-    limit: Duration,
+    deadline: Deadline,
     reporter: &ProgressReporter,
 ) -> Result<ProcOutput, String> {
     command
@@ -785,6 +999,7 @@ async fn run_streaming(
     crate::engine::hide_console(command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
+    let started = Instant::now();
     // Same kill-on-close job rationale as run_capture above.
     #[cfg(windows)]
     let _tree_guard = crate::engine::job::assign_kill_on_close(&child);
@@ -797,10 +1012,22 @@ async fn run_streaming(
         .stderr
         .take()
         .map(|pipe| spawn_read_lines(pipe, reporter.clone(), "stderr"));
-    let (status, timed_out) = match timeout(limit, child.wait()).await {
-        Ok(Ok(status)) => (Some(status), false),
-        Ok(Err(e)) => return Err(e.to_string()),
-        Err(_) => {
+    let exited = loop {
+        tokio::select! {
+            // `Child::wait` is cancel safe: losing the race to the timer and
+            // waiting again later misses nothing.
+            status = child.wait() => break Some(status),
+            () = tokio::time::sleep(DEADLINE_CHECK) => {
+                if deadline.expired(started.elapsed(), reporter.idle_for()) {
+                    break None;
+                }
+            }
+        }
+    };
+    let (status, timed_out) = match exited {
+        Some(Ok(status)) => (Some(status), false),
+        Some(Err(e)) => return Err(e.to_string()),
+        None => {
             if let Some(pid) = pid {
                 crate::engine::kill_process_group(pid);
             }
@@ -953,9 +1180,13 @@ mod tests {
         let mut command = Command::new("bash");
         command.args(["-c", "printf 'out1\\nout2\\n'; printf 'err1\\n' >&2"]);
 
-        let output = run_streaming(&mut command, Duration::from_secs(10), &reporter)
-            .await
-            .unwrap();
+        let output = run_streaming(
+            &mut command,
+            Deadline::fixed(Duration::from_secs(10)),
+            &reporter,
+        )
+        .await
+        .unwrap();
 
         // Captured text is unchanged from run_capture semantics.
         assert_eq!(output.stdout, "out1\nout2\n");
@@ -985,6 +1216,122 @@ mod tests {
             lines,
             vec![("stdout", "out1"), ("stdout", "out2"), ("stderr", "err1")]
         );
+    }
+
+    fn test_reporter() -> ProgressReporter {
+        struct Discard;
+        impl crate::event_sink::Emit for Discard {
+            fn emit_json(&self, _name: &str, _raw_json: &str) {}
+        }
+        let emitters = crate::event_sink::BroadcastEmit::new(Arc::new(Discard));
+        ProgressReporter::new(emitters, "run-test".to_string(), "claude".to_string())
+    }
+
+    /// The npm deadline never stops a run in its patience window, then only
+    /// a quiet one; the cap holds even while it keeps moving.
+    #[test]
+    fn deadline_waits_out_patience_then_needs_quiet() {
+        let secs = Duration::from_secs;
+        let deadline = Deadline {
+            patience: secs(420),
+            idle: secs(120),
+            cap: secs(1800),
+        };
+        // Silent for minutes, but still inside the old fixed timeout.
+        assert!(!deadline.expired(secs(419), secs(419)));
+        // Past it: a moving download goes on, a stalled one ends.
+        assert!(!deadline.expired(secs(900), secs(5)));
+        assert!(!deadline.expired(secs(900), secs(119)));
+        assert!(deadline.expired(secs(900), secs(120)));
+        assert!(deadline.expired(secs(1800), secs(0)));
+        // A fixed deadline is the old timeout.
+        let fixed = Deadline::fixed(secs(10));
+        assert!(!fixed.expired(secs(9), secs(9)));
+        assert!(fixed.expired(secs(10), secs(0)));
+    }
+
+    /// A download npm streams into its cache tmp dir counts as it grows; a
+    /// finished one keeps its size after it moves out, and files left over
+    /// from an earlier run are not counted.
+    #[test]
+    fn download_tally_counts_this_runs_tmp_files_and_never_goes_back() {
+        let dir = std::env::temp_dir().join(format!("ccgui-npm-tally-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("stale");
+        std::fs::write(&stale, vec![0u8; 4096]).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut tally = DownloadTally::new(SystemTime::now() - Duration::from_secs(2));
+        assert_eq!(tally.scan(&dir.join("missing")), 0);
+        assert_eq!(tally.scan(&dir), 0);
+
+        let packument = dir.join("a");
+        let tarball = dir.join("b");
+        std::fs::write(&packument, vec![0u8; 100]).unwrap();
+        std::fs::write(&tarball, vec![0u8; 1000]).unwrap();
+        assert_eq!(tally.scan(&dir), 1100);
+        std::fs::write(&tarball, vec![0u8; 5000]).unwrap();
+        assert_eq!(tally.scan(&dir), 5100);
+        // Both downloads complete and move into the content store.
+        std::fs::remove_file(&packument).unwrap();
+        std::fs::remove_file(&tarball).unwrap();
+        assert_eq!(tally.scan(&dir), 5100);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Past its patience a run that keeps printing goes on; one that falls
+    /// silent is stopped once it has been quiet for the idle window.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_streaming_extends_while_output_keeps_coming() {
+        let deadline = Deadline {
+            patience: Duration::from_millis(300),
+            idle: Duration::from_millis(1500),
+            cap: Duration::from_secs(20),
+        };
+        let mut moving = Command::new("bash");
+        moving.args([
+            "-c",
+            "for i in 1 2 3 4 5 6 7 8; do echo $i; sleep 0.3; done",
+        ]);
+        let output = run_streaming(&mut moving, deadline, &test_reporter())
+            .await
+            .unwrap();
+        assert!(
+            !output.timed_out,
+            "a run that keeps printing must not be stopped"
+        );
+        assert_eq!(output.status.map(|s| s.success()), Some(true));
+
+        let mut stalled = Command::new("bash");
+        stalled.args(["-c", "echo start; sleep 30"]);
+        let started = Instant::now();
+        let output = run_streaming(&mut stalled, deadline, &test_reporter())
+            .await
+            .unwrap();
+        assert!(output.timed_out);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a silent run ends after the idle window, not at the cap"
+        );
+    }
+
+    /// The download watch reports through the reporter, so bytes alone keep
+    /// a silent npm alive.
+    #[tokio::test]
+    async fn reported_bytes_count_as_activity() {
+        let reporter = test_reporter();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(reporter.idle_for() >= Duration::from_millis(30));
+        reporter.emit_bytes(1024, None);
+        assert!(reporter.idle_for() < Duration::from_millis(30));
     }
 
     /// Windows npm globals are `%APPDATA%\npm\<cli>.cmd` shims next to a

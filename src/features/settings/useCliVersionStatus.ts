@@ -28,6 +28,9 @@ interface Entry {
   /** An install / update of this CLI is running, from whichever entry point
    *  started it (settings header, composer menu, banners, DSH card). */
   updating: boolean;
+  /** That run is the CLI's official installer in a built-in terminal tab
+   *  (no byte progress; its output is in the tab). */
+  terminal: boolean;
   inflight: Promise<void> | null;
 }
 
@@ -44,6 +47,7 @@ const EMPTY: Entry = {
   loading: false,
   error: null,
   updating: false,
+  terminal: false,
   inflight: null,
 };
 
@@ -188,7 +192,7 @@ export function resetCliVersionStoreForTests() {
 export function claimCliRun(engine: EngineId): boolean {
   if ((entries.get(engine) ?? EMPTY).updating) return false;
   setCliRunProgress(engine, null);
-  patch(engine, { updating: true, error: null });
+  patch(engine, { updating: true, terminal: false, error: null });
   return true;
 }
 
@@ -225,14 +229,30 @@ export function useCliRunProgress(engine: string): CliDownloadProgress | null {
   return useSyncExternalStore(subscribeProgress, () => progressByEngine.get(engine) ?? null);
 }
 
+/** The version number of a `--version` line ("2.1.352 (Claude Code)" →
+ *  "2.1.352"), falling back to the line. */
+export function cliShortVersion(text: string): string {
+  return text.match(/\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?/)?.[0] ?? text;
+}
+
 /** Whole percent of a download, when its size is known. */
 export function cliProgressPercent(progress: CliDownloadProgress | null): number | null {
   if (!progress || progress.total === null || progress.total <= 0) return null;
   return Math.min(100, Math.floor((progress.done / progress.total) * 100));
 }
 
+/** Megabytes downloaded so far (one decimal) when the size is not known —
+ *  an npm install reports the bytes it has fetched but never a total. */
+export function cliProgressMegabytes(progress: CliDownloadProgress | null): string | null {
+  if (!progress || progress.done <= 0 || cliProgressPercent(progress) !== null) return null;
+  return (progress.done / (1024 * 1024)).toFixed(1);
+}
+
 /** Install/update an engine, then re-probe so badges reflect the result.
- *  `runId` scopes the streamed `cli://update-progress` events to this run. */
+ *  `runId` scopes the streamed `cli://update-progress` events to this run.
+ *  The run counts as going until the re-probe lands: ending it earlier showed
+ *  the old version with 更新至 x.y.z for a moment, and the run card would
+ *  vanish before the "updated" notice could name the new version. */
 async function update(engine: EngineId, runId: string): Promise<void> {
   patch(engine, { updating: true, error: null });
   try {
@@ -243,12 +263,15 @@ async function update(engine: EngineId, runId: string): Promise<void> {
     patch(engine, { updating: false, error: message });
     throw e;
   }
-  setCliRunProgress(engine, null);
-  patch(engine, { updating: false });
   // A first install makes the engine available: let the chat re-list
   // engines and models instead of waiting for a restart.
   notifyCliConfigChanged();
-  await refresh(engine);
+  try {
+    await refresh(engine);
+  } finally {
+    setCliRunProgress(engine, null);
+    patch(engine, { updating: false });
+  }
 }
 
 /** Terminal installs report through their tab's output (see
@@ -266,12 +289,12 @@ const terminalWatches = new Map<string, ReturnType<typeof setInterval>>();
 function watchTerminal(engine: EngineId, terminalId: string): void {
   const previous = terminalWatches.get(engine);
   if (previous !== undefined) clearInterval(previous);
-  patch(engine, { updating: true, error: null });
+  patch(engine, { updating: true, terminal: true, error: null });
   const startedAt = Date.now();
   const finish = (error: string | null) => {
     clearInterval(timer);
     if (terminalWatches.get(engine) === timer) terminalWatches.delete(engine);
-    patch(engine, { updating: false, error });
+    patch(engine, { updating: false, terminal: false, error });
     void refresh(engine).then(() => {
       // A successful probe clears the error; keep the failed run's.
       if (error) patch(engine, { error });

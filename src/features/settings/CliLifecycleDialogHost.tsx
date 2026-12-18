@@ -1,5 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { CliUpdateDialog } from "./CliUpdateDialog";
+import { announceCliRunSucceeded, registerCliRunDetails } from "./cliRunActivity";
 import type { EngineId } from "./providers";
 import { useCliUpdateFlow } from "./useCliUpdateFlow";
 import { cliVersionEntry } from "./useCliVersionStatus";
@@ -8,10 +9,12 @@ import { cliVersionEntry } from "./useCliVersionStatus";
  * One-click install / update, started from anywhere: the CLI 管理 header, the
  * composer's engine menu, the first-run banner and the session error banner
  * call {@link requestCliLifecycle}. Mounted once at the app root, it runs each
- * requested engine's install right away — the clicked control shows the
- * progress from the shared version store — and shows the dialog only when the
- * run fails or hands the official installer to the terminal. An engine's
- * request ends when its run does (and its dialog, if any, is closed).
+ * requested engine's install right away — the clicked control and the
+ * app-wide run card (CliRunToasts) show the progress from the shared version
+ * store, so no page has to stay open — and shows the dialog only when the run
+ * fails or hands the official installer to the terminal, or when the card's
+ * 详情 asks for it. A successful run leaves the card's "updated" notice. An
+ * engine's request ends when its run does (and its dialog, if any, is closed).
  */
 
 let requested: readonly EngineId[] = [];
@@ -64,8 +67,18 @@ export function CliLifecycleDialogHost() {
 }
 
 function EngineLifecycleRun({ engine }: { engine: EngineId }) {
-  const flow = useCliUpdateFlow(engine);
-  const { begin } = flow;
+  /** The CLI was missing when this run started: the notice says installed. */
+  const install = useRef(cliVersionEntry(engine).status?.installed === false);
+  const flow = useCliUpdateFlow(engine, {
+    // Runs after the re-probe, so the version is the one now in use.
+    onSuccess: () =>
+      announceCliRunSucceeded({
+        engine,
+        install: install.current,
+        version: cliVersionEntry(engine).status?.localVersion ?? null,
+      }),
+  });
+  const { begin, show } = flow;
   const status = flow.state.status;
   /** Started once, even when effects run twice (StrictMode). */
   const started = useRef(false);
@@ -79,6 +92,8 @@ function EngineLifecycleRun({ engine }: { engine: EngineId }) {
       if (!began) release(engine);
     });
   }, [begin, engine]);
+
+  useEffect(() => registerCliRunDetails(engine, show), [engine, show]);
 
   useEffect(() => {
     if (status !== "idle") {

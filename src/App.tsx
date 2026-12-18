@@ -28,6 +28,7 @@ import { WEB_ACCESS_AUTO_START_KEY } from "@/features/settings/web-access-keys";
 import { NativeTitleTooltip } from "@/components/base/tooltip/native-title-tooltip";
 import { syncCcplChannels } from "@/features/settings/ccplChannels";
 import { CliLifecycleDialogHost } from "@/features/settings/CliLifecycleDialogHost";
+import { CliRunToasts } from "@/features/settings/CliRunToasts";
 import { DeepLinkHost } from "@/features/deep-link/DeepLinkHost";
 import { checkCliVersionsAfterStartup } from "@/features/settings/cliLifecycle";
 import { useChatStore } from "@/features/chat/store";
@@ -169,7 +170,16 @@ function MainApp() {
         {/* Non-modal plugin viewport mounts, independent of the route. */}
         <PluginOverlayHost />
       </HashRouter>
-      <UpdateToast />
+      {/* Floating cards, bottom right: CLI installs in progress (desktop),
+          then the app update. z-105 outranks the fullscreen page shells
+          (settings / plugin pages, z-100) so a card can be acted on without
+          closing them; modals (z-110) stay above — they hide the rest of the
+          app from assistive tech, so a card over their backdrop would be
+          clickable but unannounced. */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-105 flex w-80 flex-col gap-2 *:pointer-events-auto">
+        {!isWeb && <CliRunToasts />}
+        <UpdateToast />
+      </div>
       <GrantAccessDialogHost />
       <CredentialConsentDialogHost />
       <McpProbeConfirmHost />

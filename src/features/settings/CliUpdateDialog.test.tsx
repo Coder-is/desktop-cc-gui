@@ -42,6 +42,7 @@ function flow(state: Partial<CliUpdateFlowState>): CliUpdateFlow {
     },
     begin: vi.fn(async () => true),
     close: vi.fn(),
+    show: vi.fn(),
   };
 }
 

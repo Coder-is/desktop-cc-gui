@@ -87,15 +87,10 @@ function UpdateToastActions({
 }
 
 /**
- * Floating update banner, mounted once in App. Auto-check failures stay
- * silent; the toast appears when an update is actually available, tracks
+ * Floating update banner, mounted once in App's bottom-right card stack
+ * (which sets its position and layer). Auto-check failures stay silent; the
+ * toast appears when an update is actually available, tracks
  * download/install, and surfaces errors from user-initiated actions.
- *
- * z-105: outranks the fullscreen page shells (settings / plugin pages,
- * z-100) so a check started inside settings can be acted on — "update
- * now" — without closing it first. Modals (z-110) stay above: they hide
- * the rest of the app from assistive tech, so a toast floating over their
- * backdrop would be clickable but unannounced.
  */
 export function UpdateToast() {
   const stage = useUpdateStore((s) => s.stage);
@@ -127,7 +122,7 @@ export function UpdateToast() {
           exit={{ opacity: 0, y: 16 }}
           transition={{ duration: 0.18 }}
           role="status"
-          className="fixed bottom-4 right-4 z-105 flex w-80 flex-col gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-xl"
+          className="flex w-full flex-col gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-xl"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2">
