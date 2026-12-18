@@ -382,6 +382,7 @@ export const en: Messages = {
     agyEffortUnavailable: "Antigravity's {{model}} has no \"{{effort}}\" reasoning level. Available: {{available}}.",
     agyEffortSwitch: "Use {{effort}}",
     agyAutoModeUnavailable: "Antigravity's Auto mode is not available for this account, so \"Approve for me\" ran as \"Auto\" this time: edits go through, commands are refused. To run commands, pick \"Bypass all\". Auto mode is offered only to some Google accounts (not to API-key channels such as ccpl).",
+    codexSandboxSetupStalled: "Codex's Windows sandbox never finished getting ready, so no command could run this turn. The first time a writable sandbox is used in a folder, Codex gives the sandbox write access to every file in it: on a large folder that takes minutes, every command waits until it is done, and once done it never has to happen again. This time it did not finish in time. You can open a smaller project folder and send again, switch to \"Bypass all\" for this task (commands then run outside the sandbox), or set sandbox = \"mxc\" under [windows] in ~/.codex/config.toml (the sandbox the Codex desktop app uses; it needs no per-file grants, where the system supports it).",
     sendBlockedNoSession: "Start a session in the sidebar before sending",
     sendBlockedNoEngine: "No CLI is enabled, so sending is unavailable",
     inputBlockedNoSession: "Start a session in the sidebar, then type here",

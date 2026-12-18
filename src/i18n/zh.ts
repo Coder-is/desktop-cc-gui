@@ -368,6 +368,7 @@ export const zh = {
     agyEffortUnavailable: "反重力的 {{model}} 没有「{{effort}}」推理档，可选：{{available}}。",
     agyEffortSwitch: "改成 {{effort}}",
     agyAutoModeUnavailable: "当前反重力账号用不了 Auto 模式，「帮我批准」这次按「自动」运行：改文件照常，命令会被拒绝。要跑命令请改用「全部跳过」。Auto 模式只对部分 Google 账号开放（ccpl 这类 API Key 渠道没有）。",
+    codexSandboxSetupStalled: "Codex 的 Windows 沙箱一直没准备好，这一轮的命令都跑不了。第一次在某个文件夹里用可写沙箱时，Codex 要先给文件夹里每个文件加上沙箱的写权限：文件很多时要好几分钟，做完之前命令全部卡住，做完一次以后就不用再等。这次等了很久也没做完。可以：打开小一点的项目文件夹再发；或者这次改用「全部跳过」（命令不经过沙箱）；或者在 ~/.codex/config.toml 的 [windows] 下把 sandbox 改成 \"mxc\"（Codex 桌面版在用的沙箱，不用逐个文件授权，要系统支持）。",
     sendBlockedNoSession: "先在侧栏新建一个会话，才能发送消息",
     sendBlockedNoEngine: "还没有启用任何 CLI，暂时无法发送",
     inputBlockedNoSession: "先在侧栏新建一个会话，再在这里输入",

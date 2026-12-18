@@ -139,6 +139,20 @@ describe("SessionErrorBanner", () => {
     expect(container.textContent).not.toContain(i18n.t("chat.agyAutoModeUnavailable"));
   });
 
+  it("explains a Codex sandbox setup that never finished, with the run's words one click away", async () => {
+    // How codex_app.rs ends the run (SANDBOX_SETUP_STALLED + the app-server's stderr).
+    const stalled =
+      "Codex Windows sandbox setup did not finish within 20 minutes: Codex is still giving its sandbox write access to every file under D:\\work (workspace-write; [windows] sandbox in ~/.codex/config.toml). No command can run until it finishes.";
+    await render(stalled);
+    expect(container.textContent).toContain(i18n.t("chat.codexSandboxSetupStalled"));
+    // Not a CLI version problem: no probe, no update button.
+    expect(refreshCliVersion).not.toHaveBeenCalled();
+    expect(button(i18n.t("chat.cliErrorUpdate", { engine: "Codex CLI" }))).toBeUndefined();
+    expect(container.querySelector("pre")).toBeNull();
+    await act(async () => button(i18n.t("chat.cliErrorDetails"))!.click());
+    expect(container.querySelector("pre")?.textContent).toBe(stalled);
+  });
+
   it("restates an outdated-Codex rejection with the update as the way out", async () => {
     setStatus(status());
     await render(CODEX_ERROR);

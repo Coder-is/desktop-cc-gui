@@ -1,16 +1,27 @@
 use super::{
     command_for_binary, images, parse_tool_args_value, safe_prompt_arg, tool_call_message,
-    tool_result_patch, BuiltCommand, Engine, EngineEvent, SendRequest,
+    tool_call_message_with_id, tool_result_patch, tool_result_patch_with_id, BuiltCommand, Engine,
+    EngineEvent, SendRequest,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// Antigravity CLI (`agy`) home: `$ANTIGRAVITY_HOME` or `~/.gemini/antigravity-cli`.
 pub(crate) fn agy_home() -> PathBuf {
     crate::engine::engine_home(Some("ANTIGRAVITY_HOME"), ".gemini/antigravity-cli")
 }
 
-pub struct AgyEngine;
+#[derive(Default)]
+pub struct AgyEngine {
+    /// Tool steps whose timeline row is already open, by call id (see
+    /// [`tool_step_id`]). agy 1.5.31 / 1.6.0 report a tool step when it starts
+    /// (`state: ACTIVE`) and again when it settles (`DONE` with `output`,
+    /// `ERROR` with `error`), and both lines carry the parameters: only the
+    /// first line of a step may open a row, the rest settle it.
+    open_tool_steps: Mutex<HashSet<String>>,
+}
 
 /// Gemini API Key 渠道（比如 ccpl 号池）的令牌变量。渠道带上它，agy 就该用这把 Key，
 /// 而不是本机的 Google 登录（provider_files::env_mapping 把渠道的 apiKey 映射到这里）。
@@ -105,7 +116,7 @@ impl Engine for AgyEngine {
             "init" => {
                 push_conversation_id(nested(&value, "init"), out);
             }
-            "step_update" => parse_step_update(nested(&value, "step_update"), out),
+            "step_update" => self.parse_step_update(nested(&value, "step_update"), out),
             "result" => parse_result(nested(&value, "result"), out),
             "error" => {
                 let message = string_field(&value, "message")
@@ -165,7 +176,7 @@ fn build(req: &SendRequest, bin: &str, gemini_api: bool) -> Result<BuiltCommand,
     cmd.arg("--print-timeout");
     cmd.arg("60m");
     cmd.arg("--disable-slash-commands");
-    let permission = AgyEngine.resolve_permission(req.permission.as_deref());
+    let permission = AgyEngine::default().resolve_permission(req.permission.as_deref());
     if let Some(settings) = session_settings(gemini_api, permission) {
         cmd.arg("--settings");
         cmd.arg(settings);
@@ -394,35 +405,116 @@ fn push_conversation_id(value: &Value, out: &mut Vec<EngineEvent>) {
     }
 }
 
-fn parse_step_update(step: &Value, out: &mut Vec<EngineEvent>) {
-    // Deltas are verbatim stream chunks: whitespace at either edge is real
-    // content (the space in `## `, list/table newlines, code indentation) and
-    // splitting can land anywhere, so trimming here glues markdown together
-    // (upstream #1427/#1387). Only drop the delta when it is entirely empty.
-    if let Some(delta) = step
-        .get("text_delta")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        out.push(EngineEvent::Delta(delta.to_string()));
+/// A tool step's call id: the conversation plus the step's place in it. agy
+/// numbers steps per conversation and a resumed conversation keeps counting,
+/// so the pair is unique within a tab (sub-agents run their own conversation).
+fn tool_step_id(step: &Value) -> Option<String> {
+    let index = step.get("step_index").and_then(Value::as_u64)?;
+    Some(match string_field(step, "conversation_id") {
+        Some(conversation) => format!("agy-{conversation}-{index}"),
+        None => format!("agy-step-{index}"),
+    })
+}
+
+/// States after which a tool step does not run any more, short of `DONE`.
+/// agy's step statuses are `CORTEX_STEP_STATUS_*`; print mode drops the
+/// prefix (`ACTIVE`, `DONE`, `ERROR` measured on 1.5.31 and 1.6.0).
+const FAILED_TOOL_STATES: &[&str] = &[
+    "ERROR",
+    "CANCELED",
+    "CANCELLED",
+    "INTERRUPTED",
+    "HALTED",
+    "CLEARED",
+];
+
+/// What a tool step line settles its row with, or `None` while it still runs.
+/// A failed step carries `error` (`{type, message}`) and no `output`; the
+/// message is the only account of what went wrong, so it becomes the result
+/// (`{text, isError}`, the failed-call shape Claude / Qoder use). A `DONE`
+/// step without output still settles: its row must not spin forever.
+fn tool_step_result(state: Option<&str>, tool: &Value) -> Option<Value> {
+    let error = tool.get("error").filter(|e| !e.is_null());
+    if let Some(error) = error {
+        let text = error
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| string_field(error, "message"))
+            .or_else(|| string_field(error, "type"));
+        return Some(match text {
+            Some(text) => json!({ "text": text, "isError": true }),
+            None => json!({ "isError": true }),
+        });
     }
-    let Some(tool) = step.get("tool_info").filter(|v| v.is_object()) else {
-        return;
-    };
-    let name = string_field(tool, "name")
-        .or_else(|| string_field(tool, "tool_name"))
-        .or_else(|| string_field(tool, "canonical_name"))
-        .unwrap_or("tool");
-    let args = tool
-        .get("parameters")
-        .or_else(|| tool.get("args"))
-        .or_else(|| tool.get("input"));
-    if args.is_some() || tool.get("output").is_none() {
-        out.push(tool_call_message(name, args));
+    let output = tool.get("output").filter(|o| !o.is_null());
+    match state {
+        // A line without a state is an older single-line step: call + output.
+        None => output.cloned(),
+        Some(state) if state.eq_ignore_ascii_case("DONE") => Some(
+            output
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new())),
+        ),
+        Some(state)
+            if FAILED_TOOL_STATES
+                .iter()
+                .any(|failed| state.eq_ignore_ascii_case(failed)) =>
+        {
+            Some(json!({ "status": state.to_ascii_lowercase(), "isError": true }))
+        }
+        // ACTIVE / WAITING / RUNNING …: still running.
+        Some(_) => None,
     }
-    if let Some(output) = tool.get("output") {
-        if !output.is_null() {
-            out.push(tool_result_patch(name, Some(output)));
+}
+
+impl AgyEngine {
+    fn parse_step_update(&self, step: &Value, out: &mut Vec<EngineEvent>) {
+        // Deltas are verbatim stream chunks: whitespace at either edge is real
+        // content (the space in `## `, list/table newlines, code indentation) and
+        // splitting can land anywhere, so trimming here glues markdown together
+        // (upstream #1427/#1387). Only drop the delta when it is entirely empty.
+        if let Some(delta) = step
+            .get("text_delta")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            out.push(EngineEvent::Delta(delta.to_string()));
+        }
+        let Some(tool) = step.get("tool_info").filter(|v| v.is_object()) else {
+            return;
+        };
+        let name = string_field(tool, "name")
+            .or_else(|| string_field(tool, "tool_name"))
+            .or_else(|| string_field(tool, "canonical_name"))
+            .unwrap_or("tool");
+        let args = tool
+            .get("parameters")
+            .or_else(|| tool.get("args"))
+            .or_else(|| tool.get("input"));
+        let Some(id) = tool_step_id(step) else {
+            // Older builds sent one line per call without a step index.
+            if args.is_some() || tool.get("output").is_none() {
+                out.push(tool_call_message(name, args));
+            }
+            if let Some(output) = tool.get("output") {
+                if !output.is_null() {
+                    out.push(tool_result_patch(name, Some(output)));
+                }
+            }
+            return;
+        };
+        let first_line = self
+            .open_tool_steps
+            .lock()
+            .map(|mut open| open.insert(id.clone()))
+            .unwrap_or(true);
+        if first_line {
+            // A step first seen settled (no `ACTIVE` line) still gets its row.
+            out.push(tool_call_message_with_id(name, args, Some(&id)));
+        }
+        if let Some(result) = tool_step_result(string_field(step, "state"), tool) {
+            out.push(tool_result_patch_with_id(name, Some(&result), Some(&id)));
         }
     }
 }
@@ -485,7 +577,7 @@ mod tests {
     }
 
     fn argv(req: &SendRequest) -> Vec<String> {
-        let built = AgyEngine.build_command(req, "agy").unwrap();
+        let built = AgyEngine::default().build_command(req, "agy").unwrap();
         built
             .command
             .as_std()
@@ -496,13 +588,13 @@ mod tests {
 
     fn events(line: &str) -> Vec<EngineEvent> {
         let mut out = Vec::new();
-        AgyEngine.parse_line(line, &mut out);
+        AgyEngine::default().parse_line(line, &mut out);
         out
     }
 
     #[test]
     fn declares_image_support() {
-        assert!(AgyEngine.supports_images());
+        assert!(AgyEngine::default().supports_images());
     }
 
     #[test]
@@ -598,7 +690,9 @@ mod tests {
             serde_json::json!({ "agentMode": "accept-edits", "modelProvider": "gemini" })
         );
         assert!(args.windows(2).any(|w| w == ["--mode", "auto"]));
-        assert!(AgyEngine.supported_permissions().contains(&"smart"));
+        assert!(AgyEngine::default()
+            .supported_permissions()
+            .contains(&"smart"));
     }
 
     #[test]
@@ -607,17 +701,21 @@ mod tests {
                       warning: --mode auto is not available for this account; continuing in the default mode.\n\
                       jetski: some other diagnostic";
         assert_eq!(
-            AgyEngine.stderr_warnings(stderr),
+            AgyEngine::default().stderr_warnings(stderr),
             vec!["warning: --mode auto is not available for this account; continuing in the default mode."]
         );
-        assert!(AgyEngine.stderr_warnings("jetski: no output produced").is_empty());
-        assert!(AgyEngine.stderr_warnings("").is_empty());
+        assert!(AgyEngine::default()
+            .stderr_warnings("jetski: no output produced")
+            .is_empty());
+        assert!(AgyEngine::default().stderr_warnings("").is_empty());
     }
 
     #[test]
     fn official_login_command_keeps_the_users_own_settings() {
         // 官方登录（没选渠道）不改 agy 的设置：模型提供方仍由用户自己的 settings.json 决定。
-        let built = AgyEngine.build_command(&req(Some("auto")), "agy").unwrap();
+        let built = AgyEngine::default()
+            .build_command(&req(Some("auto")), "agy")
+            .unwrap();
         assert!(!built
             .command
             .as_std()
@@ -668,7 +766,7 @@ mod tests {
             let built = if gemini_api {
                 build_gemini_api_command(&request, "agy").unwrap()
             } else {
-                AgyEngine.build_command(&request, "agy").unwrap()
+                AgyEngine::default().build_command(&request, "agy").unwrap()
             };
             let args: Vec<String> = built
                 .command
@@ -848,6 +946,123 @@ mod tests {
             e,
             EngineEvent::Done { session_id: Some(id), usage: Some(_) } if id == "abc-1"
         )));
+    }
+
+    /// `(patch, tool_call_id, result)` of every tool row event a run's lines
+    /// produce, parsed by one engine as a run does.
+    fn tool_rows(lines: &[&str]) -> Vec<(bool, Option<String>, Option<Value>)> {
+        let engine = AgyEngine::default();
+        let mut out = Vec::new();
+        for line in lines {
+            engine.parse_line(line, &mut out);
+        }
+        out.into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::Message {
+                    role,
+                    patch,
+                    tool_call_id,
+                    result,
+                    ..
+                } if role == "tool" => Some((patch, tool_call_id, result)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Lines measured on agy 1.5.31 / 1.6.0 print mode (`--output-format
+    // stream-json`, a `run_command` step against a local Gemini API stub).
+    const RUN_ACTIVE: &str = r#"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ping -n 3 127.0.0.1"}}}}"#;
+    const RUN_DONE: &str = r#"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":2.33,"tool_info":{"name":"run_command","parameters":{"CommandLine":"ping -n 3 127.0.0.1"},"output":"Command exited with code 0."}}}"#;
+    const RUN_ERROR: &str = r#"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.009,"tool_info":{"name":"run_command","parameters":{"CommandLine":"ping -n 9 127.0.0.1"},"error":{"type":"TOOL_ERROR","message":"invalid arguments:\n- missing properties 'toolSummary', 'WaitMsBeforeAsync'"}}}}"#;
+
+    #[test]
+    fn tool_step_settles_the_row_its_start_opened() {
+        // The start and the end of a step both carry the parameters. Each used
+        // to open a row: the call showed twice and the first copy never got a
+        // result, so it spun until the tab was reloaded.
+        let id = Some("agy-c1-2".to_string());
+        let rows = tool_rows(&[RUN_ACTIVE, RUN_DONE]);
+        assert_eq!(
+            rows,
+            vec![
+                (false, id.clone(), None),
+                (true, id, Some(json!("Command exited with code 0."))),
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_tool_step_settles_with_its_error_message() {
+        // ERROR carries `error` and no `output`: the row used to stay running
+        // and the message was lost.
+        let id = Some("agy-c1-2".to_string());
+        let rows = tool_rows(&[RUN_ACTIVE, RUN_ERROR]);
+        assert_eq!(
+            rows,
+            vec![
+                (false, id.clone(), None),
+                (
+                    true,
+                    id,
+                    Some(json!({
+                        "text": "invalid arguments:\n- missing properties 'toolSummary', 'WaitMsBeforeAsync'",
+                        "isError": true,
+                    })),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_step_rows_are_opened_once_and_always_settle() {
+        let id = Some("agy-c1-2".to_string());
+        // A step first seen settled still gets a row of its own to settle.
+        assert_eq!(
+            tool_rows(&[RUN_DONE]),
+            vec![
+                (false, id.clone(), None),
+                (true, id.clone(), Some(json!("Command exited with code 0."))),
+            ]
+        );
+        // A repeated start opens nothing.
+        assert_eq!(
+            tool_rows(&[RUN_ACTIVE, RUN_ACTIVE]),
+            vec![(false, id.clone(), None)]
+        );
+        // A step that ends without output, or is cancelled, settles anyway.
+        let done_empty = RUN_DONE.replace(r#","output":"Command exited with code 0.""#, "");
+        assert_eq!(
+            tool_rows(&[RUN_ACTIVE, &done_empty]),
+            vec![
+                (false, id.clone(), None),
+                (true, id.clone(), Some(json!("")))
+            ]
+        );
+        let canceled = RUN_ACTIVE.replace(r#""state":"ACTIVE""#, r#""state":"CANCELED""#);
+        assert_eq!(
+            tool_rows(&[RUN_ACTIVE, &canceled]),
+            vec![
+                (false, id.clone(), None),
+                (
+                    true,
+                    id.clone(),
+                    Some(json!({ "status": "canceled", "isError": true }))
+                ),
+            ]
+        );
+        // Still waiting (e.g. on a permission) is not an end.
+        let waiting = RUN_ACTIVE.replace(r#""state":"ACTIVE""#, r#""state":"WAITING""#);
+        assert_eq!(tool_rows(&[&waiting]), vec![(false, id, None)]);
+        // Steps of another conversation (a sub-agent) are other calls.
+        let other = RUN_ACTIVE.replace(r#""conversation_id":"c1""#, r#""conversation_id":"c2""#);
+        assert_eq!(
+            tool_rows(&[RUN_ACTIVE, &other]),
+            vec![
+                (false, Some("agy-c1-2".to_string()), None),
+                (false, Some("agy-c2-2".to_string()), None),
+            ]
+        );
     }
 
     #[test]

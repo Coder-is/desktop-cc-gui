@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { CliVersionStatus } from "@/lib/ipc";
-import { classifyCliError, fallbackModel, versionNumber } from "./cli-error-hint";
+import {
+  classifyCliError,
+  fallbackModel,
+  isCodexSandboxSetupStalled,
+  versionNumber,
+} from "./cli-error-hint";
 
 // The exact text Codex CLI 0.171.0 printed for gpt-6.3-astra with a ChatGPT
 // login (12-14) — the newer CLI lists the model.
@@ -67,5 +72,14 @@ describe("helpers", () => {
   it("suggests the first other model", () => {
     expect(fallbackModel(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"], "gpt-6.3-astra")).toBe("gpt-6.2-sol");
     expect(fallbackModel(["gpt-6.3-astra"], "gpt-6.3-astra")).toBeNull();
+  });
+
+  it("recognizes a Codex sandbox setup that never finished, with stderr appended", () => {
+    // codex_app.rs SANDBOX_SETUP_STALLED, as the driver ends the run with it.
+    const stalled =
+      "Codex Windows sandbox setup did not finish within 20 minutes: Codex is still giving its sandbox write access to every file under D:\\work (workspace-write; [windows] sandbox in ~/.codex/config.toml). No command can run until it finishes.\nstderr line";
+    expect(isCodexSandboxSetupStalled("codex", stalled)).toBe(true);
+    expect(isCodexSandboxSetupStalled("claude", stalled)).toBe(false);
+    expect(isCodexSandboxSetupStalled("codex", CODEX_ERROR)).toBe(false);
   });
 });

@@ -354,7 +354,7 @@ pub fn engine_by_id(id: &str) -> Option<Box<dyn Engine>> {
         "pi" => Some(Box::new(pi_family::pi())),
         "omp" => Some(Box::new(pi_family::omp())),
         "dsh" => Some(Box::new(dsh::DshEngine)),
-        "agy" => Some(Box::new(agy::AgyEngine)),
+        "agy" => Some(Box::new(agy::AgyEngine::default())),
         "opencode" => Some(Box::new(opencode::OpenCodeEngine)),
         "qoder" => Some(Box::new(qoder::QoderEngine::new(
             qoder::QoderDistribution::Global,

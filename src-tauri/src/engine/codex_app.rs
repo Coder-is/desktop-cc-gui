@@ -92,6 +92,17 @@ const RESUME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Grace for the CLI to react to `turn/interrupt` with its own terminal
 /// notification before the process tree is killed anyway.
 const INTERRUPT_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Windows: how long the sandbox probe (see [`sandbox_preflight`]) may take
+/// before the wait gets a timeline row. A sandbox that is already set up
+/// answers in 50–250 ms (measured on 0.177.4).
+const SANDBOX_PROBE_QUIET: Duration = Duration::from_secs(2);
+/// Windows: how long one sandbox probe (see [`sandbox_preflight`]; there are
+/// two) may wait on a workspace's first sandbox setup before the run gives up
+/// and explains. Measured on 0.177.4 (unelevated): about 14,000 files a second,
+/// so a folder of 2.3 million entries needs roughly three minutes per probe;
+/// deep trees on a slower disk take several times that. Generous on purpose:
+/// a run that gives up loses the progress, and the next one starts over.
+const SANDBOX_SETUP_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub(super) const ASYNC_QUESTION_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 static NEXT_ASYNC_QUESTION_RPC_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -150,6 +161,9 @@ struct TurnView {
     /// Workspace snapshot for the review record (the turn handlers have no
     /// access to the request, so the driver seeds it here).
     workspace: String,
+    /// Wait out Codex's Windows sandbox setup before the turn starts (see
+    /// [`sandbox_preflight`]). Seeded by the ordinary turn driver only.
+    sandbox_preflight: bool,
 }
 
 /// A turn's JSON-RPC channel to one `codex app-server` child.
@@ -1356,6 +1370,246 @@ fn approvals_for(permission: Option<&str>) -> (&'static str, Option<&'static str
 /// token, so the tool chip reads as a generic tool rather than a shell call.
 const AUTO_REVIEW_ROW: &str = "auto_review";
 
+/// Row name of a Windows sandbox setup the turn waits on (see
+/// [`sandbox_preflight`]); a single token like [`AUTO_REVIEW_ROW`].
+const SANDBOX_SETUP_ROW: &str = "windows_sandbox_setup";
+
+/// Start of the error a sandbox setup that never finished ends the run with.
+/// The chat banner recognizes it (`cli-error-hint.ts`) and lists the ways out.
+pub(crate) const SANDBOX_SETUP_STALLED: &str = "Codex Windows sandbox setup did not finish";
+
+/// Workspaces whose sandbox probe already answered in this app session. What
+/// the probe waited for persists on disk (see [`sandbox_preflight`]), so later
+/// turns there skip it.
+fn sandbox_ready_workspaces() -> &'static Mutex<HashSet<String>> {
+    static READY: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    READY.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn sandbox_workspace_key(workspace: &Path) -> String {
+    workspace.to_string_lossy().to_lowercase()
+}
+
+/// Whether a run waits out the Windows sandbox setup before its turn: only
+/// workspace-write runs (自动 / 帮我批准 / 计划) on Windows. Read-only and
+/// full-access runs never set up write access, and the read-only planning
+/// sandbox is checked on its own (`codex_read_only`).
+fn sandbox_preflight_applies(windows: bool, req: &SendRequest) -> bool {
+    windows
+        && !codex_read_only::requested(req)
+        && sandbox_for(req.permission.as_deref()) == "workspace-write"
+}
+
+/// The probe: a command that does nothing, run in `cwd` through the same
+/// workspace-write policy the turn's commands get, so it waits on the same
+/// setup. The policy's writable root is the app-server's working folder, which
+/// [`spawn_app_server`] sets to the workspace; `cwd` alone decides which of the
+/// workspace's two sandbox identities the probe sets up (see
+/// [`sandbox_preflight`]).
+fn sandbox_probe_params(cwd: &Path) -> Value {
+    json!({
+        "command": ["cmd.exe", "/d", "/c", "exit 0"],
+        "cwd": cwd.to_string_lossy(),
+        "sandboxPolicy": { "type": "workspaceWrite" },
+        "timeoutMs": 10_000,
+    })
+}
+
+/// Folder the second sandbox probe runs in: one of this app's own under the
+/// system temp folder, so it is outside the workspace without being the temp
+/// folder itself (a sandbox root of its own, which a probe there would set up
+/// from scratch). Created on first use; `None` when it cannot be, and the
+/// second probe is skipped (see [`sandbox_preflight`]).
+fn sandbox_probe_outside_dir() -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("ccgui-codex-sandbox-probe");
+    std::fs::create_dir_all(&dir).ok().map(|()| dir)
+}
+
+/// Wait out Codex's Windows sandbox setup before the turn starts.
+///
+/// Under the unelevated sandbox (`[windows] sandbox = "unelevated"` in
+/// `~/.codex/config.toml`), a workspace-write command first gives the sandbox
+/// write access to the workspace: one inheritable ACE on the folder, which
+/// Windows then writes onto every file and folder below it. Measured on 0.177.4
+/// at about 14,000 entries a second; on a folder of 2.3 million entries it
+/// takes minutes, and every command the model starts in the meantime sits there
+/// with no output. This driver tears the app-server down at the end of every
+/// turn and on stop, which killed that propagation each time before it
+/// finished, so it started over on every turn and the turn hung on its first
+/// command (12-18: 211 commands started between 08:56 and 09:39, none finished).
+///
+/// The ACE names a sandbox identity (a capability SID), and Codex keeps two per
+/// workspace: one for commands run in the workspace folder itself, one for
+/// commands run anywhere else (a subfolder, the home folder) while the
+/// workspace stays writable. Each is a full rewrite of its own, so the first
+/// command the model runs outside the workspace root hangs a turn the same way
+/// (12-18: both were found half-written across the folder that hung).
+///
+/// So before the turn, a command that does nothing (`cmd.exe /d /c exit 0`,
+/// see [`sandbox_probe_params`]) runs in the workspace, then in `outside`
+/// ([`sandbox_probe_outside_dir`]), each going through its setup while nothing
+/// else competes for it. A sandbox that is set up answers within
+/// [`SANDBOX_PROBE_QUIET`]; a longer wait gets a timeline row (which also pauses
+/// the stall watch, like any running tool) and is waited out once — the ACEs
+/// stay, later turns skip the rewrite. A probe still waiting after `limit`
+/// ends the run with [`SANDBOX_SETUP_STALLED`] instead of a turn whose commands
+/// cannot run. An error reply (a CLI without `command/exec`, a sandbox Codex
+/// cannot set up) does not block the turn: the turn reports such problems
+/// itself. Only a sandbox the CLI reports `ready` is probed, so this never
+/// starts a first-time (elevated) setup the user has not run. Without
+/// `outside` only the first identity is set up, and the workspace is not
+/// remembered as done, so the next turn tries again. `quiet` / `limit` are
+/// [`SANDBOX_PROBE_QUIET`] / [`SANDBOX_SETUP_TIMEOUT`] outside tests.
+#[allow(clippy::too_many_arguments)]
+async fn sandbox_preflight(
+    server: &mut AppServer,
+    core: &TurnCore,
+    state: &mut TurnState,
+    view: &mut TurnView,
+    workspace: &Path,
+    outside: Option<&Path>,
+    killed: &Arc<AtomicBool>,
+    quiet: Duration,
+    limit: Duration,
+) -> Result<(), String> {
+    let key = sandbox_workspace_key(workspace);
+    if sandbox_ready_workspaces()
+        .lock()
+        .map(|ready| ready.contains(&key))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let readiness = server
+        .request("windowsSandbox/readiness", Value::Null)
+        .await?;
+    let ready = match server
+        .pump(
+            "windowsSandbox/readiness",
+            Expect::Reply(&readiness),
+            Instant::now() + RPC_HANDSHAKE_TIMEOUT,
+            killed,
+            None,
+            &mut |value| route(core, state, view, value),
+        )
+        .await
+    {
+        Ok(reply) => {
+            reply
+                .as_ref()
+                .and_then(|r| r.get("status"))
+                .and_then(Value::as_str)
+                == Some("ready")
+        }
+        Err(error) if error == CANCELLED => return Err(error),
+        // An older CLI without the method, or no answer: nothing this can wait
+        // for, and the probe must never be what fails a turn.
+        Err(_) => false,
+    };
+    if !ready {
+        return Ok(());
+    }
+    let mut cwds = vec![workspace];
+    if let Some(dir) = outside.filter(|dir| sandbox_workspace_key(dir) != key) {
+        cwds.push(dir);
+    }
+    let mut done = outside.is_some();
+    let label = "windows sandbox setup";
+    let timed_out = format!("{label} timed out");
+    let row_id = format!("{SANDBOX_SETUP_ROW}-{}", core.run_id);
+    let mut row_open = false;
+    let mut row_result = json!({ "status": "completed" });
+    let mut outcome: Result<(), String> = Ok(());
+    for cwd in cwds {
+        let probe = server
+            .request("command/exec", sandbox_probe_params(cwd))
+            .await?;
+        let started = Instant::now();
+        let mut deadline = started + if row_open { limit } else { quiet };
+        let reply = loop {
+            let reply = server
+                .pump(
+                    label,
+                    Expect::Reply(&probe),
+                    deadline,
+                    killed,
+                    None,
+                    &mut |value| route(core, state, view, value),
+                )
+                .await;
+            match reply {
+                Err(error) if error == timed_out && !row_open => {
+                    row_open = true;
+                    deadline = started + limit;
+                    core.dispatch_event(
+                        state,
+                        tool_call_message_with_id(
+                            SANDBOX_SETUP_ROW,
+                            Some(&json!({ "cwd": workspace.to_string_lossy() })),
+                            Some(row_id.as_str()),
+                        ),
+                    );
+                }
+                other => break other,
+            }
+        };
+        match reply {
+            Ok(Some(_)) => {}
+            // A terminal turn frame before any turn exists: not this probe's
+            // call, and nothing proves the setup finished.
+            Ok(None) => {
+                done = false;
+                break;
+            }
+            // The sandbox answered, with an error: the turn reports what is wrong.
+            Err(error) if error.starts_with("rpc:") => {
+                let text = error.splitn(3, ':').nth(2).unwrap_or(error.as_str());
+                row_result = json!({ "text": text, "isError": true });
+                done = false;
+                break;
+            }
+            Err(error) if error == timed_out => {
+                let message = format!(
+                    "{SANDBOX_SETUP_STALLED} within {}: Codex is still giving its \
+                     sandbox write access to every file under {} (workspace-write; \
+                     [windows] sandbox in ~/.codex/config.toml). No command can run \
+                     until it finishes.",
+                    match limit.as_secs() {
+                        secs if secs >= 60 => format!("{} minutes", secs / 60),
+                        secs => format!("{secs} seconds"),
+                    },
+                    workspace.display(),
+                );
+                row_result = json!({ "text": message, "isError": true });
+                outcome = Err(message);
+                break;
+            }
+            Err(error) if error == CANCELLED => {
+                row_result = json!({ "status": "canceled", "isError": true });
+                outcome = Err(error);
+                break;
+            }
+            Err(error) => {
+                row_result = json!({ "text": error, "isError": true });
+                outcome = Err(error);
+                break;
+            }
+        }
+    }
+    if outcome.is_ok() && done {
+        if let Ok(mut ready) = sandbox_ready_workspaces().lock() {
+            ready.insert(key);
+        }
+    }
+    if row_open {
+        core.dispatch_event(
+            state,
+            tool_result_patch_with_id(SANDBOX_SETUP_ROW, Some(&row_result), Some(row_id.as_str())),
+        );
+    }
+    outcome
+}
+
 /// The turn's input blocks: the prompt, then one local-image block per
 /// attachment. `localImage` (not `image`, which wants a URL) makes the CLI read
 /// the file from disk; the path is absolutized against the workspace exactly as
@@ -1774,6 +2028,9 @@ pub(super) async fn run_app_server_turn(
     let mut view = TurnView::default();
     view.plan_mode = req.permission.as_deref() == Some("plan");
     view.workspace = req.workspace.to_string_lossy().into_owned();
+    // Plan decisions (`run_plan_decision`) skip it: their start is synchronous
+    // for an IPC caller, and the plan turn before them already waited it out.
+    view.sandbox_preflight = sandbox_preflight_applies(cfg!(windows), &req);
     let preassigned_session_id = req.session_id.clone();
     // Abort-safe backstop: the by-name removals below only run when the task
     // finishes normally. An abort or a panic would otherwise leave this run's
@@ -2048,6 +2305,23 @@ async fn handshake_and_start(
                 )?;
             }
         }
+    }
+    // Before any thread exists: a run that gives up here leaves no empty
+    // thread behind for the tab to resume.
+    if view.sandbox_preflight {
+        let outside = sandbox_probe_outside_dir();
+        sandbox_preflight(
+            server,
+            core,
+            state,
+            view,
+            &req.workspace,
+            outside.as_deref(),
+            killed,
+            SANDBOX_PROBE_QUIET,
+            SANDBOX_SETUP_TIMEOUT,
+        )
+        .await?;
     }
     // Resuming re-attaches the conversation the app already holds; starting
     // opens a new one. Both take the run's sandbox and approval routing:
@@ -3116,6 +3390,278 @@ mod tests {
         assert_eq!(sandbox_for(None), "workspace-write");
         // 帮我批准 keeps auto's sandbox; only the approval routing differs.
         assert_eq!(sandbox_for(Some("smart")), "workspace-write");
+    }
+
+    fn sandbox_request(permission: Option<&str>, workspace: &str) -> SendRequest {
+        SendRequest {
+            session_id: None,
+            workspace: PathBuf::from(workspace),
+            prompt: "hi".into(),
+            prompt_contributions: Vec::new(),
+            native_compact: false,
+            images: Vec::new(),
+            model: None,
+            effort: None,
+            service_tier: None,
+            permission: permission.map(str::to_string),
+            additional_dirs: Vec::new(),
+            provider_id: None,
+            computer_use: None,
+            memory_bot: None,
+            allowed_tools: None,
+            no_tools: false,
+            append_system_prompt: None,
+            browser: None,
+        }
+    }
+
+    #[test]
+    fn only_windows_workspace_write_runs_wait_for_the_sandbox_setup() {
+        for permission in [Some("auto"), Some("smart"), Some("plan"), None] {
+            let req = sandbox_request(permission, "/ws");
+            assert!(sandbox_preflight_applies(true, &req), "{permission:?}");
+            assert!(!sandbox_preflight_applies(false, &req), "{permission:?}");
+        }
+        for permission in ["bypass", "manual", codex_read_only::PERMISSION] {
+            let req = sandbox_request(Some(permission), "/ws");
+            assert!(!sandbox_preflight_applies(true, &req), "{permission}");
+        }
+        assert_eq!(
+            sandbox_probe_params(Path::new("/ws")),
+            json!({
+                "command": ["cmd.exe", "/d", "/c", "exit 0"],
+                "cwd": "/ws",
+                "sandboxPolicy": { "type": "workspaceWrite" },
+                "timeoutMs": 10_000,
+            })
+        );
+        // The second probe's folder: this app's own, under the temp folder but
+        // not the temp folder itself (a sandbox root of its own).
+        let outside = sandbox_probe_outside_dir().expect("temp folder is writable");
+        assert!(outside.is_dir());
+        assert_eq!(outside.parent(), Some(std::env::temp_dir().as_path()));
+    }
+
+    /// An app-server stand-in that answers `windowsSandbox/readiness` (id 1)
+    /// with `readiness`, then one probe (ids 2, 3, …) per entry of `delays`:
+    /// with `probe` after that many seconds, or never when the entry is
+    /// `never` or `probe` is empty. Every line it reads is appended to the
+    /// returned log (see [`sandbox_peer_requests`]).
+    #[cfg(unix)]
+    fn sandbox_peer(readiness: &str, delays: &[&str], probe: &str) -> (Child, AppServer, PeerLog) {
+        static NEXT_LOG: AtomicU64 = AtomicU64::new(0);
+        let log = PeerLog(std::env::temp_dir().join(format!(
+            "ccgui-sandbox-peer-{}-{}.log",
+            std::process::id(),
+            NEXT_LOG.fetch_add(1, Ordering::Relaxed)
+        )));
+        let _ = std::fs::remove_file(&log.0);
+        let script = format!(
+            "read -r line || exit 0; printf '%s\\n' \"$line\" >> '{log}'; \
+             printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{readiness}}}'; \
+             n=2; for d in {delays}; do \
+               read -r line || exit 0; printf '%s\\n' \"$line\" >> '{log}'; \
+               if [ \"$d\" = never ] || [ -z '{probe}' ]; then sleep 30; fi; sleep \"$d\"; \
+               printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,%s}}\\n' \"$n\" '{probe}'; n=$((n+1)); \
+             done; sleep 30",
+            log = log.0.display(),
+            delays = delays.join(" "),
+        );
+        let mut child = Command::new("sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("sh");
+        let stdin = Arc::new(TokioMutex::new(child.stdin.take()));
+        let server = AppServer::new(stdin, child.stdout.take().unwrap());
+        (child, server, log)
+    }
+
+    /// A [`sandbox_peer`]'s request log, removed when the test lets go of it.
+    #[cfg(unix)]
+    struct PeerLog(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for PeerLog {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// The requests a [`sandbox_peer`] read, in order.
+    #[cfg(unix)]
+    fn sandbox_peer_requests(log: &PeerLog) -> Vec<Value> {
+        std::fs::read_to_string(&log.0)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON-RPC line"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    const EXEC_DONE: &str = r#""result":{"exitCode":0,"stdout":"","stderr":""}"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_sandbox_setup_gets_a_row_and_is_waited_out_once() {
+        let (core, _registry, emitter) = test_core();
+        // The workspace itself is set up already; the second identity (commands
+        // outside the workspace root) is not, so only the second probe waits.
+        let (_child, mut server, log) =
+            sandbox_peer(r#"{"status":"ready"}"#, &["0", "0.4"], EXEC_DONE);
+        let workspace = Path::new("/ws/slow-setup");
+        let killed = Arc::new(AtomicBool::new(false));
+        let result = sandbox_preflight(
+            &mut server,
+            &core,
+            &mut TurnState::new(None),
+            &mut TurnView::default(),
+            workspace,
+            Some(Path::new("/elsewhere/probe")),
+            &killed,
+            Duration::from_millis(50),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(result, Ok(()));
+        let requests = sandbox_peer_requests(&log);
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|r| (r["method"].clone(), r["params"]["cwd"].clone()))
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                (json!("windowsSandbox/readiness"), Value::Null),
+                (json!("command/exec"), json!("/ws/slow-setup")),
+                (json!("command/exec"), json!("/elsewhere/probe")),
+            ]
+        );
+        let id = json!("windows_sandbox_setup-test-run");
+        assert_eq!(
+            tool_rows(&core, &emitter),
+            vec![
+                (id.clone(), json!({ "cwd": "/ws/slow-setup" }), Value::Null),
+                (id, Value::Null, json!({ "status": "completed" })),
+            ]
+        );
+        // The ACEs it waited for stay: the next turn there asks nothing.
+        let (_idle, mut silent, silent_log) = sandbox_peer(r#"{"status":"ready"}"#, &[], "");
+        let again = timeout(
+            Duration::from_secs(2),
+            sandbox_preflight(
+                &mut silent,
+                &core,
+                &mut TurnState::new(None),
+                &mut TurnView::default(),
+                workspace,
+                Some(Path::new("/elsewhere/probe")),
+                &killed,
+                Duration::from_millis(50),
+                Duration::from_secs(10),
+            ),
+        )
+        .await;
+        assert_eq!(again, Ok(Ok(())));
+        assert!(sandbox_peer_requests(&silent_log).is_empty());
+        // No new row (the emitter keeps every batch, so still the same two).
+        assert_eq!(tool_rows(&core, &emitter).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandbox_setup_that_never_finishes_ends_the_run_with_the_reason() {
+        // Stuck on the workspace itself, or on the identity for commands run
+        // outside it: either way no command of the turn could run.
+        for (workspace, delays) in [
+            ("/ws/stalled-setup", &["never"][..]),
+            ("/ws/stalled-outside", &["0", "never"][..]),
+        ] {
+            let (core, _registry, emitter) = test_core();
+            let (_child, mut server, _log) =
+                sandbox_peer(r#"{"status":"ready"}"#, delays, EXEC_DONE);
+            let result = sandbox_preflight(
+                &mut server,
+                &core,
+                &mut TurnState::new(None),
+                &mut TurnView::default(),
+                Path::new(workspace),
+                Some(Path::new("/elsewhere/probe")),
+                &Arc::new(AtomicBool::new(false)),
+                Duration::from_millis(50),
+                Duration::from_millis(400),
+            )
+            .await;
+            let error = result.expect_err("a setup past the limit must end the run");
+            assert!(error.starts_with(SANDBOX_SETUP_STALLED), "{error}");
+            assert!(error.contains(workspace), "{error}");
+            let rows = tool_rows(&core, &emitter);
+            assert_eq!(rows.len(), 2, "{workspace}: {rows:?}");
+            assert_eq!(rows[0].1, json!({ "cwd": workspace }));
+            assert_eq!(rows[1].2["isError"], json!(true));
+            assert_eq!(rows[1].2["text"], json!(error));
+            assert!(!sandbox_ready_workspaces()
+                .lock()
+                .unwrap()
+                .contains(workspace));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_sandbox_probe_never_blocks_a_turn_it_cannot_help() {
+        let (core, _registry, emitter) = test_core();
+        let killed = Arc::new(AtomicBool::new(false));
+        // Not set up yet (the user has not run Codex's own setup): no probe,
+        // so this never starts that setup.
+        let (_a, mut not_ready, a_log) =
+            sandbox_peer(r#"{"status":"notConfigured"}"#, &["0"], EXEC_DONE);
+        // A CLI that does not know `command/exec` answers at once with an
+        // error, and the second probe is not tried.
+        let (_b, mut unknown, b_log) = sandbox_peer(
+            r#"{"status":"ready"}"#,
+            &["0", "0"],
+            r#""error":{"code":-32601,"message":"method not found"}"#,
+        );
+        // No folder outside the workspace to probe from: the first probe
+        // still runs.
+        let (_c, mut no_outside, c_log) =
+            sandbox_peer(r#"{"status":"ready"}"#, &["0", "0"], EXEC_DONE);
+        let elsewhere = Some("/elsewhere/probe");
+        for (server, workspace, outside, log, probes) in [
+            (&mut not_ready, "/ws/not-ready", elsewhere, &a_log, 0),
+            (&mut unknown, "/ws/no-command-exec", elsewhere, &b_log, 1),
+            (&mut no_outside, "/ws/no-outside-folder", None, &c_log, 1),
+        ] {
+            let result = timeout(
+                Duration::from_secs(2),
+                sandbox_preflight(
+                    server,
+                    &core,
+                    &mut TurnState::new(None),
+                    &mut TurnView::default(),
+                    Path::new(workspace),
+                    outside.map(Path::new),
+                    &killed,
+                    Duration::from_millis(500),
+                    Duration::from_secs(10),
+                ),
+            )
+            .await;
+            assert_eq!(result, Ok(Ok(())), "{workspace}");
+            let requests = sandbox_peer_requests(log);
+            assert_eq!(requests.len(), 1 + probes, "{workspace}: {requests:?}");
+        }
+        assert!(tool_rows(&core, &emitter).is_empty());
+        // None of these proves both identities are set up: the next turn
+        // asks again.
+        let ready = sandbox_ready_workspaces().lock().unwrap();
+        assert!(!ready.contains("/ws/not-ready"));
+        assert!(!ready.contains("/ws/no-command-exec"));
+        assert!(!ready.contains("/ws/no-outside-folder"));
     }
 
     #[test]

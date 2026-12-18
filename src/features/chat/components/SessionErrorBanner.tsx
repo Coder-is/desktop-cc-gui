@@ -12,6 +12,7 @@ import {
   classifyCliError,
   fallbackModel,
   isAgyAutoModeUnavailable,
+  isCodexSandboxSetupStalled,
   isModelAtCapacity,
   versionNumber,
 } from "../cli-error-hint";
@@ -206,6 +207,18 @@ export function SessionErrorBanner({
         <ErrorBanner
           className={className}
           message={`${t("chat.agyAutoModeUnavailable")}\n${t("chat.cliErrorDetails")}：${message}`}
+          onDismiss={onDismiss}
+        />
+      );
+    }
+    // Codex's Windows sandbox never finished granting itself write access to
+    // this workspace, so no command could run: say why and what to change.
+    if (isCodexSandboxSetupStalled(engine, message)) {
+      return (
+        <HintAlert
+          className={className}
+          text={t("chat.codexSandboxSetupStalled")}
+          details={message}
           onDismiss={onDismiss}
         />
       );

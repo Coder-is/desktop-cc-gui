@@ -84,6 +84,20 @@ export function isAgyAutoModeUnavailable(engine: string, message: string): boole
 }
 
 /**
+ * Codex's Windows sandbox never finished setting up this workspace
+ * (codex_app.rs `SANDBOX_SETUP_STALLED`). Under the unelevated sandbox, the
+ * first command of a workspace-write run gives the sandbox write access to
+ * every file below the workspace — minutes on a large folder — and no command
+ * runs until that is done. Which way out (a smaller folder, 全部跳过, another
+ * sandbox in Codex's own config) is the user's call.
+ */
+const CODEX_SANDBOX_SETUP_STALLED = /Codex Windows sandbox setup did not finish/;
+
+export function isCodexSandboxSetupStalled(engine: string, message: string): boolean {
+  return engine === "codex" && CODEX_SANDBOX_SETUP_STALLED.test(message);
+}
+
+/**
  * agy refused a reasoning level the chosen model does not have:
  *   invalid model selection (--model "gemini-4-carbon" --effort "max"):
  *   gemini-4-carbon has no "max" effort (available: low, medium, high)

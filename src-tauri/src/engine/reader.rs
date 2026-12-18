@@ -1754,7 +1754,7 @@ mod staging_tests {
         crate::mcp::register_run(&core.run_id, project);
         let mut resumed = TurnState::new(None);
         let mut events = Vec::new();
-        crate::engine::agy::AgyEngine.parse_line(
+        crate::engine::agy::AgyEngine::default().parse_line(
             r#"{"event":"result","result":{"conversation_id":"old","status":"FAILED"}}"#,
             &mut events,
         );
