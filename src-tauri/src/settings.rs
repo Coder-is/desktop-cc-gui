@@ -310,7 +310,7 @@ fn default_ui_font_weight() -> String {
 }
 
 fn default_sidebar_thread_limit() -> u32 {
-    5
+    10
 }
 
 fn default_composer_send_shortcut() -> String {
@@ -900,6 +900,73 @@ fn import_legacy_groups_from(
     Ok(())
 }
 
+/// Sidebar sessions per workspace used to default to 5 (now 10). Settings are
+/// written as a whole object, so any save stored the old default too and a
+/// stored 5 cannot be told apart from a chosen one; nearly always it was never
+/// touched. Raise a stored 5 to the new default once, leave every other value
+/// alone. Guarded by a db meta flag: a 5 the user picks afterwards is kept.
+pub fn migrate_sidebar_thread_limit_default_once(db: &crate::db::Db) -> Result<(), String> {
+    migrate_sidebar_thread_limit_default_at(db, &crate::paths::settings_path())
+}
+
+fn migrate_sidebar_thread_limit_default_at(
+    db: &crate::db::Db,
+    settings_path: &std::path::Path,
+) -> Result<(), String> {
+    const FLAG: &str = "sidebar_thread_limit_default_10_v1";
+    {
+        let conn = db.0.lock();
+        let done = conn
+            .query_row("SELECT value FROM meta WHERE key=?1", [FLAG], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        if done.is_some() {
+            return Ok(());
+        }
+    }
+    {
+        // Same write lock as every other settings writer. A failed read or
+        // parse returns before the flag is recorded, so the next start retries.
+        let _guard = settings_write_lock();
+        raise_old_default_sidebar_thread_limit(settings_path)?;
+    }
+    let conn = db.0.lock();
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, '1')",
+        [FLAG],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn raise_old_default_sidebar_thread_limit(settings_path: &std::path::Path) -> Result<(), String> {
+    const OLD_DEFAULT: u64 = 5;
+    let content = match std::fs::read_to_string(settings_path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("read {}: {e}", settings_path.display())),
+    };
+    if content.trim().is_empty() {
+        return Ok(());
+    }
+    // Raw JSON: unrelated keys (flattened extras included) survive untouched.
+    let mut root: Value = serde_json::from_str(&content)
+        .map_err(|e| format!("parse {}: {e}", settings_path.display()))?;
+    let Some(map) = root.as_object_mut() else {
+        return Ok(());
+    };
+    if map.get("sidebarThreadLimit").and_then(Value::as_u64) != Some(OLD_DEFAULT) {
+        return Ok(());
+    }
+    map.insert(
+        "sidebarThreadLimit".to_string(),
+        Value::from(default_sidebar_thread_limit()),
+    );
+    let content = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    atomic_write(settings_path, &content)
+}
+
 use tauri::Emitter;
 
 #[tauri::command]
@@ -1470,6 +1537,73 @@ mod tests {
             1
         );
         assert_eq!(group_of(&db, "ws-1").as_deref(), Some("g-existing"));
+    }
+
+    /// Only the old default 5 is raised; a chosen value, unrelated keys, a
+    /// missing key and a missing file are left alone.
+    #[test]
+    fn old_default_sidebar_thread_limit_is_raised() {
+        let scratch = Scratch::new();
+        let path = scratch.path("settings.json");
+        let read = |path: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+
+        std::fs::write(
+            &path,
+            r#"{"theme": "dark", "sidebarThreadLimit": 5, "claudeBin": "/opt/claude"}"#,
+        )
+        .unwrap();
+        raise_old_default_sidebar_thread_limit(&path).unwrap();
+        let root = read(&path);
+        assert_eq!(root["sidebarThreadLimit"], 10);
+        assert_eq!(root["theme"], "dark");
+        assert_eq!(root["claudeBin"], "/opt/claude");
+
+        std::fs::write(&path, r#"{"sidebarThreadLimit": 7}"#).unwrap();
+        raise_old_default_sidebar_thread_limit(&path).unwrap();
+        assert_eq!(read(&path)["sidebarThreadLimit"], 7);
+
+        let without_key = r#"{"theme": "dark"}"#;
+        std::fs::write(&path, without_key).unwrap();
+        raise_old_default_sidebar_thread_limit(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), without_key);
+
+        let missing = scratch.path("missing-settings.json");
+        raise_old_default_sidebar_thread_limit(&missing).unwrap();
+        assert!(!missing.exists());
+    }
+
+    /// Runs once: a 5 chosen after the upgrade survives later starts, and a
+    /// file that cannot be parsed is retried instead of being marked done.
+    #[test]
+    fn sidebar_thread_limit_migration_runs_once() {
+        let scratch = Scratch::new();
+        let db = crate::db::Db::open_at(&scratch.path("app.db")).unwrap();
+        let path = scratch.path("settings.json");
+        let limit = |path: &std::path::Path| -> Value {
+            serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap()
+                ["sidebarThreadLimit"]
+                .clone()
+        };
+
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(migrate_sidebar_thread_limit_default_at(&db, &path).is_err());
+
+        std::fs::write(&path, r#"{"sidebarThreadLimit": 5}"#).unwrap();
+        migrate_sidebar_thread_limit_default_at(&db, &path).unwrap();
+        assert_eq!(limit(&path), 10);
+
+        std::fs::write(&path, r#"{"sidebarThreadLimit": 5}"#).unwrap();
+        migrate_sidebar_thread_limit_default_at(&db, &path).unwrap();
+        assert_eq!(limit(&path), 5);
+    }
+
+    #[test]
+    fn missing_sidebar_thread_limit_reads_as_ten() {
+        let settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.sidebar_thread_limit, 10);
+        assert_eq!(AppSettings::default().sidebar_thread_limit, 10);
     }
 
     /// Fresh machine: no legacy files, no settings file — nothing is created.

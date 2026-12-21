@@ -898,7 +898,7 @@ export function createSessionActions(
             settings.codexServiceTier,
           ),
           models: settings.defaultModels ?? {},
-          threadLimit: settings.sidebarThreadLimit ?? 5,
+          threadLimit: settings.sidebarThreadLimit ?? 10,
           workspaceGroups: settings.workspaceGroups ?? [],
           workspaceAliases: settings.workspaceAliases ?? {},
           archivedWorkspaces: settings.archivedWorkspaces ?? [],

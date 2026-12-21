@@ -190,6 +190,12 @@ pub fn run() {
                 eprintln!("[settings] legacy group import failed: {error}");
             }
 
+            if let Err(error) = settings::migrate_sidebar_thread_limit_default_once(&db) {
+                // Non-fatal: the sidebar keeps the stored count until the user
+                // changes it in Settings → 通用; the next start retries.
+                eprintln!("[settings] sidebar thread limit migration failed: {error}");
+            }
+
             if let Err(error) = bots::import_legacy_app_agents_once(&db) {
                 // Same non-fatal rule: the `#` picker simply starts empty.
                 eprintln!("[bots] legacy agent import failed: {error}");

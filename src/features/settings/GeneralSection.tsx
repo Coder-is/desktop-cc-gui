@@ -62,7 +62,7 @@ const SELECT_TRIGGER = "h-8 w-auto gap-1 rounded-lg px-2 py-1.5";
 /** Sidebar thread limit bounds (integers only). */
 const THREAD_LIMIT_MIN = 1;
 const THREAD_LIMIT_MAX = 30;
-const THREAD_LIMIT_DEFAULT = 5;
+const THREAD_LIMIT_DEFAULT = 10;
 /** Interface zoom presets: every step between the bounds so a percent set
  *  from the status bar or a shortcut always matches a select item. */
 const ZOOM_PRESETS: number[] = [];
