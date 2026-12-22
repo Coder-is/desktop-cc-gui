@@ -28,8 +28,21 @@ import {
   sessionKey,
   type ActiveSession,
 } from "./persistence";
-import { EMPTY_SESSION, patchSession } from "./stream";
-import { handleEngineEvents, upsertSessionMetaInto } from "./engine-events";
+import {
+  EMPTY_SESSION,
+  beginRefreshCheck,
+  cancelRefreshCheck,
+  hasUnackedSend,
+  patchSession,
+  routedRunsFor,
+  stoppingRuns,
+} from "./stream";
+import {
+  handleEngineEvents,
+  interruptingRunTerminals,
+  settleDeadRunsForRefresh,
+  upsertSessionMetaInto,
+} from "./engine-events";
 import { mergePlanReviewHistory } from "./plan-review";
 import { withoutComposerAttachments } from "./attachments";
 import { persistSessionLinks, withSessionLink } from "./session-links";
@@ -1214,21 +1227,51 @@ export function createSessionActions(
       }
     },
 
-    reloadSession: async (session) => {
+    reloadSession: async (session, options) => {
       const { engine, sessionId, workspacePath } = session;
       const key = sessionKey(engine, sessionId, workspacePath);
-      const existing = get().bySession[key];
-      if (get().streamingByKey[key] || existing?.streaming) {
-        set({ actionError: i18n.t("chat.sessionRefreshRunning") });
+      if (get().archivedSessionKeys[key]) return;
+      const isRunning = () => Boolean(get().streamingByKey[key] || get().bySession[key]?.streaming);
+      const refuse = () => set({ actionError: i18n.t("chat.sessionRefreshRunning") });
+      cancelRefreshCheck(key);
+      // The session can show as running after its run is gone (a done/error
+      // that never arrived). Ask the host before refusing, so a stuck window
+      // can be re-read without waiting for the sweep or restarting.
+      const ids = routedRunsFor(key);
+      const blocked = () => hasUnackedSend(key) ||
+        ids.some((id) => stoppingRuns.has(id) || interruptingRunTerminals.has(id));
+      if (blocked() || (ids.length === 0 && isRunning())) return refuse();
+      if (ids.length > 0) {
+        const check = beginRefreshCheck(key);
+        const wanted = () => check.current() && !get().archivedSessionKeys[key];
+        try {
+          const live = await ipc.liveRuns(ids);
+          // Stopped, archived, deleted, or a newer refresh took over.
+          if (!wanted()) return;
+          // Activity while the host was asked is not in its answer.
+          if (live.length > 0 || check.dirty || blocked()) return refuse();
+          settleDeadRunsForRefresh(set, key, ids);
+          if (isRunning()) return refuse();
+        } catch (error) {
+          if (wanted()) {
+            set({ actionError: i18n.t("chat.sessionRefreshCheckFailed", { error: errorText(error) }) });
+          }
+          return;
+        } finally {
+          check.finish();
+        }
+      }
+      if (get().bySession[key]?.loading) {
+        options?.onAccepted?.();
         return;
       }
-      if (existing?.loading || get().archivedSessionKeys[key]) return;
       // A status append replaces `messages`, which would make every `unchanged`
       // check below fail and drop this refresh without any feedback.
       cancelStatusRefresh(key);
       patchSession(set, key, { loading: true, error: null, historyReloadId: ++historyReloadId });
       set({ actionError: null });
       const snapshot = get().bySession[key];
+      options?.onAccepted?.();
       const plansPromise = ipc.listPlanReviews(engine, sessionId).catch(() => null);
       const unchanged = () => {
         const current = get().bySession[key];
@@ -1453,6 +1496,7 @@ export function createSessionActions(
       }
       try {
         await ipc.archiveSession(session);
+        cancelRefreshCheck(key);
       } catch (error) {
         set({ actionError: errorText(error) });
         return;
@@ -1500,6 +1544,7 @@ export function createSessionActions(
       }
       set({ actionError: null });
       const key = sessionKey(engine, sessionId, "");
+      cancelRefreshCheck(key);
       const tab = get().openTabs.find(
         (t) => t.engine === engine && t.sessionId === sessionId,
       );

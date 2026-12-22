@@ -29,8 +29,12 @@ import {
   appendToolMessages,
   applyStreamParts,
   bufferStreamPart,
+  cancelPendingQuestions,
   drainPending,
   dropOrphanRun,
+  hasUnackedSend,
+  noteSessionActivity,
+  stoppingRuns,
   migratePendingStream,
   moveRetryingFlag,
   moveStreamingFlag,
@@ -1272,6 +1276,14 @@ export async function reapOrphanedRuns(
       touchRun(runId);
       continue;
     }
+    // A pending Stop settles its own runs, and the host cannot know a send it
+    // has not acknowledged yet. Leave both routed; a later sweep asks again.
+    const owner = runRouting.get(runId);
+    if (
+      stoppingRuns.has(runId) ||
+      interruptingRunTerminals.has(runId) ||
+      (owner !== undefined && hasUnackedSend(owner))
+    ) continue;
     const key = dropOrphanRun(runId);
     if (key !== undefined) orphaned.push([runId, key]);
   }
@@ -1313,6 +1325,66 @@ export function settleOrphanedRuns(
     }
     return { bySession, streamingByKey, retryingByKey };
   });
+}
+
+/** Refresh rendering: the host just confirmed it runs none of these runs, so
+ * retire them now instead of after the sweep's silent TTL. Synchronous on
+ * purpose: the caller snapshots the history right after, and an await in
+ * between could lose a whole resumed reply. */
+export function settleDeadRunsForRefresh(
+  set: (fn: (s: ChatStore) => Partial<ChatStore>) => void,
+  key: string,
+  runIds: string[],
+) {
+  // A run that settled while the host was asked is no longer routed here.
+  const ids = runIds.filter((runId) => runRouting.get(runId) === key);
+  if (ids.length === 0) return;
+  for (const runId of ids) {
+    runRouting.delete(runId);
+    untrackRun(runId);
+    // Late events of a dead run must not be adopted as a new observed turn.
+    recordTerminal(runId, "error");
+    if (askLoops.get(key)?.runId === runId) askLoops.delete(key);
+  }
+  let releaseComputerUse = false;
+  set((s) => {
+    const cur = s.bySession[key];
+    // The dead turn's done never comes, so nothing else drops the global
+    // Esc-to-stop. Keep it armed while another computer-use turn runs.
+    releaseComputerUse = Boolean(cur?.streaming && cur.activeComputerUse) &&
+      !Object.entries(s.bySession).some(
+        ([other, session]) => other !== key && session?.streaming && session.activeComputerUse,
+      );
+    return {};
+  });
+  settleOrphanedRuns(set, ids.map((runId) => [runId, key]));
+  // Fold the unflushed text in now: a later frame flush would change
+  // `messages` under the refresh and make it drop its result. Questions and
+  // tool approvals of a dead run can never be answered, so retire them too.
+  const pending = drainPending(key);
+  set((s) => {
+    const cur = s.bySession[key];
+    if (!cur) return {};
+    const messages = settleLiveRows(
+      pending
+        ? applyStreamParts(
+            cur.messages,
+            pending.parts,
+            pending.model ?? cur.activeModel ?? null,
+            pending.effort ?? cur.activeEffort ?? null,
+          )
+        : cur.messages,
+    );
+    let settledRunIds = cur.settledRunIds;
+    for (const runId of ids) settledRunIds = rememberSettledRun({ ...cur, settledRunIds }, runId);
+    return {
+      bySession: {
+        ...s.bySession,
+        [key]: { ...cur, messages: cancelPendingQuestions(messages, ids), settledRunIds, turnUsage: null },
+      },
+    };
+  });
+  if (releaseComputerUse) void ipc.computerUseSetActive?.(false)?.catch(() => {});
 }
 
 function onUsage(
@@ -2130,6 +2202,7 @@ function reopenSettledRun(event: ChatEngineEvent, deps: EngineEventDeps): void {
       state.bySession[candidate]?.settledRunIds?.includes(event.runId),
     );
   if (!key) return;
+  noteSessionActivity(key);
   settledRuns.delete(event.runId);
   deps.set((s) => {
     const cur = s.bySession[key];
@@ -2182,6 +2255,13 @@ function adoptObservedRun(
 export const settledRuns = new Map<string, "done" | "error">();
 const MAX_SETTLED_RUNS = 256;
 
+function recordTerminal(runId: string, kind: "done" | "error") {
+  settledRuns.set(runId, kind);
+  if (settledRuns.size > MAX_SETTLED_RUNS) {
+    settledRuns.delete(settledRuns.keys().next().value!);
+  }
+}
+
 // 精确停止等待 IPC 回执时暂存终态，避免终态提前清理共享会话键。
 export const interruptingRunTerminals = new Map<string, ChatEngineEvent[]>();
 
@@ -2211,6 +2291,16 @@ export function handleEngineEvents(
     )) {
       flushTools();
     }
+    // Plans outlive their run's terminal event: expire_parked_plans settles
+    // parked approvals after done/error at teardown (either order for a
+    // kill), so plan events must reach the switch even then.
+    const isPlanEvent =
+      event.kind === "plan_draft" ||
+      event.kind === "plan_review" ||
+      event.kind === "plan_review_settled";
+    // Stop has already settled the visible turn. Its late done/error must not
+    // finish, or drain the queue of, a newer send on the same session.
+    if (stoppingRuns.has(event.runId) && !isPlanEvent && event.kind !== "question_settled") continue;
     const stopping = interruptingRunTerminals.get(event.runId);
     if (stopping && (event.kind === "done" || event.kind === "error")) {
       stopping.push(event);
@@ -2221,13 +2311,6 @@ export function handleEngineEvents(
       continue;
     }
     const settled = settledRuns.get(event.runId);
-    // Plans outlive their run's terminal event: expire_parked_plans settles
-    // parked approvals after done/error at teardown (either order for a
-    // kill), so plan events must reach the switch even then.
-    const isPlanEvent =
-      event.kind === "plan_draft" ||
-      event.kind === "plan_review" ||
-      event.kind === "plan_review_settled";
     const isToolPermissionDecision = event.kind === "question_settled" &&
       Boolean((event.data as { decision?: string } | null)?.decision);
     // EOF stderr/failure can follow Done, and the turn's final usage report
@@ -2294,11 +2377,10 @@ export function handleEngineEvents(
       }
       continue;
     }
+    // An open refresh check for this session must not trust its answer now.
+    noteSessionActivity(key);
     if (event.kind === "done" || event.kind === "error") {
-      settledRuns.set(event.runId, event.kind);
-      if (settledRuns.size > MAX_SETTLED_RUNS) {
-        settledRuns.delete(settledRuns.keys().next().value!);
-      }
+      recordTerminal(event.runId, event.kind);
       // Every turn funnels through here: drop the computer-use global
       // Esc-to-stop so a system-wide hotkey never outlives its run. Arming
       // is per computer-use send (messaging.ts); the call is idempotent.

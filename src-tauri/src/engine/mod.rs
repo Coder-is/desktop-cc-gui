@@ -1328,7 +1328,7 @@ async fn send_reserved(
     let db = Arc::clone(&state.db);
     let engine_for_launch = engine.clone();
     let workspace_for_launch = workspace_path.clone();
-    let (wsl_tp, mut launch, child_search_path) =
+    let (wsl_tp, mut launch, child_search_path, slash_catalog) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
             let wsl_tp = wsl_transport::transport_for_workspace(&db, &workspace_for_launch);
             // Every user-granted directory rides along as a launch argument, so
@@ -1371,7 +1371,16 @@ async fn send_reserved(
                 no_tools,
                 wsl_tp.is_some(),
             )?;
-            Ok((wsl_tp, launch, resolve::cli_search_path()))
+            // Capture the local registration before spawn. A late init must
+            // never attach to a replacement workspace at the same path.
+            let slash_catalog = if engine_for_launch == "claude" && wsl_tp.is_none() {
+                crate::files::canonicalize_lenient(&launch.req.workspace)
+                    .ok()
+                    .and_then(|root| crate::slash_commands::snapshot::open(&db, &workspace_for_launch, &root))
+            } else {
+                None
+            };
+            Ok((wsl_tp, launch, resolve::cli_search_path(), slash_catalog))
         })
         .await
         .map_err(|e| format!("prepare launch task failed: {e}"))??;
@@ -1621,6 +1630,7 @@ async fn send_reserved(
         _tree_guard: tree_guard,
         #[cfg(windows)]
         new_agy_workspace: agy::creation_workspace(&engine, &launch.req, wsl_tp.is_some()),
+        slash_catalog,
     };
     let reader = tokio::spawn(run_reader(stdout, ctx));
     // Registration order is unchanged (entries land before the task can
@@ -3431,6 +3441,7 @@ mod retry_lifecycle_tests {
             _tree_guard: None,
             #[cfg(windows)]
             new_agy_workspace: None,
+            slash_catalog: None,
         };
         run_reader(stdout, ctx).await;
         let events = std::mem::take(&mut *emitter.0.lock().unwrap());
@@ -3483,6 +3494,7 @@ mod retry_lifecycle_tests {
             _tree_guard: None,
             #[cfg(windows)]
             new_agy_workspace: None,
+            slash_catalog: None,
         };
         run_reader(stdout, ctx).await;
         let events = std::mem::take(&mut *emitter.0.lock().unwrap());
@@ -4147,6 +4159,7 @@ mod retry_lifecycle_tests {
             _tree_guard: None,
             #[cfg(windows)]
             new_agy_workspace: None,
+            slash_catalog: None,
         };
         // Unbounded on the old EOF-only reader: the sleep holds the pipe
         // for 600s. POST_EXIT_DRAIN settles this in well under a second.

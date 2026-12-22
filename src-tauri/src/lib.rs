@@ -50,6 +50,7 @@ pub mod proxy;
 pub mod quit_guard;
 pub mod relay;
 pub mod settings;
+pub mod scoped_asset;
 pub mod skills_hub;
 pub mod slash_commands;
 pub mod terminal;
@@ -145,9 +146,9 @@ pub fn run() {
         settings::apply_codex_home(&settings);
     }
 
-    plugins::asset_protocol::register(preview_protocol::register(deep_link::register(
+    plugins::asset_protocol::register(preview_protocol::register(scoped_asset::register(deep_link::register(
         tauri::Builder::default(),
-    )))
+    ))))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -809,6 +810,7 @@ pub fn run() {
                 // Destroyed（见 quit_guard.rs），只走到这里：兜底落盘最后一次窗口
                 // 变化。其余平台窗口关闭时已 flush，这里重复写同一份快照，无害。
                 window_state::flush();
+                slash_commands::snapshot::flush();
                 if let Some(metrics) = app.try_state::<metrics::MetricsState>() {
                     metrics.stop();
                 }

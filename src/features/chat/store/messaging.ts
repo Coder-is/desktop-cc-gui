@@ -18,6 +18,8 @@ import {
 import {
   EMPTY_SESSION,
   applyStreamParts,
+  cancelPendingQuestions,
+  cancelRefreshCheck,
   drainPending,
   moveRetryingFlag,
   moveStreamingFlag,
@@ -31,6 +33,8 @@ import {
   setRetryingFlag,
   setStreamingFlag,
   settleLiveRows,
+  stoppingRuns,
+  trackUnackedSend,
   untrackRun,
 } from "./stream";
 import { mergeUsage, parseUsage } from "../usage";
@@ -452,6 +456,9 @@ export function createMessagingActions(
     if (previousSend) previousSend.cancelled = true;
     const pendingSend = { cancelled: false, runId: hookRunId };
     pendingSends.set(key, pendingSend);
+    // Until the host acknowledges the send, it does not know this run, and a
+    // refresh must not read an empty liveRuns answer as "the turn is gone".
+    const releaseUnacked = trackUnackedSend(key, hookRunId);
     // Optimistic user message, right away: the hooks below can take up to
     // their timeout, and the turn must be visible (and stoppable) meanwhile.
     set((s) => ({
@@ -508,7 +515,10 @@ export function createMessagingActions(
         occurredAt: new Date().toISOString(),
       };
       await runBeforeSwitch(switchEvent);
-      if (pendingSend.cancelled) return;
+      if (pendingSend.cancelled) {
+        releaseUnacked();
+        return;
+      }
     }
     const scope = sessionContributionScope(engine, tab.sessionId, tab.workspacePath);
     const beforeTurn = await collectBeforeTurnContributions({
@@ -519,7 +529,10 @@ export function createMessagingActions(
       workspace,
       occurredAt: new Date().toISOString(),
     });
-    if (pendingSend.cancelled) return;
+    if (pendingSend.cancelled) {
+      releaseUnacked();
+      return;
+    }
     // Retire old owners and withdraw their native-history instructions once.
     const prepared = prepareSessionContributions(
       get().sessionContributions,
@@ -532,7 +545,10 @@ export function createMessagingActions(
     // 换引擎接着聊的第一条：带上前面整段（见 engine-handoff.ts）。
     if (switchEvent && pendingSwitch) {
       const context = await prepareHandoff(tab, pendingSwitch);
-      if (pendingSend.cancelled) return;
+      if (pendingSend.cancelled) {
+        releaseUnacked();
+        return;
+      }
       if (context) promptContributions = [...promptContributions, handoffContribution(context)];
     }
     // Register the run lifecycle BEFORE the send: a fast engine's
@@ -835,6 +851,7 @@ export function createMessagingActions(
       void get().refreshSessionUsage(failedKey);
       if (!get().bySession[failedKey]?.interrupted) drainQueue(failedKey);
     } finally {
+      releaseUnacked();
       if (pendingSends.get(key) === pendingSend) pendingSends.delete(key);
     }
   }
@@ -868,21 +885,6 @@ export function createMessagingActions(
     }));
     void sendPrompt(tab, head.text, head.images, {
       computerUse: head.computerUse,
-    });
-  }
-
-  function cancelPendingQuestions(messages: Message[], runId?: string): Message[] {
-    return messages.map((message) => {
-      const question = message.question;
-      if (question?.status !== "pending" || (runId && question.runId !== runId)) return message;
-      return {
-        ...message,
-        question: {
-          ...question,
-          status: "cancelled",
-          ...(question.permission ? { permission: { toolName: question.permission.toolName } } : {}),
-        },
-      };
     });
   }
 
@@ -930,6 +932,8 @@ export function createMessagingActions(
   async function interruptOwnedRun(runId: string) {
     if (!runRouting.has(runId)) return;
     if (interruptingRunTerminals.has(runId)) throw new Error("run_stop_pending");
+    const stoppedKey = runRouting.get(runId);
+    if (stoppedKey) cancelRefreshCheck(stoppedKey);
     const terminals: ChatEngineEvent[] = [];
     interruptingRunTerminals.set(runId, terminals);
     try {
@@ -949,7 +953,7 @@ export function createMessagingActions(
       if (!shared) settleInterruptedSession(key);
       else {
         const messages = get().bySession[key]?.messages;
-        if (messages) patchSession(set, key, { messages: cancelPendingQuestions(messages, runId) });
+        if (messages) patchSession(set, key, { messages: cancelPendingQuestions(messages, [runId]) });
       }
       settleInterruptedRun(key, runId);
       if (!shared) void get().refreshSessionUsage(key);
@@ -971,6 +975,7 @@ export function createMessagingActions(
   /** 按会话 key 中断：公共 `interrupt(target)` 与队列「立即发送」共用。
    *  key 而不是会话对象，是因为后台会话的排队项只有 key。 */
   async function interruptByKey(key: string) {
+    cancelRefreshCheck(key);
     // An in-flight send is awaiting plugin beforeTurn hooks: mark it cancelled
     // so its late launch does not start a run the user already stopped.
     const pendingSend = pendingSends.get(key);
@@ -983,6 +988,7 @@ export function createMessagingActions(
     for (const [runId, routed] of runRouting) {
       if (routed === key) deadRunIds.push(runId);
     }
+    for (const runId of deadRunIds) stoppingRuns.add(runId);
     settleInterruptedSession(key);
     // Registry is keyed by native session id once known; before that the
     // run id routes. Try both.
@@ -998,6 +1004,7 @@ export function createMessagingActions(
     for (const runId of deadRunIds) {
       // Plugins observing this turn must receive its cancelled terminal state;
       // without it a registered lifecycle never settles.
+      stoppingRuns.delete(runId);
       settleInterruptedRun(key, runId);
     }
     // Refresh without holding Stop: the read can take three loads with

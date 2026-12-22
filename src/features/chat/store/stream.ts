@@ -236,6 +236,7 @@ const RUN_ORPHAN_TTL_MS = 30 * 60_000;
 export function routeRun(runId: string, key: string): Array<[string, string]> {
   runRouting.set(runId, key);
   runActivity.set(runId, Date.now());
+  noteSessionActivity(key);
   return staleRuns();
 }
 
@@ -272,6 +273,94 @@ export function dropOrphanRun(runId: string): string | undefined {
   const key = runRouting.get(runId);
   runRouting.delete(runId);
   return key;
+}
+
+/** Run ids still routed to this session key. */
+export function routedRunsFor(key: string): string[] {
+  const runIds: string[] = [];
+  for (const [runId, routedKey] of runRouting) {
+    if (routedKey === key) runIds.push(runId);
+  }
+  return runIds;
+}
+
+/** Runs whose Stop is still waiting for its IPC. Stop owns their settlement:
+ * neither a refresh nor the orphan sweep may take them over meanwhile. */
+export const stoppingRuns = new Set<string>();
+
+/** Sends whose ipc.sendMessage has not answered yet. The host does not know
+ * their provisional run id, so a liveRuns answer cannot speak for them.
+ * Keyed by the pre-send session key; the provisional id finds the send after
+ * an early session event moved its route to the native key. */
+const unackedSends = new Set<{ key: string; runId: string }>();
+
+/** Register a send that waits for its acknowledgment. Call the returned
+ * function once, when the send is acknowledged, fails or is abandoned. */
+export function trackUnackedSend(key: string, runId: string): () => void {
+  const entry = { key, runId };
+  unackedSends.add(entry);
+  noteSessionActivity(key);
+  return () => {
+    unackedSends.delete(entry);
+  };
+}
+
+/** True while a send to this session still waits for its acknowledgment. */
+export function hasUnackedSend(key: string): boolean {
+  for (const send of unackedSends) {
+    if (send.key === key || runRouting.get(send.runId) === key) return true;
+  }
+  return false;
+}
+
+// Only the latest host check for each session can be accepted. Stop, archive
+// and deletion invalidate it even if the session is reused later.
+const refreshChecks = new Map<string, { dirty: boolean }>();
+
+export function cancelRefreshCheck(key: string) {
+  refreshChecks.delete(key);
+}
+
+export function beginRefreshCheck(key: string) {
+  const check = { dirty: false };
+  refreshChecks.set(key, check);
+  const current = () => refreshChecks.get(key) === check;
+  return {
+    current,
+    get dirty() {
+      return check.dirty;
+    },
+    finish() {
+      if (current()) refreshChecks.delete(key);
+    },
+  };
+}
+
+/** A send, a routed run or an engine event touched this session: an open
+ * refresh check must not trust the host's answer any more. */
+export function noteSessionActivity(key: string) {
+  const check = refreshChecks.get(key);
+  if (check) check.dirty = true;
+}
+
+/** Mark the pending questions and tool approvals of the given runs (or of
+ * every run, without `runIds`) as cancelled: nothing can answer them. */
+export function cancelPendingQuestions(messages: Message[], runIds?: readonly string[]): Message[] {
+  let changed = false;
+  const next = messages.map((message) => {
+    const question = message.question;
+    if (question?.status !== "pending" || (runIds && !runIds.includes(question.runId))) return message;
+    changed = true;
+    return {
+      ...message,
+      question: {
+        ...question,
+        status: "cancelled" as const,
+        ...(question.permission ? { permission: { toolName: question.permission.toolName } } : {}),
+      },
+    };
+  });
+  return changed ? next : messages;
 }
 
 /** One ordered stream chunk. Thinking and text deltas interleave within a
