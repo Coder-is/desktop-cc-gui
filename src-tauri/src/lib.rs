@@ -33,6 +33,7 @@ pub mod memory;
 pub mod memory_files;
 pub mod metrics;
 pub mod mission;
+pub mod nav_guard;
 pub mod network_check;
 pub mod open_app;
 pub mod paths;
@@ -386,7 +387,9 @@ pub fn run() {
                     window_builder = window_builder.shadow(true);
                 }
             }
-            let main_window = window_builder
+            // A link must never load in the UI's place: the window would have no way
+            // back and could not be closed (see nav_guard.rs).
+            let main_window = nav_guard::install(window_builder, app.config())
                 .build()
                 .expect("failed to create main window");
             if let Err(error) =
