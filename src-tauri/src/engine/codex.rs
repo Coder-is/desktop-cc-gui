@@ -135,6 +135,48 @@ fn apply_browser(cmd: &mut tokio::process::Command, req: &SendRequest) -> Result
     Ok(())
 }
 
+/// Built-in provider ids Codex refuses to see redefined ("model_providers
+/// contains reserved built-in provider IDs"), with the endpoint each stands
+/// for. `amazon-bedrock` is reserved too, but it signs in through AWS and its
+/// table is not an API-key relay, so it is left to the CLI.
+const RESERVED_PROVIDERS: [(&str, &str); 3] = [
+    ("openai", "https://api.openai.com/v1"),
+    ("ollama", "http://localhost:11434/v1"),
+    ("lmstudio", "http://localhost:1234/v1"),
+];
+
+/// Move channel tables off reserved ids. The "OpenAI official" preset used to
+/// be saved as `[model_providers.openai]`, which stops Codex from starting;
+/// the saved channel stays as the user wrote it, only this launch is renamed.
+/// A bare `model_provider = "openai"` without a table is valid and untouched.
+fn rename_reserved_providers(config: &mut toml::Table) {
+    use toml::Value as Toml;
+    for (id, base_url) in RESERVED_PROVIDERS {
+        let Some(providers) = config
+            .get_mut("model_providers")
+            .and_then(Toml::as_table_mut)
+        else {
+            return;
+        };
+        let Some(mut provider) = providers.remove(id) else {
+            continue;
+        };
+        if let Some(table) = provider.as_table_mut() {
+            table
+                .entry("base_url")
+                .or_insert_with(|| Toml::String(base_url.into()));
+        }
+        let mut renamed = format!("ccgui-{id}");
+        while providers.contains_key(&renamed) {
+            renamed.push('-');
+        }
+        providers.insert(renamed.clone(), provider);
+        if config.get("model_provider").and_then(Toml::as_str) == Some(id) {
+            config.insert("model_provider".into(), Toml::String(renamed));
+        }
+    }
+}
+
 /// Process-scoped equivalents of the provider keys formerly written into
 /// config.toml/auth.json. Explicit model/effort picks still win.
 pub(super) fn apply_channel(
@@ -210,6 +252,7 @@ pub(super) fn apply_channel(
         table.remove("experimental_bearer_token");
         command.env("CCGUI_CODEX_API_KEY", key);
     }
+    rename_reserved_providers(&mut config);
     // Provider documents may authenticate via literal headers or a bearer
     // token. Move those to env too, so process listings do not reveal them.
     if let Some(providers) = config
@@ -958,6 +1001,53 @@ mod tests {
                 .get_args()
                 .any(|s| s.to_string_lossy().contains("test-channel-secret")));
         }
+    }
+
+    #[test]
+    fn reserved_provider_ids_are_renamed_for_the_launch() {
+        // What the "OpenAI official" preset saved before the template fix.
+        let saved = "model_provider = \"openai\"\n[model_providers.openai]\nbase_url = \"https://api.openai.com/v1\"\nname = \"openai\"\nrequires_openai_auth = true\nwire_api = \"responses\"\n";
+        // The second document has no table: adding the key must not create a reserved one.
+        for text in [saved, "model_provider = \"openai\"\n"] {
+            let provider = serde_json::json!({"settingsConfig": {
+                "auth": {"OPENAI_API_KEY": "sk-proj-test"}, "config": text
+            }});
+            let config = overrides(&channel_command(&provider, &base_req()));
+            assert_eq!(config["model_provider"].as_str(), Some("ccgui-openai"));
+            let providers = config["model_providers"].as_table().unwrap();
+            assert!(!providers.contains_key("openai"));
+            let table = &providers["ccgui-openai"];
+            assert_eq!(
+                table["base_url"].as_str(),
+                Some("https://api.openai.com/v1")
+            );
+            assert_eq!(table["env_key"].as_str(), Some("CCGUI_CODEX_API_KEY"));
+        }
+    }
+
+    #[test]
+    fn renaming_reserved_providers_keeps_everything_else() {
+        let mut config: toml::Table = toml::from_str(
+            "model_provider = \"relay\"\n[model_providers.relay]\nbase_url = \"https://relay.example/v1\"\n[model_providers.ollama]\nbase_url = \"http://nas:11434/v1\"\n[model_providers.ccgui-ollama]\nbase_url = \"http://other/v1\"\n",
+        )
+        .unwrap();
+        rename_reserved_providers(&mut config);
+        assert_eq!(config["model_provider"].as_str(), Some("relay"));
+        let providers = config["model_providers"].as_table().unwrap();
+        assert_eq!(providers.len(), 3);
+        assert_eq!(
+            providers["ccgui-ollama-"]["base_url"].as_str(),
+            Some("http://nas:11434/v1")
+        );
+        assert_eq!(
+            providers["ccgui-ollama"]["base_url"].as_str(),
+            Some("http://other/v1")
+        );
+
+        // The built-in itself, without a table, is a valid selection.
+        let mut builtin: toml::Table = toml::from_str("model_provider = \"openai\"").unwrap();
+        rename_reserved_providers(&mut builtin);
+        assert_eq!(builtin["model_provider"].as_str(), Some("openai"));
     }
 
     #[test]

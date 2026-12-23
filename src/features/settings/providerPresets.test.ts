@@ -74,7 +74,10 @@ describe("ccpl preset configuration", () => {
     expect(buildCodexConfigToml("x", "https://e.example/v1", "  ")).not.toMatch(/^model\s*=/m);
     expect(buildCodexConfigToml("x", "https://e.example/v1", "gpt-6.3-astra")).toMatch(/^model = "gpt-6\.3-astra"$/m);
     expect(OFFICIAL_CODEX_CONFIG_TOML).not.toMatch(/^model\s*=/m);
-    expect(OFFICIAL_CODEX_CONFIG_TOML).toContain('model_provider = "openai"');
+    // "openai" is a reserved built-in id: Codex refuses to start on a table for it.
+    expect(OFFICIAL_CODEX_CONFIG_TOML).toContain('model_provider = "custom"');
+    expect(OFFICIAL_CODEX_CONFIG_TOML).toContain("[model_providers.custom]");
+    expect(OFFICIAL_CODEX_CONFIG_TOML).not.toContain("model_providers.openai");
     expect(OFFICIAL_CODEX_CONFIG_TOML).toContain('base_url = "https://api.openai.com/v1"');
   });
 

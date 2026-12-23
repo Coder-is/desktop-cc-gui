@@ -146,13 +146,12 @@ export function buildCodexConfigToml(
   baseUrl: string,
   model: string,
   wireApi: "responses" | "chat" = "responses",
-  providerId = "custom",
 ): string {
   const modelLine = model.trim() ? `model = ${tomlString(model.trim())}\n` : "";
   return `${modelLine}model_reasoning_effort = "high"
-model_provider = ${tomlString(providerId)}
+model_provider = "custom"
 
-[model_providers.${providerId}]
+[model_providers.custom]
 base_url = ${tomlString(baseUrl)}
 name = ${tomlString(providerName)}
 requires_openai_auth = true
@@ -163,13 +162,14 @@ export const DEFAULT_CODEX_AUTH_JSON = `{
   "OPENAI_API_KEY": ""
 }`;
 
-/** The official Codex config: no pinned model (see buildCodexConfigToml). */
+/** The official Codex config: no pinned model (see buildCodexConfigToml). The
+ *  provider id must not be "openai": Codex reserves its built-in ids and
+ *  refuses to start when a config redefines one. */
 export const OFFICIAL_CODEX_CONFIG_TOML = buildCodexConfigToml(
   "openai",
   OFFICIAL_CODEX_BASE_URL,
   "",
   "responses",
-  "openai",
 );
 
 /** First `base_url = "…"` in a config.toml — display/preset-match mirror; the
