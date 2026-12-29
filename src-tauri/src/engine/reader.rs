@@ -192,6 +192,13 @@ impl TurnState {
         }
     }
 
+    pub(super) fn next_permission_deadline(&self) -> Option<(String, tokio::time::Instant)> {
+        self.permission_deadlines
+            .iter()
+            .min_by_key(|(_, deadline)| **deadline)
+            .map(|(id, deadline)| (id.clone(), *deadline))
+    }
+
     fn push(
         &mut self,
         sink: &Arc<event_sink::EventSink>,
@@ -364,6 +371,39 @@ impl TurnCore {
         }
     }
 
+    /// Engines retain their native request in the registry before publishing.
+    /// Only the display payload and an opaque request id cross the UI boundary.
+    pub(super) fn announce_tool_permission(
+        &self,
+        state: &mut TurnState,
+        request_id: &str,
+        tool_name: &str,
+        tool_use_id: Option<&str>,
+        input: &Value,
+        always_rules: Option<&Value>,
+    ) {
+        state.permission_deadlines.insert(
+            request_id.to_owned(),
+            tokio::time::Instant::now() + TOOL_PERMISSION_TIMEOUT,
+        );
+        state.gen_end();
+        state.push(
+            &self.sink,
+            &self.run_id,
+            &self.engine_id,
+            "question",
+            serde_json::json!({
+                "requestId": request_id,
+                "toolUseId": tool_use_id,
+                "permission": {
+                    "toolName": tool_name,
+                    "input": input,
+                    "alwaysRules": always_rules,
+                },
+            }),
+        );
+    }
+
     async fn resolve_tool_permission(
         &self,
         state: &mut TurnState,
@@ -399,10 +439,6 @@ impl TurnCore {
         self.registry
             .write_line(&self.run_id, line.to_string())
             .await?;
-        if let Ok(mut questions) = entry.questions.lock() {
-            questions.remove(request_id);
-        }
-        state.permission_deadlines.remove(request_id);
         if verdict == Err(ToolDenial::User) {
             if let Some(id) = pending["toolUseId"]
                 .as_str()
@@ -419,7 +455,25 @@ impl TurnCore {
             Err(ToolDenial::User) => Some("deny"),
             Err(_) => None,
         };
+        self.settle_tool_permission(state, request_id, decision);
+        Ok(())
+    }
+
+    /// `decision` is what the user chose ("allow" / "always" / "deny"); None
+    /// expires the card (timeout, withdrawal, interrupt).
+    pub(super) fn settle_tool_permission(
+        &self,
+        state: &mut TurnState,
+        request_id: &str,
+        decision: Option<&str>,
+    ) {
         if let Some(decision) = decision {
+            if let Some(entry) = self.registry.get(&self.run_id) {
+                if let Ok(mut questions) = entry.questions.lock() {
+                    questions.remove(request_id);
+                }
+            }
+            state.permission_deadlines.remove(request_id);
             state.push(
                 &self.sink,
                 &self.run_id,
@@ -438,7 +492,6 @@ impl TurnCore {
                 },
             );
         }
-        Ok(())
     }
 
     pub(crate) fn dispatch_event(&self, state: &mut TurnState, event: EngineEvent) {
@@ -901,25 +954,14 @@ impl TurnCore {
                                 }),
                             );
                             drop(questions);
-                            state.permission_deadlines.insert(
-                                request_id.clone(),
-                                tokio::time::Instant::now() + TOOL_PERMISSION_TIMEOUT,
-                            );
-                            state.gen_end();
-                            state.push(
-                                &self.sink,
-                                &self.run_id,
-                                &self.engine_id,
-                                "question",
-                                serde_json::json!({
-                                    "requestId": request_id,
-                                    "toolUseId": tool_use_id,
-                                    "permission": {
-                                        "toolName": tool_name,
-                                        "input": input,
-                                        "alwaysRules": always.as_ref().map(|a| a["rules"].clone()),
-                                    },
-                                }),
+                            let rules = always.as_ref().map(|a| a["rules"].clone());
+                            self.announce_tool_permission(
+                                state,
+                                &request_id,
+                                &tool_name,
+                                tool_use_id.as_deref(),
+                                &input,
+                                rules.as_ref(),
                             );
                             return;
                         }
@@ -1362,11 +1404,7 @@ pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
         None
     };
     'read: loop {
-        let deadline = state
-            .permission_deadlines
-            .iter()
-            .min_by_key(|(_, deadline)| **deadline)
-            .map(|(id, deadline)| (id.clone(), *deadline));
+        let deadline = state.next_permission_deadline();
         let read = tokio::select! {
             line = read_line_capped(&mut reader, &mut line_buf) => line,
             Some(decision) = async { decisions.as_mut()?.recv().await }, if !child_exited => {

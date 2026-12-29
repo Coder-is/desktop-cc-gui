@@ -1529,6 +1529,7 @@ function onError(
 }
 
 function localizedEngineError(message: string): string {
+  if (message.startsWith("CCGUI_CODEX_MANUAL_UNAVAILABLE")) return i18n.t("chat.codexManualUnavailable");
   if (message === "CCGUI_QODER_MCP_LOGIN_INCOMPLETE") {
     return i18n.t("chat.qoderMcpLoginIncomplete");
   }
@@ -1713,28 +1714,40 @@ function onToolPermission(
   permission: NonNullable<NonNullable<Message["question"]>["permission"]>,
   toolUseId?: string | null,
 ) {
-  if (event.engine !== "claude" || !permission.toolName || !permission.input) return;
+  const { toolName, input } = permission;
+  if (!toolName || !input || typeof input !== "object" || Array.isArray(input)) return;
+  if (event.engine === "codex") {
+    if (!["commandExecution", "fileChange", "permissions"].includes(toolName)) return;
+  } else if (event.engine !== "claude") return;
+  // Codex grants an additional permissions profile for the turn. Its command
+  // and file decisions, like Claude tool approvals, cover a single request.
+  const turnGrant = event.engine === "codex" && toolName === "permissions";
   let added = false;
   updateLiveMessages(deps, key, event, (messages) => {
-    if (messages.some((m) => m.question?.permission &&
-      m.question.runId === event.runId && m.question.requestId === requestId)) return messages;
+    if (messages.some((m) => m.question?.runId === event.runId &&
+      m.question.requestId === requestId)) return messages;
     added = true;
     return [...messages, {
       seq: (messages.at(-1)?.seq ?? 0) + 1,
       role: "question",
-      text: permission.toolName,
+      text: toolName,
       ts: new Date().toISOString(),
       question: {
         runId: event.runId,
         requestId,
         toolUseId,
-        permission,
+        permission: {
+          toolName,
+          input,
+          ...(permission.alwaysRules ? { alwaysRules: permission.alwaysRules } : {}),
+          ...(turnGrant ? { scope: "turn" as const } : {}),
+        },
         questions: [],
         status: "pending",
       },
     }];
   });
-  if (added) void notifyQuestion(key, permission.toolName);
+  if (added) void notifyQuestion(key, toolName);
 }
 
 function onQuestion(
@@ -1976,12 +1989,14 @@ function onQuestionSettled(
     if (question.status !== "pending") return question;
     if (question.permission) {
       if (question.runId !== event.runId) return question;
+      const { toolName, scope } = question.permission;
       return {
         ...question,
         status: data?.decision === "allow" || data?.decision === "always" ? "answered" :
           data?.decision === "deny" ? "dismissed" : "cancelled",
         permission: {
-          toolName: question.permission.toolName,
+          toolName,
+          ...(scope ? { scope } : {}),
           ...(data?.decision === "always" ? { remembered: true } : {}),
         },
       };

@@ -23,6 +23,7 @@ import { useWorktreeStore } from "@/features/worktree/store";
 import { WorktreeProgressRow } from "@/features/worktree/WorktreeProgressRow";
 import { WorktreeBadgeChips } from "@/components/application/ai-chat/worktree-badge-chips";
 import type { AiChatRepo, AiChatThread, ThreadAction } from "@/components/application/ai-chat/sidebar-types";
+import { useRelativeTime } from "@/features/chat/use-relative-time";
 import { useDragSource } from "@/features/chat/split/drag";
 import { sessionFromThreadId } from "@/features/chat/split/store";
 import { cx } from "@/utils/cx";
@@ -162,7 +163,7 @@ function ThreadItem({
   id,
   label,
   engine,
-  time,
+  time: timestamp,
   pinned = false,
   isSelected = false,
   streaming = false,
@@ -187,6 +188,7 @@ function ThreadItem({
 }) {
   // 拖到中心区 = 分屏（边=切分到那一侧，中心=替换/互换）：会话在按下时才查，
   // 免得每一行都订阅整个会话列表。
+  const time = useRelativeTime(timestamp);
   const startDrag = useDragSource(
     useCallback(() => {
       const session = sessionFromThreadId(id);

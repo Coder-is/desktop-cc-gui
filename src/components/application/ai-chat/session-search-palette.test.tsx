@@ -509,3 +509,30 @@ it("drops a stale content response that lands after a newer one", async () => {
     vi.useRealTimers();
   }
 });
+
+it("ages title and content hits while open without searching again", async () => {
+  const now = new Date(2026, 11, 27, 16, 57).getTime();
+  vi.useFakeTimers({ now });
+  try {
+    const rows = [{ ...repos[0], threads: [{ id: "recent", label: "Recent title", time: now }] }];
+    vi.mocked(ipc.searchMessages).mockResolvedValue(
+      page({ hits: [contentHit({ title: "Another hit", updatedAt: now + 60_000 })] }),
+    );
+    await act(async () => {
+      root.render(<SessionSearchPalette open repos={rows} onClose={() => {}} onThreadSelect={() => {}} />);
+    });
+    await type("Recent");
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    const text = (label: string) => options().find((el) => el.textContent?.includes(label))?.textContent;
+    expect(text("Recent title")).toContain("time.now");
+    expect(text("Another hit")).toContain("16:58");
+    const calls = vi.mocked(ipc.searchMessages).mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(59_000); });
+    expect(text("Recent title")).toContain("time.minutes");
+    expect(text("Another hit")).toContain("time.now");
+    expect(ipc.searchMessages).toHaveBeenCalledTimes(calls);
+  } finally {
+    await act(async () => root.render(null));
+    vi.useRealTimers();
+  }
+});

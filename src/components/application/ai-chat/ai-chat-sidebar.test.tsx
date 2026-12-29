@@ -1206,3 +1206,37 @@ it("switches the chat list to 按时间 with the header toggle, and remembers it
   expect(toggle().getAttribute("aria-pressed")).toBe("true");
   expect(node.querySelector("[data-sidebar-timeline='priority']")).not.toBeNull();
 });
+
+it("ages idle thread times on their own and shows a clock-ahead record as local time", async () => {
+  const now = new Date(2026, 11, 27, 16, 57, 39).getTime();
+  vi.useFakeTimers({ now });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const row = (label: string) =>
+    [...node.querySelectorAll<HTMLElement>("button")].find((el) => el.textContent?.startsWith(label))?.parentElement?.textContent;
+  try {
+    const threads = [
+      { id: "codex/a", label: "Recent", time: now - 59_000 },
+      { id: "codex/b", label: "Ahead", time: now + 3_600_000 },
+      { id: "codex/c", label: "Fixed", time: "1h" },
+    ];
+    await render([{ ...repo("ws", true), threads }]);
+    const fresh = row("Recent");
+    expect(row("Ahead")).toBe("Ahead17:57");
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(row("Recent")).not.toBe(fresh);
+    expect(row("Fixed")).toBe("Fixed1h");
+
+    // Hidden window: no timer keeps running; focus catches up.
+    hidden.mockReturnValue(true);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(vi.getTimerCount()).toBe(0);
+    vi.setSystemTime(now - 4 * 3_600_000);
+    hidden.mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(row("Recent")).toBe("Recent16:56");
+  } finally {
+    await act(async () => root.render(null));
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});

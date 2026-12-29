@@ -16,8 +16,9 @@ export interface AiChatThread {
   label: string;
   /** CLI engine id — brand mark rendered left of the label. */
   engine?: string;
-  /** Relative-time chip (e.g. "34m"). */
-  time: string;
+  /** Epoch ms, rendered as a live relative-time chip ("34m"); a string is
+   *  shown as is. */
+  time: number | string | null;
   isSelected?: boolean;
   pinned?: boolean;
   /** A turn is streaming in this session — breathing blue dot unless retrying. */

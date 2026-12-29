@@ -7,11 +7,11 @@ import FileIcon from "lucide-react/dist/esm/icons/file";
 import Search from "lucide-react/dist/esm/icons/search";
 import { commandRegistry, useRegistry } from "@ccgui/plugin-sdk";
 import { EngineIcon } from "@/components/foundations/icons/engine-icon";
-import type { AiChatRepo } from "@/components/application/ai-chat/sidebar-types";
+import type { AiChatRepo, AiChatThread } from "@/components/application/ai-chat/sidebar-types";
 import { cx } from "@/utils/cx";
 import { useBrowserOcclusion } from "@/features/browser/occlusion";
 import { ipc, type FileIndexEntry, type MessageSearchHit } from "@/lib/ipc";
-import { relativeTime } from "@/features/chat/time";
+import { useRelativeTime } from "@/features/chat/use-relative-time";
 import { resolveShortcut, shortcutActions } from "@/features/shortcuts/actions";
 import { formatShortcutLabelOrNull } from "@/features/shortcuts/shortcuts";
 import { useShortcutsStore } from "@/features/shortcuts/store";
@@ -54,8 +54,8 @@ interface SessionMatch {
   id: string;
   label: string;
   engine?: string;
-  /** Relative-time chip (e.g. "34m"), same string the sidebar shows. */
-  time: string;
+  /** Same value the sidebar row carries; TimeChip renders it. */
+  time: AiChatThread["time"];
   workspace: string;
 }
 
@@ -252,6 +252,12 @@ function PaletteHeader({
  * mechanics (native <dialog>, backdrop press-to-close, window-level key
  * navigation) mirror the ⌘K command palette.
  */
+/** Own component so a minute tick re-renders one label, not the result list. */
+function TimeChip({ value }: { value: AiChatThread["time"] }) {
+  const time = useRelativeTime(value);
+  return time ? <span className="shrink-0 text-caption-1-medium text-text-tertiary">{time}</span> : null;
+}
+
 export function SessionSearchPalette({
   open,
   repos,
@@ -712,7 +718,7 @@ function PaletteRowView({
             <EngineIcon engine={match.engine} size={12} className="size-3 shrink-0 text-foreground-icon-secondary" />
           )}
           <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">{match.label}</span>
-          {match.time && <span className="shrink-0 text-caption-1-medium text-text-tertiary">{match.time}</span>}
+          <TimeChip value={match.time} />
           <span className="shrink-0 text-caption-1-medium text-text-tertiary">{match.workspace}</span>
         </button>
       );
@@ -732,9 +738,7 @@ function PaletteRowView({
             <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">
               {hit.customTitle || hit.title || hit.sessionId.slice(0, 8)}
             </span>
-            {hit.updatedAt ? (
-              <span className="shrink-0 text-caption-1-medium text-text-tertiary">{relativeTime(hit.updatedAt)}</span>
-            ) : null}
+            <TimeChip value={hit.updatedAt} />
             <span className="shrink-0 text-caption-1-medium text-text-tertiary">
               {hit.workspaceName ?? hit.workspacePath}
             </span>

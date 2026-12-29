@@ -15,6 +15,7 @@ pub(crate) fn resolve_claude_channel_model(
 pub mod codex;
 pub mod codebuddy;
 mod codex_app;
+mod codex_approval;
 mod codex_provider_env;
 mod codex_read_only;
 mod codex_usage;
@@ -1799,7 +1800,7 @@ pub async fn answer_question(
         .get(&request_id)
         .cloned()
         .ok_or_else(|| "question is no longer pending".to_string())?;
-    if input.get("claudePermission").is_some() {
+    if input.get("claudePermission").is_some() || input.get("codexPermission").is_some() {
         return state.processes
             .answer_tool_permission(&entry.run_id, request_id, answers.as_ref())
             .await;

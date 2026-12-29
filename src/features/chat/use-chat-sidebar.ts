@@ -21,7 +21,6 @@ import { resumeCommand } from "./session-kit/resume-command";
 import { copySessionTranscript, exportSessionMarkdown } from "./session-kit/session-export";
 import { captureCenterSelection, dismissCenterSurfaces } from "./center-surfaces";
 import { focusComposerWhenVisible } from "./focus-composer";
-import { relativeTime } from "./time";
 import { useWorkspaceUIHooks, workspaceLabelSuffix } from "./workspace-ui-bridge";
 import type { ChatPageDialog } from "./ChatPageDialogs";
 import type { Message } from "@/lib/ipc";
@@ -238,7 +237,7 @@ export function useChatSidebar({
                 id: `${s.engine}/${s.sessionId}`,
                 label: s.customTitle || s.title || s.sessionId.slice(0, 8),
                 engine: s.engine,
-                time: relativeTime(s.updatedAt),
+                time: s.updatedAt,
                 pinned: s.pinned,
                 streaming: streamingById.get(`${s.engine}/${s.sessionId}`) ?? false,
                 retrying: retryingById.get(`${s.engine}/${s.sessionId}`) ?? false,
@@ -324,7 +323,7 @@ export function useChatSidebar({
           id,
           label: s.customTitle || s.title || s.sessionId.slice(0, 8),
           engine: s.engine,
-          time: relativeTime(s.updatedAt),
+          time: s.updatedAt,
           updatedAt: s.updatedAt ?? 0,
           pinned: s.pinned,
           streaming: threadStreaming[i] ?? false,

@@ -318,19 +318,20 @@ function QuestionOptions({
 
 function ToolPermissionCard({ message }: { message: Message }) {
   const { t } = useTranslation();
-  const key = useScopedSessionKey();
-  const respond = useChatStore((s) => s.respondToQuestion);
+  const sessionKey = useScopedSessionKey();
+  const respond = useChatStore((s) => s.respondToToolPermission);
   const [submitting, setSubmitting] = useState(false);
-  const permission = message.question?.permission;
-  if (!permission) return null;
+  const question = message.question;
+  if (!question?.permission || question.status !== "pending") return null;
+  const { permission, runId, requestId } = question;
 
   const alwaysRules = permission.alwaysRules?.filter((rule) => rule.trim()) ?? [];
 
   const decide = async (decision: "allow" | "always" | null) => {
-    if (!key || submitting) return;
+    if (!sessionKey || submitting) return;
     setSubmitting(true);
     try {
-      await respond(key, message.seq, decision ? { decision } : null);
+      await respond(sessionKey, runId, requestId, decision);
     } finally {
       setSubmitting(false);
     }
@@ -365,7 +366,7 @@ function ToolPermissionCard({ message }: { message: Message }) {
         )}
         <button type="button" disabled={submitting} onClick={() => void decide("allow")}
           className="rounded-md bg-button-primary px-2.5 py-1 text-caption-1-medium text-text-white hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-focus-ring active:opacity-80 disabled:opacity-50">
-          {t("chat.toolPermissionAllowOnce")}
+          {t(permission.scope === "turn" ? "chat.toolPermissionAllowTurn" : "chat.toolPermissionAllowOnce")}
         </button>
       </div>
     </div>
@@ -490,7 +491,7 @@ export function QuestionRecord({ message }: { message: Message }) {
   if (permission) {
     const label = {
       pending: "chat.questionWaiting",
-      answered: "chat.toolPermissionAllowed",
+      answered: permission.scope === "turn" ? "chat.toolPermissionAllowedTurn" : "chat.toolPermissionAllowed",
       dismissed: "chat.toolPermissionDenied",
       cancelled: "chat.questionCancelled",
     } as const;

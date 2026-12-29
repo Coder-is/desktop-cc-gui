@@ -181,6 +181,7 @@ export function createMessagingActions(
   ChatStore,
   | "send"
   | "respondToGrant"
+  | "respondToToolPermission"
   | "respondToPlanReview"
   | "resumePlanReview"
   | "respondToQuestion"
@@ -1104,6 +1105,21 @@ export function createMessagingActions(
       patchSession(set, key, { planReviewResume: resume });
     },
 
+    respondToToolPermission: async (key, runId, requestId, decision) => {
+      const pending = () => get().bySession[key]?.messages.some(({ question }) =>
+        question?.permission && question.runId === runId &&
+        question.requestId === requestId && question.status === "pending",
+      );
+      if (!pending()) return;
+      // Only the host's settlement confirms a decision, including replies
+      // from another window and timeouts while this client was submitting.
+      try {
+        await ipc.answerQuestion(runId, requestId, decision ? { decision } : null);
+      } catch (error) {
+        if (pending()) patchSession(set, key, { error: errorText(error) });
+      }
+    },
+
     respondToQuestion: async (key, seq, answers) => {
       const message = get().bySession[key]?.messages.find((m) => m.seq === seq);
       const question = message?.question;
@@ -1111,17 +1127,9 @@ export function createMessagingActions(
         !message ||
         message.role !== "question" ||
         !question ||
+        question.permission ||
         question.status !== "pending"
       ) {
-        return;
-      }
-      if (question.permission) {
-        try {
-          await ipc.answerQuestion(question.runId, question.requestId, answers);
-        } catch (error) {
-          const current = get().bySession[key]?.messages.find((m) => m.seq === seq)?.question;
-          if (current?.status === "pending") patchSession(set, key, { error: errorText(error) });
-        }
         return;
       }
       // A multi-select round is answered through the CLI's free-form row, whose

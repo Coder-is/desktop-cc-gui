@@ -28,15 +28,14 @@
 //! the thread and runs a turn of its own, so everything after the ack streams
 //! and settles exactly like any other turn.
 //!
-//! Approvals are declined, never granted: the CLI runs with
-//! `approvalPolicy: "never"` and the sandbox is the enforced boundary, exactly
-//! as the exec transport's auto-decline behaves, so answering "approve" here
-//! would hand the model a privilege the app never offered. 帮我批准
-//! (`permission == "smart"`) is the one mode that lets the model ask to leave
-//! the sandbox, and those asks are answered inside the CLI by its review
-//! subagent (`approvalsReviewer: "auto_review"`), whose verdicts arrive as
-//! `item/autoApprovalReview/*` rows; an approval request that still reaches
-//! this client is declined like any other.
+//! Approvals: "手动" (interactive chat) keeps a read-only sandbox and asks the
+//! user for individual exceptions (see [`approvals`]). 帮我批准
+//! (`permission == "smart"`) also lets the model ask to leave the sandbox, but
+//! those asks are answered inside the CLI by its review subagent
+//! (`approvalsReviewer: "auto_review"`), whose verdicts arrive as
+//! `item/autoApprovalReview/*` rows. All other runs pin approvals to "never";
+//! a request that still reaches this client there is declined. Plan reviews
+//! are a separate protocol.
 //!
 //! Plan approval (next_turn): a `permission == "plan"` run starts its turn
 //! with `collaborationMode {mode:"plan"}` (EXPERIMENTAL in the 0.154.0
@@ -48,6 +47,8 @@
 //! the user reviews, and [`run_plan_decision`] later re-attaches, re-fetches
 //! the final plan item to prove it is unchanged, and atomically starts one
 //! execution (`mode:"default"`) or follow-up planning turn.
+
+mod approvals;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,6 +65,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::time::{timeout, Instant};
 
+use super::codex_approval;
 use super::codex_read_only;
 use super::images;
 use super::qoder_session::{
@@ -143,6 +145,8 @@ struct TurnView {
     /// answers. Sub-agents the turn spawns are threads of their own on the
     /// same app-server; see [`is_foreign_thread`].
     thread_id: Option<String>,
+    /// Present only after the server confirms the manual chat policy.
+    approvals: Option<approvals::Approvals>,
     /// Agent thread ids that already have a sub-agent row this turn, so a
     /// later status report patches that row instead of opening another.
     sub_agents: HashSet<String>,
@@ -188,8 +192,16 @@ impl AppServer {
     }
 
     async fn write(&self, value: &Value) -> Result<(), String> {
+        self.write_checked(value, None).await
+    }
+
+    async fn write_checked(&self, value: &Value, killed: Option<&AtomicBool>) -> Result<(), String> {
         let bytes = encode_ndjson(value)?;
         let mut guard = self.stdin.lock().await;
+        // A queued decision may have waited behind a question answer.
+        if killed.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return Err(CANCELLED.to_string());
+        }
         let Some(stdin) = guard.as_mut() else {
             return Err("codex stdin is already closed".to_string());
         };
@@ -227,14 +239,15 @@ impl AppServer {
         deadline: impl Into<Option<Instant>>,
         killed: &AtomicBool,
         interrupt: Option<(&str, &str)>,
-        // `Send` is required: the driver runs inside a spawned task, and a
-        // bare trait object would make the whole turn future non-Send.
-        on_message: &mut (dyn FnMut(&Value) -> Handled + Send),
+        (core, state, view): (&TurnCore, &mut TurnState, &mut TurnView),
     ) -> Result<Option<Value>, String> {
         let mut interrupted = false;
         let mut deadline: Option<Instant> = deadline.into();
         loop {
             if killed.load(Ordering::SeqCst) {
+                // Stop accepting decisions immediately, even while waiting for
+                // the interrupt acknowledgement. Settle expires the cards.
+                view.approvals.take();
                 match interrupt {
                     // Ask the CLI to stop the turn itself: its `interrupted`
                     // completion is what lets it persist the rollout before the
@@ -272,12 +285,36 @@ impl AppServer {
                     format!("{label} timed out")
                 });
             }
-            let line = match timeout(
+            let read = timeout(
                 remaining.map_or(KILL_POLL, |remaining| remaining.min(KILL_POLL)),
                 read_line_capped(&mut self.stdout, &mut self.line_buf),
-            )
-            .await
-            {
+            );
+            // A parked request blocks the server, not this pump. Keep reading
+            // sibling requests, cancellations and partial lines while waiting.
+            let received = if let Some(approvals) = view.approvals.as_mut() {
+                // Expiration cannot starve under continuous output. Read any
+                // buffered withdrawals or patch updates before a queued click.
+                // A request arriving before turn/start is acknowledged can be
+                // displayed, but must wait for a matching turn id to proceed.
+                let result = tokio::select! {
+                    biased;
+                    Some(expired) = approvals.expiration(state) => Err(expired),
+                    line = read => Ok(line),
+                    Some(answer) = approvals.decisions.recv(), if matches!(expect, Expect::Turn) => {
+                        Err(approvals::Action::Answer(answer))
+                    }
+                };
+                match result {
+                    Ok(line) => line,
+                    Err(action) => {
+                        approvals.resolve(action, self, core, state, killed).await?;
+                        continue;
+                    }
+                }
+            } else {
+                read.await
+            };
+            let line = match received {
                 // Idle tick with no complete line yet.
                 Err(_) => continue,
                 Ok(Err(error)) => return Err(format!("{label}: reading codex stdout: {error}")),
@@ -311,7 +348,7 @@ impl AppServer {
                 let expected = matches!(expect, Expect::Reply(key)
                     if jsonrpc_id_key(id.unwrap_or(&Value::Null)).as_deref() == Some(key));
                 if !expected {
-                    let _ = on_message(&value);
+                    let _ = route(core, state, view, &value);
                     continue;
                 }
                 if let Some(error) = value.get("error") {
@@ -328,7 +365,7 @@ impl AppServer {
                 }
                 return Ok(Some(value.get("result").cloned().unwrap_or(Value::Null)));
             }
-            match on_message(&value) {
+            match route(core, state, view, &value) {
                 Handled::Ended => return Ok(None),
                 // Only a request (method + id) expects a response; a
                 // notification that routed to an answer has no peer waiting.
@@ -363,7 +400,7 @@ fn route(core: &TurnCore, state: &mut TurnState, view: &mut TurnView, value: &Va
     };
     let params = value.get("params").cloned().unwrap_or(Value::Null);
     match value.get("id").filter(|id| !id.is_null()) {
-        Some(id) => handle_server_request(core, state, method, id, &params),
+        Some(id) => handle_server_request(core, state, view, method, id, &params),
         None => handle_notification(core, state, view, method, &params),
     }
 }
@@ -372,6 +409,7 @@ fn route(core: &TurnCore, state: &mut TurnState, view: &mut TurnView, value: &Va
 fn handle_server_request(
     core: &TurnCore,
     state: &mut TurnState,
+    view: &mut TurnView,
     method: &str,
     id: &Value,
     params: &Value,
@@ -390,19 +428,19 @@ fn handle_server_request(
             park_question(core, state, id, params, cards, ids);
             Handled::Parked
         }
-        // Always declined: `approvalPolicy` is "never" outside 帮我批准, and
-        // under it Codex's review subagent answers approvals before they
-        // reach a client. The sandbox is the boundary this app chose, so
-        // approving here would be a privilege escalation nobody reviewed.
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            Handled::Answer(jsonrpc_result_response(
-                id,
-                json!({ "decision": "decline" }),
-            ))
-        }
-        // An empty profile grants nothing, and still settles the request.
-        "item/permissions/requestApproval" => {
-            Handled::Answer(jsonrpc_result_response(id, json!({ "permissions": {} })))
+        // Only a manual run that confirmed its policy has `approvals`; every
+        // other run declines, since nobody there reviews a privilege escalation.
+        "item/commandExecution/requestApproval"
+        | "item/fileChange/requestApproval"
+        | "item/permissions/requestApproval" => {
+            if owns_turn(view, params) {
+                if let Some(handled) = view.approvals.as_mut()
+                    .and_then(|a| a.request(core, state, method, id, params))
+                {
+                    return handled;
+                }
+            }
+            Handled::Answer(jsonrpc_result_response(id, codex_approval::decline(method)))
         }
         "mcpServer/elicitation/request" => {
             Handled::Answer(jsonrpc_result_response(id, json!({ "action": "decline" })))
@@ -437,6 +475,13 @@ fn is_foreign_thread(view: &TurnView, params: &Value) -> bool {
         .is_some_and(|thread_id| thread_id != own)
 }
 
+/// Unlike ordinary notifications, an approval must identify *both* the
+/// thread and turn. Child threads share the same app-server connection.
+fn owns_turn(view: &TurnView, params: &Value) -> bool {
+    view.thread_id.as_deref().is_some_and(|id| !id.is_empty() && params["threadId"] == id)
+        && view.turn_id.as_deref().is_some_and(|id| !id.is_empty() && params["turnId"] == id)
+}
+
 /// A notification: no reply is expected, so anything unknown is ignorable.
 fn handle_notification(
     core: &TurnCore,
@@ -447,6 +492,21 @@ fn handle_notification(
 ) -> Handled {
     if is_foreign_thread(view, params) {
         return Handled::Ignore;
+    }
+    if view.approvals.is_some() {
+        // A turn may start and ask for permission before the turn/start ack.
+        if method == "turn/started" && view.turn_id.is_none()
+            && view.thread_id.as_deref().is_some_and(|id| params["threadId"] == id)
+        {
+            view.turn_id = non_blank(params.pointer("/turn/id")).map(str::to_owned);
+        }
+        if owns_turn(view, params) || (method == "serverRequest/resolved"
+            && view.thread_id.as_deref().is_some_and(|id| params["threadId"] == id))
+        {
+            if let Some(approvals) = view.approvals.as_mut() {
+                approvals.observe(core, state, method, params);
+            }
+        }
     }
     match method {
         "item/agentMessage/delta" => {
@@ -1130,6 +1190,10 @@ fn park_async_question(
     turn_id: &str,
     cards: Vec<Value>,
 ) {
+    // Agent message ids must never replace a native approval marker.
+    if request_id.starts_with("codex-approval-") {
+        return;
+    }
     let input = json!({ "questions": cards });
     core.dispatch_event(
         state,
@@ -1358,7 +1422,8 @@ fn sandbox_for(permission: Option<&str>) -> &'static str {
 /// reports through `item/autoApprovalReview/*`; no approval request reaches
 /// this client. Every other mode keeps approvals off — the sandbox is the
 /// boundary and the reviewer is left at the CLI's default (unused under
-/// `never`).
+/// `never`). An interactive 手动 chat is decided by the caller instead: it asks
+/// the user, which only the turn driver can tell apart from a background run.
 fn approvals_for(permission: Option<&str>) -> (&'static str, Option<&'static str>) {
     match permission {
         Some("smart") => ("on-request", Some("auto_review")),
@@ -1490,7 +1555,7 @@ async fn sandbox_preflight(
             Instant::now() + RPC_HANDSHAKE_TIMEOUT,
             killed,
             None,
-            &mut |value| route(core, state, view, value),
+            (core, state, view),
         )
         .await
     {
@@ -1534,7 +1599,7 @@ async fn sandbox_preflight(
                     deadline,
                     killed,
                     None,
-                    &mut |value| route(core, state, view, value),
+                    (core, state, view),
                 )
                 .await;
             match reply {
@@ -2068,19 +2133,12 @@ async fn settle(
     // terminal dispatch, or the monotonic saw_done/saw_error guard in
     // dispatch_event would drop these and leave answerable cards pointing at a
     // settled turn.
-    for key in [
-        state.native_session_id.clone(),
-        Some(core.run_id.clone()),
-        preassigned_session_id.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for request_id in core.registry.take_questions(&key) {
-            core.dispatch_event(state, EngineEvent::QuestionSettled { request_id });
-        }
-        super::reader::expire_parked_plans(core, state, &key);
+    // Run and session entries share a question map. A colliding session
+    // alias can belong to another live run and must never be drained here.
+    for request_id in core.registry.take_questions(&core.run_id) {
+        core.dispatch_event(state, EngineEvent::QuestionSettled { request_id });
     }
+    super::reader::expire_parked_plans(core, state, &core.run_id);
     core.registry.settle_pending_rpc_replies(&core.run_id);
     // A killed turn is not an error: it was interrupted on purpose, and the
     // marker below only exists to end this pump.
@@ -2163,6 +2221,7 @@ async fn drive(
         .set_stdin(&core.run_id, Arc::clone(&spawned.server.stdin));
     let result =
         handshake_and_turn(&mut spawned.server, core, state, view, req, killed, decision).await;
+    view.approvals.take();
     teardown(&mut spawned.child).await;
     view.exit_unconfirmed = !matches!(spawned.child.try_wait(), Ok(Some(_)));
     match result {
@@ -2251,7 +2310,13 @@ async fn handshake_and_start(
     // turn — there is no degraded fallback.
     // Codex 0.150 requires this opt-in for `thread/resume.excludeTurns`;
     // the field is stable from 0.151, which also accepts the capability.
-    let experimental = req.session_id.is_some()
+    let manual = core.sink.is_chat()
+        && req.permission.as_deref() == Some("manual")
+        && !req.native_compact
+        && decision.is_none();
+    // Experimental fields include the command's additional permissions.
+    let experimental = manual
+        || req.session_id.is_some()
         || codex_read_only::requested(req)
         || decision.is_some()
         || req.permission.as_deref() == Some("plan");
@@ -2265,7 +2330,7 @@ async fn handshake_and_start(
             deadline,
             killed,
             None,
-            &mut |value| route(core, state, view, value),
+            (core, state, view),
         )
         .await?
         .ok_or_else(|| "the codex app-server ended before initialize was answered".to_string())?;
@@ -2286,7 +2351,7 @@ async fn handshake_and_start(
                     Instant::now() + RPC_HANDSHAKE_TIMEOUT,
                     killed,
                     None,
-                    &mut |value| route(core, state, view, value),
+                    (core, state, view),
                 )
                 .await?
                 .ok_or("Codex isolation preflight ended without a response")?;
@@ -2324,9 +2389,8 @@ async fn handshake_and_start(
         .await?;
     }
     // Resuming re-attaches the conversation the app already holds; starting
-    // opens a new one. Both take the run's sandbox and approval routing:
-    // approvals stay off except under 帮我批准, where Codex's own review
-    // subagent answers them (see `approvals_for`) — this client never does.
+    // opens a new one. Both restate the run's sandbox and approval routing:
+    // changing mode on a resumed thread must not inherit the previous turn's.
     let deadline = Instant::now()
         + if req.session_id.is_some() {
             RESUME_TIMEOUT
@@ -2338,6 +2402,8 @@ async fn handshake_and_start(
     params["sandbox"] = json!(sandbox_for(req.permission.as_deref()));
     let (approval_policy, reviewer) = if codex_read_only::requested(req) {
         ("never", None)
+    } else if manual {
+        ("on-request", Some("user"))
     } else {
         approvals_for(req.permission.as_deref())
     };
@@ -2375,7 +2441,7 @@ async fn handshake_and_start(
             deadline,
             killed,
             None,
-            &mut |value| route(core, state, view, value),
+            (core, state, view),
         )
         .await?
         .ok_or_else(|| format!("the codex app-server ended before {method} was answered"))?;
@@ -2388,6 +2454,15 @@ async fn handshake_and_start(
         .map(str::to_string)
         .or_else(|| req.session_id.clone())
         .ok_or_else(|| format!("{method} returned no thread id"))?;
+    if manual {
+        if result["approvalPolicy"] != "on-request"
+            || result["approvalsReviewer"] != "user"
+            || result["sandbox"]["type"] != "readOnly"
+        {
+            return Err("CCGUI_CODEX_MANUAL_UNAVAILABLE: expected read-only, on-request and user review".into());
+        }
+        view.approvals = Some(approvals::Approvals::open(core)?);
+    }
     view.thread_id = Some(thread_id.clone());
     core.dispatch_event(state, EngineEvent::SessionId(thread_id.clone()));
     // The request side of the response check: what this client asked for,
@@ -2452,7 +2527,7 @@ async fn handshake_and_start(
                 ack_timeout.map(|limit| Instant::now() + limit),
                 killed,
                 None,
-                &mut |value| route(core, state, view, value),
+                (core, state, view),
             )
             .await?;
         if acknowledged.is_none() {
@@ -2532,7 +2607,7 @@ async fn handshake_and_start(
             ack_timeout.map(|limit| Instant::now() + limit),
             killed,
             None,
-            &mut |value| route(core, state, view, value),
+            (core, state, view),
         )
         .await?
     else {
@@ -2542,6 +2617,9 @@ async fn handshake_and_start(
         .pointer("/turn/id")
         .and_then(Value::as_str)
         .map(str::to_string);
+    if view.approvals.is_some() && view.turn_id.is_some() && view.turn_id != turn_id {
+        return Err("Codex reported conflicting turn ids during approval".into());
+    }
     Ok(Some(TurnStarted { thread_id, turn_id }))
 }
 
@@ -2586,7 +2664,7 @@ async fn pump_turn_to_end(
             interrupt
                 .as_ref()
                 .map(|(thread_id, turn_id)| (thread_id.as_str(), turn_id.as_str())),
-            &mut |value| route(core, state, view, value),
+            (core, state, view),
         )
         .await?;
     Ok(())
@@ -2633,7 +2711,7 @@ async fn verify_plan_item(
             Instant::now() + RESUME_TIMEOUT,
             killed,
             None,
-            &mut |value| route(core, state, view, value),
+            (core, state, view),
         )
         .await?
         .ok_or_else(|| "the codex app-server ended before thread/turns/list was answered".to_string())?;
@@ -2940,6 +3018,8 @@ fn terminal_message(raw: String, stderr_buf: &Mutex<String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod approvals;
+
     use super::*;
     use crate::engine::registry::ChildEntry;
     use crate::engine::ProcessRegistry;
@@ -3074,7 +3154,7 @@ mod tests {
             ] {
                 let writing=params.pointer("/command/2")==Some(&json!("touch DENIED_WRITE"));
                 let key=spawned.server.request(method,params).await?;
-                let response=spawned.server.pump(method,Expect::Reply(&key),Instant::now()+Duration::from_secs(10),&killed,None,&mut |_| Handled::Ignore).await?
+                let response=spawned.server.pump(method,Expect::Reply(&key),Instant::now()+Duration::from_secs(10),&killed,None,(&test_core().0, &mut TurnState::new(None), &mut TurnView::default())).await?
                     .ok_or("Probe ended without a response")?;
                 match method {
                     "initialize"=>codex_read_only::validate_version(&response).map_err(|error| format!("{error}; reported user agent: {}",response["userAgent"]))?,
@@ -3893,6 +3973,29 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
         }
     }
 
+    fn compact_request() -> SendRequest {
+        SendRequest {
+            session_id: Some("thread-123".into()),
+            workspace: std::env::temp_dir(),
+            prompt: "/compact".into(),
+            prompt_contributions: Vec::new(),
+            native_compact: true,
+            images: Vec::new(),
+            model: None,
+            effort: None,
+            service_tier: None,
+            permission: Some("auto".into()),
+            additional_dirs: Vec::new(),
+            provider_id: None,
+            computer_use: None,
+            memory_bot: None,
+            allowed_tools: None,
+            no_tools: false,
+            append_system_prompt: None,
+            browser: None,
+        }
+    }
+
     #[tokio::test]
     async fn native_compact_sends_the_thread_command_not_a_chat_message() {
         // #1623: the host's compact entry must reach the app-server as
@@ -3929,26 +4032,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             .expect("protocol test requires the project's Node runtime");
         let stdin = Arc::new(TokioMutex::new(child.stdin.take()));
         let mut server = AppServer::new(stdin, child.stdout.take().unwrap());
-        let req = SendRequest {
-            session_id: Some("thread-123".into()),
-            workspace: std::env::temp_dir(),
-            prompt: "/compact".into(),
-            prompt_contributions: Vec::new(),
-            native_compact: true,
-            images: Vec::new(),
-            model: None,
-            effort: None,
-            service_tier: None,
-            permission: Some("auto".into()),
-            additional_dirs: Vec::new(),
-            provider_id: None,
-            computer_use: None,
-            memory_bot: None,
-            allowed_tools: None,
-            no_tools: false,
-            append_system_prompt: None,
-            browser: None,
-        };
+        let req = compact_request();
         let (core, _registry, _emitter) = test_core();
         let result = handshake_and_start(
             &mut server,

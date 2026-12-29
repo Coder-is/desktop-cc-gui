@@ -161,6 +161,8 @@ export interface Message {
       alwaysRules?: string[];
       /** Settled with "always allow": the rules were saved. */
       remembered?: boolean;
+      /** A turn-scoped grant applies until the current turn ends. */
+      scope?: "turn";
     };
     status: "pending" | "answered" | "dismissed" | "cancelled";
     answers?: Record<string, string | string[]>;
