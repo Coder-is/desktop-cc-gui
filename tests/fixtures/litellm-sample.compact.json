@@ -1,0 +1,21 @@
+{
+  "models": {
+    "a/b/three-segments": [0.000001, 0.000001, null, null],
+    "long-prompts": [0.000002, 0.00001, 1e-7, 0.0000025],
+    "long-prompts-partly-listed": [0.000001, 0.000004, 1e-7, null],
+    "plain-chat": [0.000001, 0.000002, 1e-7, 0.00000125],
+    "responses-only": [0.00000125, 0.00001, null, null],
+    "tier-list-empty": [0.000003, 0.000015, null, null],
+    "vendor/tier-list": [1e-7, 4e-7, 2e-8, 1.25e-7],
+    "vendor/tier-list-and-plain": [5e-7, 0.000003, 5e-8, null]
+  },
+  "longContext": {
+    "long-prompts": [[272000, 0.000004, 0.000015, 2e-7, 0.000005]],
+    "long-prompts-partly-listed": [
+      [32000, 0.000002, 0.000004, 1e-7, null],
+      [512000, 0.000003, 0.000004, 1e-7, null]
+    ],
+    "vendor/tier-list": [[32000, 2e-7, 8e-7, 4e-8, 2.5e-7]],
+    "vendor/tier-list-and-plain": [[200000, 0.000001, 0.000006, 1e-7, null]]
+  }
+}

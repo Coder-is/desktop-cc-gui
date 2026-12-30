@@ -352,11 +352,14 @@ export function money(cost: number | null | undefined, fine = false): string {
   return `$${cost.toFixed(fine && Math.abs(cost) < 1 ? 4 : 2)}`;
 }
 
-/** USD per token → USD per million tokens. */
+const unitPrice = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false });
+
+/** USD per token → USD per million tokens, to the digits vendors print
+ *  ($0.075, not $0.07), so it can be compared with their price pages. */
 export function perMillion(price: number | null | undefined): string {
   if (price == null) return "—";
   const value = price * 1_000_000;
-  return `$${value < 0.01 && value > 0 ? value.toPrecision(2) : value.toFixed(2)}`;
+  return `$${value < 0.0001 && value > 0 ? value.toPrecision(2) : unitPrice.format(value)}`;
 }
 
 // ── insights ────────────────────────────────────────────────────────────────

@@ -368,6 +368,56 @@ describe("AccountUsagePanel tabs", () => {
     expect(accountUsageQuery.mock.calls.length).toBe(queries + 2);
   });
 
+  it("价格 lists the prices of long prompts under their model", async () => {
+    accountUsagePrices.mockResolvedValue({
+      info: { source: "bundled", snapshotDate: "2026-12-29", updatedAt: null, models: 4600 },
+      models: [
+        { model: "claude-opus-5-5", matched: "claude-opus-5-5", input: 0.000004, output: 0.00002, cacheRead: 2e-7, cacheWrite: 0.000005, longContext: [] },
+        {
+          model: "gpt-6.3-astra", matched: "gpt-6.3-astra", input: 0.000008, output: 0.00004, cacheRead: 4e-7, cacheWrite: 0.00001,
+          longContext: [{ above: 272_000, input: 0.000016, output: 0.00006, cacheRead: 8e-7, cacheWrite: null }],
+        },
+      ],
+    });
+    await render();
+    await act(async () => inGroup(t("usageStats.tabs"), t("usageStats.tab_prices")).click());
+    const rows = [...container.querySelectorAll("[data-usage-price]")];
+    expect(rows.map((row) => row.getAttribute("data-usage-price"))).toEqual(["known", "known", "long"]);
+    const cells = [...rows[2].querySelectorAll("td")];
+    expect(cells.map((td) => td.textContent?.trim())).toEqual([
+      t("usageStats.longPrompt", { size: "272K" }),
+      "$16.00",
+      "$60.00",
+      "$0.80",
+      "$16.00*",
+    ]);
+    expect(cells[0].getAttribute("title")).toBe(t("usageStats.longPromptTitle"));
+    // Spans the model and matched-price columns, so the prices line up.
+    expect(cells[0].colSpan + cells.length - 1).toBe(rows[1].querySelectorAll("td").length);
+  });
+
+  it("价格 picks up a table that was downloaded while the page is open", async () => {
+    accountUsagePrices.mockResolvedValueOnce({
+      info: { source: "bundled", snapshotDate: "2026-12-15", updatedAt: null, models: 4263 },
+      models: [{ model: "claude-opus-5-5", matched: null, input: null, output: null }],
+    });
+    await render();
+    await act(async () => inGroup(t("usageStats.tabs"), t("usageStats.tab_prices")).click());
+    expect(container.querySelector('[data-usage-price="missing"]')?.textContent).toContain("claude-opus-5-5");
+
+    accountUsagePrices.mockResolvedValue({
+      info: { source: "online", snapshotDate: "2026-12-29", updatedAt: Date.now(), models: 4635 },
+      models: [{ model: "claude-opus-5-5", matched: "claude-opus-5-5", input: 0.000004, output: 0.00002, cacheRead: 2e-7, cacheWrite: 0.000005 }],
+    });
+    const queries = accountUsageQuery.mock.calls.length;
+    await act(async () => listeners.get("usage-stats://changed")?.({ payload: { scannedAt: Date.now() } }));
+    // The numbers above and the prices below both follow the new table.
+    expect(accountUsageQuery.mock.calls.length).toBe(queries + 2);
+    expect(accountUsagePrices).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-usage-price="known"]')?.textContent).toContain("$4.00");
+    expect(container.textContent).toContain(t("usageStats.priceSourceOnline", { date: new Date().toLocaleDateString() }));
+  });
+
   it("价格 keeps the current table and says why when an update fails", async () => {
     accountUsageUpdatePrices.mockRejectedValue("offline");
     await render();

@@ -83,7 +83,7 @@ pub(crate) struct Cursor {
 }
 
 /// One aggregated group before pricing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct AggRow {
     pub bucket: String,
     pub engine: String,
@@ -96,6 +96,9 @@ pub(crate) struct AggRow {
     pub cache_read: i64,
     pub cache_write: i64,
     pub reasoning: i64,
+    /// The same tokens by prompt size: the highest of the asked limits the
+    /// requests pass (0 = none), and their sums.
+    pub by_prompt: Vec<(i64, Tokens)>,
     /// Requests meeting the speed rule, their output and summed duration.
     pub timed_requests: i64,
     pub timed_output: i64,
@@ -359,57 +362,93 @@ pub(crate) fn save_lineage(conn: &Connection, pairs: &[(String, String)]) -> rus
 }
 
 /// Group events in `[from_ms, to_ms)` by local bucket × engine × model ×
-/// project. Buckets are computed in SQL from the fixed UTC offset.
+/// project. Buckets are computed in SQL from the fixed UTC offset. `limits`
+/// (ascending) are the prompt sizes that change a price: they only split the
+/// tokens in `by_prompt`. All of it in one pass over the events — on a large
+/// index that pass is what the page waits for.
 pub(crate) fn aggregate(
     conn: &Connection,
     from_ms: i64,
     to_ms: i64,
     hourly: bool,
     tz_offset_minutes: i32,
+    limits: &[i64],
 ) -> rusqlite::Result<Vec<AggRow>> {
     let format = if hourly { "%Y-%m-%dT%H" } else { "%Y-%m-%d" };
     let offset_ms = i64::from(tz_offset_minutes) * 60_000;
-    let mut stmt = conn.prepare(
+    // Numbers from the price table, so they can go into the text.
+    let size = limits.iter().fold("0".to_string(), |below, limit| {
+        format!("CASE WHEN prompt > {limit} THEN {limit} ELSE {below} END")
+    });
+    let mut stmt = conn.prepare(&format!(
         "SELECT strftime(?1, (ts_ms + ?2) / 1000, 'unixepoch') AS bucket,
-                engine, model, project,
-                COUNT(DISTINCT session_id), COUNT(*),
+                engine, model, project, session_id, {size} AS size, COUNT(*),
                 SUM(input), SUM(output), SUM(cache_read), SUM(cache_write), SUM(reasoning),
                 SUM(timed), SUM(timed * output), SUM(timed * duration_ms)
-         FROM (SELECT *, (duration_ms >= ?5 AND output >= ?6) IS 1 AS timed FROM events
-               WHERE ts_ms >= ?3 AND ts_ms < ?4)
-         GROUP BY bucket, engine, model, project
-         ORDER BY bucket, engine, model, project",
-    )?;
-    let rows = stmt.query_map(
-        params![
-            format,
-            offset_ms,
-            from_ms,
-            to_ms,
-            SPEED_MIN_DURATION_MS,
-            SPEED_MIN_OUTPUT
-        ],
-        |r| {
-            Ok(AggRow {
-                bucket: r.get(0)?,
-                engine: r.get(1)?,
-                model: r.get(2)?,
-                project: r.get(3)?,
-                sessions: r.get(4)?,
-                requests: r.get(5)?,
-                input: r.get(6)?,
-                output: r.get(7)?,
-                cache_read: r.get(8)?,
-                cache_write: r.get(9)?,
-                reasoning: r.get(10)?,
-                timed_requests: r.get(11)?,
-                timed_output: r.get(12)?,
-                // NULL × 0 is NULL: untimed rows add nothing.
-                timed_ms: r.get::<_, Option<i64>>(13)?.unwrap_or(0),
-            })
-        },
-    )?;
-    rows.collect()
+         FROM (SELECT *, input + cache_read + cache_write AS prompt,
+                      (duration_ms >= ?5 AND output >= ?6) IS 1 AS timed
+               FROM events WHERE ts_ms >= ?3 AND ts_ms < ?4)
+         GROUP BY bucket, engine, model, project, session_id, size
+         ORDER BY bucket, engine, model, project, session_id, size"
+    ))?;
+    let mut rows = stmt.query(params![
+        format,
+        offset_ms,
+        from_ms,
+        to_ms,
+        SPEED_MIN_DURATION_MS,
+        SPEED_MIN_OUTPUT
+    ])?;
+    let mut groups: Vec<AggRow> = Vec::new();
+    let mut last_session: Option<String> = None;
+    while let Some(r) = rows.next()? {
+        let (bucket, engine, model): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let project: Option<String> = r.get(3)?;
+        let session: Option<String> = r.get(4)?;
+        let same_group = groups.last().is_some_and(|g| {
+            g.bucket == bucket && g.engine == engine && g.model == model && g.project == project
+        });
+        if !same_group {
+            groups.push(AggRow {
+                bucket,
+                engine,
+                model,
+                project,
+                ..AggRow::default()
+            });
+        }
+        let Some(group) = groups.last_mut() else {
+            continue;
+        };
+        // Sorted by session, so a new one is one the row before did not have.
+        if session.is_some() && !(same_group && session == last_session) {
+            group.sessions += 1;
+        }
+        last_session = session;
+        let size: i64 = r.get(5)?;
+        let tokens = Tokens {
+            input: r.get(7)?,
+            output: r.get(8)?,
+            cache_read: r.get(9)?,
+            cache_write: r.get(10)?,
+            reasoning: r.get(11)?,
+        };
+        group.requests += r.get::<_, i64>(6)?;
+        group.input += tokens.input;
+        group.output += tokens.output;
+        group.cache_read += tokens.cache_read;
+        group.cache_write += tokens.cache_write;
+        group.reasoning += tokens.reasoning;
+        match group.by_prompt.iter_mut().find(|(limit, _)| *limit == size) {
+            Some((_, sum)) => sum.add(&tokens),
+            None => group.by_prompt.push((size, tokens)),
+        }
+        group.timed_requests += r.get::<_, i64>(12)?;
+        group.timed_output += r.get::<_, i64>(13)?;
+        // NULL × 0 is NULL: untimed rows add nothing.
+        group.timed_ms += r.get::<_, Option<i64>>(14)?.unwrap_or(0);
+    }
+    Ok(groups)
 }
 
 /// Responses matching `filter`, newest first (`offset` / `limit` page), plus

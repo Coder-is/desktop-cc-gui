@@ -173,6 +173,20 @@ pub struct ModelPriceRow {
     /// `None` with a known `input`: cache traffic is costed at the input rate.
     pub cache_read: Option<f64>,
     pub cache_write: Option<f64>,
+    /// Higher rates of requests with long prompts, smallest limit first.
+    pub long_context: Vec<LongContextPrice>,
+}
+
+/// Rates the whole request is billed at once its prompt (cached tokens
+/// included) has more than `above` tokens.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongContextPrice {
+    pub above: i64,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,6 +208,20 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
+    /// Everything the model was given to read, which is what vendors compare
+    /// with a long-prompt limit.
+    pub fn prompt(&self) -> i64 {
+        self.input + self.cache_read + self.cache_write
+    }
+
+    pub fn add(&mut self, other: &Tokens) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.reasoning += other.reasoning;
+    }
+
     pub fn is_zero(&self) -> bool {
         self.input == 0
             && self.output == 0

@@ -2778,6 +2778,18 @@ export interface AccountModelPrice {
   /** null with a known input: cache traffic is costed at the input rate. */
   cacheRead?: number | null;
   cacheWrite?: number | null;
+  /** Higher prices of requests with long prompts, smallest limit first. */
+  longContext?: AccountLongPrice[];
+}
+
+/** USD per token the whole request is billed at once its prompt (cached
+ *  tokens included) has more than `above` tokens. */
+export interface AccountLongPrice {
+  above: number;
+  input: number;
+  output: number;
+  cacheRead?: number | null;
+  cacheWrite?: number | null;
 }
 
 export interface AccountModelPrices {

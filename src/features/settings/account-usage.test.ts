@@ -231,6 +231,12 @@ describe("formatting", () => {
   it("shows unit prices per million tokens", () => {
     expect(perMillion(0.000005)).toBe("$5.00");
     expect(perMillion(5e-7)).toBe("$0.50");
+    // Not rounded to cents: these are the vendors' printed prices.
+    expect(perMillion(7.5e-8)).toBe("$0.075");
+    expect(perMillion(1.25e-7)).toBe("$0.125");
+    expect(perMillion(3.6e-9)).toBe("$0.0036");
+    expect(perMillion(1e-11)).toBe("$0.000010");
+    expect(perMillion(0)).toBe("$0.00");
     expect(perMillion(null)).toBe("—");
   });
 

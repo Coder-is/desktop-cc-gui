@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Loader2 from "lucide-react/dist/esm/icons/loader-2";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
@@ -9,6 +9,7 @@ import { EngineIcon } from "@/components/foundations/icons/engine-icon";
 import { cx } from "@/utils/cx";
 import {
   ipc,
+  type AccountModelPrice,
   type AccountModelPrices,
   type AccountUsageEventsPage,
   type AccountUsageRow,
@@ -311,12 +312,40 @@ function ProjectTable({ rows, fmt }: { rows: AccountUsageRow[]; fmt: UsageFormat
 
 // ── 价格 ────────────────────────────────────────────────────────────────────
 
+type Rates = Pick<AccountModelPrice, "input" | "output" | "cacheRead" | "cacheWrite">;
+
+/** 输入 / 输出 / 缓存读 / 缓存写. A cache price the table lacks is costed at
+ *  the input price, so that one is shown, marked `*`. */
+function RateCells({ rates }: { rates: Rates | undefined }) {
+  const { t } = useTranslation();
+  const cache = (value: number | null | undefined) =>
+    value == null && rates?.input != null ? (
+      <span className="text-text-tertiary" title={t("usageStats.cacheAtInputTitle")}>
+        {perMillion(rates.input)}*
+      </span>
+    ) : (
+      perMillion(value)
+    );
+  return (
+    <>
+      <td className={cx(TD, NUM, "text-text-primary")}>{perMillion(rates?.input)}</td>
+      <td className={cx(TD, NUM, "text-text-primary")}>{perMillion(rates?.output)}</td>
+      <td className={cx(TD, NUM, "text-text-secondary")}>{cache(rates?.cacheRead)}</td>
+      <td className={cx(TD, NUM, "text-text-secondary")}>{cache(rates?.cacheWrite)}</td>
+    </>
+  );
+}
+
 function PriceTab({
   models,
+  reloadKey,
   onPricesUpdated,
 }: {
   /** Models in use (the panel's range and engine), most tokens first. */
   models: { engine: string; model: string }[];
+  /** The panel reloads after a new table lands (「更新价格」, or the daily
+   *  download when the page opens): read the prices again with it. */
+  reloadKey: number;
   onPricesUpdated: () => void;
 }) {
   const { t } = useTranslation();
@@ -324,7 +353,6 @@ function PriceTab({
   const [data, setData] = useState<AccountModelPrices | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
   const update = useActionFeedback({ spin: true });
   const ids = useMemo(() => [...new Set(models.map((m) => m.model))], [models]);
   const idsKey = ids.join("\n");
@@ -345,14 +373,13 @@ function PriceTab({
     };
     // idsKey stands for `ids`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idsKey, version]);
+  }, [idsKey, reloadKey]);
 
   const runUpdate = () => {
     setUpdateError(null);
     void update
       .start(async () => {
         await ipc.accountUsageUpdatePrices();
-        setVersion((v) => v + 1);
         onPricesUpdated();
       })
       .catch((reason) => setUpdateError(String(reason)));
@@ -406,37 +433,39 @@ function PriceTab({
             {ids.map((id) => {
               const price = priceOf.get(id);
               const known = price?.input != null;
-              const cache = (value: number | null | undefined) =>
-                value != null ? (
-                  perMillion(value)
-                ) : known ? (
-                  <span className="text-text-tertiary" title={t("usageStats.cacheAtInputTitle")}>
-                    {perMillion(price?.input)}*
-                  </span>
-                ) : (
-                  "—"
-                );
               return (
-                <tr key={id} className="border-t border-border-secondary" data-usage-price={known ? "known" : "missing"}>
-                  <td className={cx(TD, "max-w-[260px]")}>
-                    <EngineModel engine={engineOf.get(id) ?? ""} model={id} fmt={fmt} />
-                  </td>
-                  <td className={cx(TD, "max-w-[220px] truncate font-mono text-caption-1-regular text-text-secondary")}>
-                    {!price ? (
-                      "…"
-                    ) : known ? (
-                      <span title={price.matched ?? undefined}>{price.matched}</span>
-                    ) : (
-                      <span className="rounded bg-background-tertiary-default px-1.5 py-0.5 font-sans text-text-warning-primary">
-                        {t("usageStats.noPrice")}
-                      </span>
-                    )}
-                  </td>
-                  <td className={cx(TD, NUM, "text-text-primary")}>{perMillion(price?.input)}</td>
-                  <td className={cx(TD, NUM, "text-text-primary")}>{perMillion(price?.output)}</td>
-                  <td className={cx(TD, NUM, "text-text-secondary")}>{cache(price?.cacheRead)}</td>
-                  <td className={cx(TD, NUM, "text-text-secondary")}>{cache(price?.cacheWrite)}</td>
-                </tr>
+                <Fragment key={id}>
+                  <tr className="border-t border-border-secondary" data-usage-price={known ? "known" : "missing"}>
+                    <td className={cx(TD, "max-w-[260px]")}>
+                      <EngineModel engine={engineOf.get(id) ?? ""} model={id} fmt={fmt} />
+                    </td>
+                    <td className={cx(TD, "max-w-[220px] truncate font-mono text-caption-1-regular text-text-secondary")}>
+                      {!price ? (
+                        "…"
+                      ) : known ? (
+                        <span title={price.matched ?? undefined}>{price.matched}</span>
+                      ) : (
+                        <span className="rounded bg-background-tertiary-default px-1.5 py-0.5 font-sans text-text-warning-primary">
+                          {t("usageStats.noPrice")}
+                        </span>
+                      )}
+                    </td>
+                    <RateCells rates={price} />
+                  </tr>
+                  {/* No line above: these rates belong to the model on top. */}
+                  {price?.longContext?.map((long) => (
+                    <tr key={long.above} data-usage-price="long">
+                      <td
+                        colSpan={2}
+                        className={cx(TD, "pl-7 text-caption-1-regular text-text-tertiary")}
+                        title={t("usageStats.longPromptTitle")}
+                      >
+                        {t("usageStats.longPrompt", { size: `${long.above / 1000}K` })}
+                      </td>
+                      <RateCells rates={long} />
+                    </tr>
+                  ))}
+                </Fragment>
               );
             })}
           </tbody>
@@ -470,5 +499,5 @@ export function AccountUsageTabs({
   if (tab === "requests") return <RequestLog filter={eventsFilter} reloadKey={reloadKey} fmt={fmt} />;
   if (tab === "models") return <ModelTable rows={rows} fmt={fmt} />;
   if (tab === "projects") return <ProjectTable rows={rows} fmt={fmt} />;
-  return <PriceTab models={priceModels} onPricesUpdated={onPricesUpdated} />;
+  return <PriceTab models={priceModels} reloadKey={reloadKey} onPricesUpdated={onPricesUpdated} />;
 }

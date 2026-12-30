@@ -244,6 +244,134 @@ fn unknown_model_has_no_cost_and_is_listed() {
     assert_eq!(response.unknown_models, ["k3.1-pro"]);
 }
 
+/// What one group must add up to, counted request by request.
+#[derive(Default)]
+struct OneByOne {
+    cost: f64,
+    sessions: std::collections::BTreeSet<String>,
+    requests: i64,
+    timed: (i64, i64, i64),
+}
+
+/// Groups hold sums, but a long prompt is a property of one request: every
+/// grouping must cost what its requests cost one by one, and splitting it by
+/// prompt size must not change any other figure.
+#[test]
+fn long_prompts_are_costed_per_request_in_every_grouping() {
+    let scratch = Scratch::new("query-long-prompts");
+    let table = parse_snapshot(
+        r#"{"snapshotDate":"2026-12-29","models":{
+            "gpt-6.2-sol": [0.000002, 0.00001, 1e-7, 0.0000025],
+            "dashscope/qwen3.7-flash": [3e-8, 1.3e-7, 6e-9, null],
+            "claude-opus-5-6": [0.000004, 0.00002, 2e-7, 0.000005]
+        },"longContext":{
+            "gpt-6.2-sol": [[272000, 0.000004, 0.000015, 2e-7, 0.000005]],
+            "dashscope/qwen3.7-flash": [[32000, 1e-7, 4e-7, 2e-8, null], [256000, 2e-7, 8e-7, 4e-8, null]]
+        }}"#,
+        "bundled",
+        None,
+    )
+    .unwrap();
+    let models = ["gpt-6.2-sol", "qwen3.7-flash", "claude-opus-5-6", "codex-auto-review"];
+    // Below, at and past every limit, plus sums that would pass one together.
+    let prompts = [1_000, 32_000, 32_001, 150_000, 256_001, 272_000, 272_001, 900_000];
+    let days = ["2026-12-27", "2026-12-28"];
+    let mut events = Vec::new();
+    for (d, day) in days.iter().enumerate() {
+        for (m, model) in models.iter().enumerate() {
+            for (p, prompt) in prompts.iter().enumerate() {
+                let id = format!("{d}-{m}-{p}");
+                let mut e = event(
+                    &id,
+                    &format!("{day}T{:02}:30:00Z", p + 4),
+                    model,
+                    &format!("session-{}", p % 3),
+                    if p % 2 == 0 { "/even" } else { "/odd" },
+                    tokens(prompt / 10, 500 + p as i64, prompt - prompt / 10 - 7, 7),
+                );
+                if p == 3 {
+                    e.project = None;
+                }
+                if p == 4 {
+                    e.session_id = None;
+                }
+                // Known speed, too short to count, unknown.
+                e.duration_ms = [Some(2_000 + p as i64), Some(900), None][p / 2 % 3];
+                events.push(e);
+            }
+        }
+    }
+    let conn = seeded(&scratch, &events);
+    let one_by_one = |bucket_len: usize| {
+        let mut groups: std::collections::BTreeMap<(String, String, Option<String>), OneByOne> =
+            Default::default();
+        for e in &events {
+            let day = days[usize::from(e.key.starts_with("1-"))];
+            let hour = e.key.rsplit('-').next().unwrap().parse::<usize>().unwrap() + 4;
+            let bucket = format!("{day}T{hour:02}")[..bucket_len].to_string();
+            let group = groups
+                .entry((bucket, e.model.clone(), e.project.clone()))
+                .or_default();
+            if let Some(price) = table.price(&e.model) {
+                group.cost += price.request_cost(&e.tokens);
+            }
+            group.sessions.extend(e.session_id.clone());
+            group.requests += 1;
+            if let Some(ms) = e.duration_ms.filter(|ms| *ms >= 1_000) {
+                group.timed.0 += 1;
+                group.timed.1 += e.tokens.output;
+                group.timed.2 += ms;
+            }
+        }
+        groups
+    };
+    for (bucket, bucket_len) in [(None, 10), (Some("hour"), 13)] {
+        let valid = validate(&QueryRequest {
+            include_timing: true,
+            ..request("2026-12-27", "2026-12-28", bucket, 0)
+        })
+        .unwrap();
+        let response = run(&conn, &valid, &table).unwrap();
+        let mut expected = one_by_one(bucket_len);
+        for row in &response.rows {
+            let key = (row.bucket.clone(), row.model.clone(), row.project.clone());
+            let expected = expected.remove(&key).unwrap_or_else(|| panic!("{key:?}"));
+            assert_eq!(row.cost.is_none(), row.model == "codex-auto-review", "{key:?}");
+            let cost = row.cost.unwrap_or_default();
+            assert!((cost - expected.cost).abs() < 1e-9, "{key:?}: {cost} instead of {}", expected.cost);
+            assert_eq!(row.sessions, expected.sessions.len() as i64, "sessions of {key:?}");
+            assert_eq!(row.requests, expected.requests, "requests of {key:?}");
+            assert_eq!(
+                (row.timed_requests, row.timed_output, row.timed_ms),
+                (Some(expected.timed.0), Some(expected.timed.1), Some(expected.timed.2)),
+                "speed of {key:?}"
+            );
+        }
+        assert!(expected.is_empty(), "every group is listed");
+        assert_eq!(response.unknown_models, ["codex-auto-review"]);
+    }
+    // Only the 28th: long requests of other days stay out.
+    let valid = validate(&request("2026-12-28", "2026-12-28", None, 0)).unwrap();
+    let day_cost: f64 = run(&conn, &valid, &table).unwrap().rows.iter().filter_map(|r| r.cost).sum();
+    let expected: f64 =
+        one_by_one(10).iter().filter(|(k, _)| k.0 == days[1]).map(|(_, group)| group.cost).sum();
+    assert!((day_cost - expected).abs() < 1e-9);
+    // The single-response list uses the same rates.
+    let page = run_events(
+        &conn,
+        &validate_events(&EventsRequest {
+            from: "2026-12-28".into(),
+            to: "2026-12-28".into(),
+            ..events_request(0, 100)
+        })
+        .unwrap(),
+        &table,
+    )
+    .unwrap();
+    let listed: f64 = page.rows.iter().filter_map(|r| r.cost).sum();
+    assert!((listed - expected).abs() < 1e-9);
+}
+
 #[test]
 fn empty_index_answers_with_no_rows() {
     let scratch = Scratch::new("query-empty");
@@ -547,6 +675,30 @@ fn model_prices_resolve_each_distinct_model_once() {
     assert_eq!(rows[0].matched.as_deref(), Some("claude-opus-4-5"));
     assert_eq!((rows[0].input, rows[0].output), (Some(0.000005), Some(0.000025)));
     assert_eq!((rows[0].cache_read, rows[0].cache_write), (Some(5e-7), Some(0.00000625)));
+    assert!(rows[0].long_context.is_empty());
     assert_eq!(rows[1].model, "k3.1-pro");
     assert_eq!((rows[1].matched.as_deref(), rows[1].input), (None, None), "unknown stays unknown");
+}
+
+#[test]
+fn model_prices_list_the_long_prompt_rates() {
+    let table = parse_snapshot(
+        r#"{"snapshotDate":"2026-12-29","models":{"gpt-6.2-sol":[0.000002,0.00001,1e-7,0.0000025]},
+            "longContext":{"gpt-6.2-sol":[[272000,0.000004,0.000015,2e-7,0.000005]]}}"#,
+        "bundled",
+        None,
+    )
+    .unwrap();
+    let rows = model_prices(&["gpt-6.2-sol".to_string()], &table);
+    assert_eq!(
+        serde_json::to_value(&rows).unwrap(),
+        json!([{
+            "model": "gpt-6.2-sol", "matched": "gpt-6.2-sol",
+            "input": 0.000002, "output": 0.00001, "cacheRead": 1e-7, "cacheWrite": 0.0000025,
+            "longContext": [{
+                "above": 272000,
+                "input": 0.000004, "output": 0.000015, "cacheRead": 2e-7, "cacheWrite": 0.000005,
+            }],
+        }])
+    );
 }

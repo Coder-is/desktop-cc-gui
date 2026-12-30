@@ -46,6 +46,11 @@ const BACKGROUND_INTERVAL: Duration = Duration::from_secs(120);
 const BACKGROUND_IDLE_STOP_MS: i64 = 10 * 60_000;
 /// `query` refreshes in the background when the last scan is older.
 const STALE_AFTER_MS: i64 = 60_000;
+/// Opening the account page downloads the price table again once it is this
+/// old: vendors change prices and release models between CC GUI versions.
+const PRICES_STALE_AFTER_MS: i64 = 24 * 60 * 60_000;
+/// How long a failed download (offline, blocked) is left alone.
+const PRICES_RETRY_AFTER_MS: i64 = 60 * 60_000;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(200);
 
 /// One scan at a time; holders run the blocking scan to completion.
@@ -53,6 +58,8 @@ static SCAN_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static LAST_SCAN_MS: AtomicI64 = AtomicI64::new(0);
+/// Last time the account page started a price table download (epoch ms).
+static LAST_PRICE_TRY_MS: AtomicI64 = AtomicI64::new(0);
 static BACKGROUND_STARTED: AtomicBool = AtomicBool::new(false);
 /// Last time a granted plugin call asked for usage (epoch ms).
 static LAST_DEMAND_MS: AtomicI64 = AtomicI64::new(0);
@@ -90,9 +97,13 @@ pub async fn query(req: QueryRequest) -> Result<QueryResponse, String> {
 /// handle so the stale-refresh scan `query` may start emits `CHANGED_EVENT`
 /// when it lands, but does NOT start the plugin background loop: the page
 /// asks again on its own refresh, nothing keeps walking the logs after it.
+/// Answers with the price table at hand; if that is over a day old, a fresh
+/// one is downloaded meanwhile and `CHANGED_EVENT` makes the page ask again.
 pub async fn query_for_page(app: &AppHandle, req: QueryRequest) -> Result<QueryResponse, String> {
     remember_app(app);
-    query(req).await
+    let response = query(req).await?;
+    refresh_prices_if_stale(app);
+    Ok(response)
 }
 
 /// One page of individual responses, newest first, with cost and duration.
@@ -172,6 +183,40 @@ pub async fn prices() -> Result<PriceInfo, String> {
 /// Download LiteLLM's public price table and switch to it.
 pub async fn update_prices() -> Result<PriceInfo, String> {
     pricing::update().await
+}
+
+fn refresh_prices_if_stale(app: &AppHandle) {
+    let now = time::now_ms();
+    let last_try = LAST_PRICE_TRY_MS.load(Ordering::SeqCst);
+    if !prices_due(now, pricing::current().fetched_at(), last_try) {
+        return;
+    }
+    // The page sends two queries at once; only one of them downloads.
+    if LAST_PRICE_TRY_MS
+        .compare_exchange(last_try, now, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match pricing::update().await {
+            Ok(_) => emit(
+                &app,
+                CHANGED_EVENT,
+                &ChangedPayload {
+                    scanned_at: LAST_SCAN_MS.load(Ordering::SeqCst),
+                },
+            ),
+            Err(error) => {
+                eprintln!("[usage-stats] price table not refreshed, keeping the current one: {error}")
+            }
+        }
+    });
+}
+
+fn prices_due(now_ms: i64, fetched_at_ms: i64, last_try_ms: i64) -> bool {
+    now_ms - fetched_at_ms >= PRICES_STALE_AFTER_MS && now_ms - last_try_ms >= PRICES_RETRY_AFTER_MS
 }
 
 /// Called on every granted `usage.read` call: scan ~3 s after the first one,

@@ -6,8 +6,8 @@ use super::pricing::PriceTable;
 use super::store::{self, EventFilter};
 use super::time::{format_day, local_day, parse_day, DAY_MS};
 use super::types::{
-    EventsPage, EventsRequest, ModelPriceRow, QueryRequest, QueryResponse, Tokens, UsageEventRow,
-    UsageStatRow,
+    EventsPage, EventsRequest, LongContextPrice, ModelPriceRow, QueryRequest, QueryResponse,
+    UsageEventRow, UsageStatRow,
 };
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -123,20 +123,22 @@ pub(crate) fn run(
         query.to_ms,
         query.hourly,
         query.tz_offset_minutes,
+        prices.limits(),
     )
     .map_err(|e| format!("query usage: {e}"))?;
     let mut unknown = BTreeSet::new();
     let rows = groups
         .into_iter()
         .map(|g| {
-            let tokens = Tokens {
-                input: g.input,
-                output: g.output,
-                cache_read: g.cache_read,
-                cache_write: g.cache_write,
-                reasoning: g.reasoning,
-            };
-            let cost = prices.price(&g.model).map(|p| p.cost(&tokens));
+            // The group's sums cannot tell a long prompt from many short ones:
+            // price each size on its own. `prices.limits()` includes this
+            // model's, so all prompts of one size are in the same tier.
+            let cost = prices.price(&g.model).map(|price| {
+                g.by_prompt
+                    .iter()
+                    .map(|(limit, tokens)| price.rates(limit + 1).cost(tokens))
+                    .sum::<f64>()
+            });
             if cost.is_none() {
                 unknown.insert(g.model.clone());
             }
@@ -184,7 +186,7 @@ pub(crate) fn run_events(
     let rows = records
         .into_iter()
         .map(|r| UsageEventRow {
-            cost: prices.price(&r.model).map(|p| p.cost(&r.tokens)),
+            cost: prices.price(&r.model).map(|p| p.request_cost(&r.tokens)),
             ts_ms: r.ts_ms,
             engine: r.engine,
             model: r.model,
@@ -217,10 +219,21 @@ pub(crate) fn model_prices(models: &[String], prices: &PriceTable) -> Vec<ModelP
             Some((matched, price)) => ModelPriceRow {
                 model: model.clone(),
                 matched: Some(matched),
-                input: Some(price.input),
-                output: Some(price.output),
-                cache_read: price.cache_read,
-                cache_write: price.cache_write,
+                input: Some(price.base.input),
+                output: Some(price.base.output),
+                cache_read: price.base.cache_read,
+                cache_write: price.base.cache_write,
+                long_context: price
+                    .long
+                    .iter()
+                    .map(|(above, rates)| LongContextPrice {
+                        above: *above,
+                        input: rates.input,
+                        output: rates.output,
+                        cache_read: rates.cache_read,
+                        cache_write: rates.cache_write,
+                    })
+                    .collect(),
             },
             None => ModelPriceRow {
                 model: model.clone(),
@@ -229,6 +242,7 @@ pub(crate) fn model_prices(models: &[String], prices: &PriceTable) -> Vec<ModelP
                 output: None,
                 cache_read: None,
                 cache_write: None,
+                long_context: Vec::new(),
             },
         })
         .collect()
