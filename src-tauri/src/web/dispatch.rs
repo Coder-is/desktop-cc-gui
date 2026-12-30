@@ -1092,6 +1092,21 @@ pub(super) async fn dispatch(
             let a: LoadSessionImageArgs = parse_args(&raw)?;
             ser(crate::history::reader::load_session_image(a.reference, a.full).await)
         }
+        "session_request_size" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct SessionRequestSizeArgs {
+                engine: String,
+                session_id: String,
+            }
+            let a: SessionRequestSizeArgs = parse_args(&raw)?;
+            ser(crate::history::request_size::session_request_size(
+                app.state(),
+                a.engine,
+                a.session_id,
+            )
+            .await)
+        }
         "load_remote_session_page" => {
             let a: LoadRemoteSessionPageArgs = parse_args(&raw)?;
             ser(crate::history::reader::load_remote_session_page(

@@ -75,6 +75,9 @@ pub struct ClaudeEngine {
     /// Post-compaction remaining context tokens from `compact_boundary` event,
     /// used to report accurate post-compaction usage instead of the turn's billing usage.
     compact_post_tokens: Mutex<Option<i64>>,
+    /// How much of the summary the running compaction has written, in
+    /// characters; None while none runs.
+    compacting: Mutex<Option<u64>>,
     /// A `task_notification` with status `stopped` was just seen: a resumed
     /// process stops its predecessor's background task and reports that as an
     /// empty zero-turn `result` before it answers the new message. That result
@@ -335,6 +338,7 @@ impl ClaudeEngine {
             tool_names: Mutex::new(HashMap::new()),
             tool_paths: Mutex::new(HashMap::new()),
             compact_post_tokens: Mutex::new(None),
+            compacting: Mutex::new(None),
             stopped_task_result_pending: Mutex::new(false),
             background: Mutex::new(BackgroundTracker::default()),
         }
@@ -736,6 +740,30 @@ impl ClaudeEngine {
                                 .map_or(&[][..], Vec::as_slice),
                         );
                         out.push(background.snapshot());
+                    }
+                } else if subtype == Some("status") && value.get("permissionMode").is_none() {
+                    // "compacting" when it starts to summarize the conversation
+                    // and every 30 seconds from then on, null when that is over.
+                    // The repeats come off a timer, network or not; only a grown
+                    // count, which automatic compactions give, means that the
+                    // summary keeps coming in. Every model call ("requesting")
+                    // and a changed permission mode are told in such lines too.
+                    let written = (value.get("status").and_then(Value::as_str)
+                        == Some("compacting"))
+                    .then(|| {
+                        value
+                            .get("compact_output_chars")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0)
+                    });
+                    if let Ok(mut compacting) = self.compacting.lock() {
+                        let before = std::mem::replace(&mut *compacting, written);
+                        if written.is_some() != before.is_some() || written > before {
+                            out.push(EngineEvent::Compaction {
+                                active: written.is_some(),
+                                reason: None,
+                            });
+                        }
                     }
                 } else if subtype == Some("compact_boundary") {
                     if let Some(post_tokens) = value
@@ -2780,6 +2808,52 @@ mod tests {
         let mut out = Vec::new();
         ClaudeEngine::new().parse_line(&line, &mut out);
         assert!(out.is_empty());
+    }
+
+    /// The lines Claude Code 2.1.329 and 2.1.358 write around a compaction in
+    /// the middle of a turn.
+    #[test]
+    fn a_compaction_is_reported_from_start_to_end() {
+        let engine = ClaudeEngine::new();
+        let reported = |status: Value| {
+            let mut line = serde_json::json!({
+                "type": "system", "subtype": "status", "session_id": "s-1"
+            });
+            line.as_object_mut()
+                .unwrap()
+                .extend(status.as_object().unwrap().clone());
+            let mut out = Vec::new();
+            engine.parse_line(&line.to_string(), &mut out);
+            out.into_iter()
+                .filter_map(|event| match event {
+                    EngineEvent::Compaction { active, .. } => Some(active),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let compacting = |written: u64| {
+            reported(serde_json::json!({ "status": "compacting", "compact_output_chars": written }))
+        };
+        assert!(reported(serde_json::json!({ "status": "requesting" })).is_empty());
+        assert_eq!(compacting(0), [true]);
+        // A changed permission mode is told the same way and ends nothing.
+        let mode = serde_json::json!({ "status": null, "permissionMode": "plan" });
+        assert!(reported(mode).is_empty());
+        // Said again every 30 seconds, which counts only when the summary grew.
+        assert!(compacting(0).is_empty());
+        assert_eq!(compacting(2329), [true]);
+        assert!(compacting(2329).is_empty());
+        // A second attempt at the summary starts over.
+        assert!(compacting(0).is_empty());
+        assert_eq!(compacting(900), [true]);
+        let ended = serde_json::json!({ "status": null, "compact_result": "success" });
+        assert_eq!(reported(ended.clone()), [false]);
+
+        // A typed /compact does not say how far it is.
+        let typed = serde_json::json!({ "status": "compacting" });
+        assert_eq!(reported(typed.clone()), [true]);
+        assert!(reported(typed).is_empty());
+        assert_eq!(reported(ended), [false]);
     }
 
     /// The UI's context gauge divided by a hardcoded 200k because nothing

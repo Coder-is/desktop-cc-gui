@@ -107,10 +107,10 @@ describe("startNetworkCheck", () => {
 describe("describeNetworkCheck", () => {
   const t = i18n.t.bind(i18n);
 
-  it("names the request address first: reachable means the problem is upstream", () => {
+  it("names the request address first, and does not blame the upstream for a check that sends next to nothing", () => {
     expect(describeNetworkCheck(result({}), t)).toEqual({
-      short: "能连上 relay.example.com，上游没有回应",
-      detail: "能连上 relay.example.com（渠道地址，HTTP 401，230 毫秒）：本机到请求地址是通的，问题更可能在上游服务或这次请求本身，可以稍后重试或换个渠道。",
+      short: "能连上 relay.example.com，还没收到回复",
+      detail: "能连上 relay.example.com（渠道地址，HTTP 401，230 毫秒）：本机到请求地址是通的。检查只发了一个很小的请求，看不出这一轮的内容有没有传完、上游有没有开始处理；一直这样可以重试或换个渠道。",
     });
     expect(describeNetworkCheck(result({ proxy: "http://127.0.0.1:7890" }), t).detail).toContain(
       "（渠道地址，HTTP 401，230 毫秒，经代理 http://127.0.0.1:7890）",
@@ -118,6 +118,17 @@ describe("describeNetworkCheck", () => {
     expect(
       describeNetworkCheck(result({ proxy: "socks5h://127.0.0.1:7891", status: null }), t).detail,
     ).toContain("经代理 socks5h://127.0.0.1:7891 能连上 relay.example.com（渠道地址，230 毫秒）");
+  });
+
+  it("names the size of a large request, which may still be on its way", () => {
+    const large = 28.1 * 1024 * 1024;
+    expect(describeNetworkCheck(result({}), t, large)).toEqual({
+      short: "能连上 relay.example.com，请求约 28.1 MB，可能还在传",
+      detail: "能连上 relay.example.com（渠道地址，HTTP 401，230 毫秒）：本机到请求地址是通的。这次请求约 28.1 MB，网络慢时光传完就要几分钟；压缩对话后会小很多。",
+    });
+    // An address that cannot be reached is the reason, whatever the size.
+    const down = result({ outcome: "timeout", status: null });
+    expect(describeNetworkCheck(down, t, large)).toEqual(describeNetworkCheck(down, t));
   });
 
   it("says where the address came from", () => {

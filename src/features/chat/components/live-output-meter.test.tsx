@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/lib/i18n";
 import type { NetworkCheckResult } from "@/lib/ipc";
+import { useRequestSizes } from "../request-size";
 import { useChatStore } from "../store";
 import { noteRunActivity, noteRunOutput, resetLiveOutput } from "../store/live-output";
 import { resetStallNetwork, startNetworkCheck } from "../store/stall-network";
@@ -71,9 +72,9 @@ describe("describeLiveOutput", () => {
   });
 
   it("turns the quiet time into a network warning after a minute waiting on the model", () => {
-    const stall = (quietMs: number, autoStopMinutes = 5, offline = false) => ({
+    const stall = (quietMs: number, autoStopMs: number | null = 300_000, offline = false) => ({
       reading: { since: T0, quietMs },
-      autoStopMinutes,
+      autoStopMs,
       offline,
     });
     // Under a minute: still the plain readout.
@@ -86,15 +87,15 @@ describe("describeLiveOutput", () => {
     expect(warned?.hint).toContain("约 3m45s 后自动停止");
 
     // Auto-stop off: the warning stays, the countdown goes.
-    expect(describeLiveOutput(KEY, T0, T0 + 75_000, t, stall(75_000, 0))?.hint).not.toContain("自动停止");
+    expect(describeLiveOutput(KEY, T0, T0 + 75_000, t, stall(75_000, null))?.hint).not.toContain("自动停止");
     // The OS says there is no network at all.
-    expect(describeLiveOutput(KEY, T0, T0 + 75_000, t, stall(75_000, 5, true))?.text).toBe(
+    expect(describeLiveOutput(KEY, T0, T0 + 75_000, t, stall(75_000, 300_000, true))?.text).toBe(
       "1m15s 未收到数据，本机网络已断开",
     );
   });
 
   it("does not warn while the stall clock is paused (a tool runs, a card waits)", () => {
-    const paused = { reading: null, autoStopMinutes: 5, offline: false };
+    const paused = { reading: null, autoStopMs: 300_000, offline: false };
     expect(describeLiveOutput(KEY, T0, T0 + 600_000, t, paused)?.text).toBe("等待输出 10m0s");
   });
 
@@ -102,8 +103,26 @@ describe("describeLiveOutput", () => {
     // The run's last report was long ago (a tool ran), but the stall clock
     // restarted when the tool finished 3 seconds ago.
     noteRunActivity("run-1", T0);
-    const resumed = { reading: { since: T0 + 300_000, quietMs: 3000 }, autoStopMinutes: 5, offline: false };
+    const resumed = { reading: { since: T0 + 300_000, quietMs: 3000 }, autoStopMs: 300_000, offline: false };
     expect(describeLiveOutput(KEY, T0, T0 + 303_000, t, resumed)?.text).toBe("等待输出 3s");
+  });
+
+  it("only says how long a compaction has been running, from its first second", () => {
+    const compacting = { reading: null, autoStopMs: 600_000, offline: false, compactingSince: T0 };
+    expect(describeLiveOutput(KEY, T0, T0 + 400, t, compacting)?.text).toBe("耗时 0s");
+    // The reply before it was still flowing a moment ago.
+    stream("run-1", T0 - 3000, T0, 10);
+    const label = describeLiveOutput(KEY, T0 - 60_000, T0 + 100_000, t, compacting);
+    expect(label).toMatchObject({ text: "耗时 1m40s" });
+    expect(label?.tone).toBeUndefined();
+    expect(label?.hint).toContain("写完才有结果");
+    expect(describeLiveOutput(KEY, T0 - 60_000, T0 + 500, t, compacting)?.text).toBe("耗时 0s");
+    // Longer than any compaction takes: a stall like any other.
+    const stuck = { ...compacting, reading: { since: T0, quietMs: 301_000 } };
+    expect(describeLiveOutput(KEY, T0, T0 + 301_000, t, stuck)).toMatchObject({
+      text: "5m1s 未收到数据，可能是网络或上游问题",
+      tone: "warning",
+    });
   });
 });
 
@@ -181,9 +200,42 @@ describe("LiveOutputMeter", () => {
       vi.advanceTimersByTime(15_000);
     });
     const label = container.querySelector("span[title]");
-    expect(container.textContent).toBe("·1m5s 未收到数据，可能是网络或上游问题");
+    // On a line of its own, below the row's short entries: no "·" before it.
+    expect(container.textContent).toBe("1m5s 未收到数据，可能是网络或上游问题");
+    expect(label?.parentElement?.className).toBe("order-last basis-full");
     expect(label?.className).toContain("text-text-warning-primary");
     expect(label?.getAttribute("title")).toContain("自动停止");
+  });
+
+  it("stands without the separator where nothing precedes it", () => {
+    useChatStore.setState({
+      bySession: {
+        [KEY]: { ...EMPTY_SESSION, streaming: true, compaction: { automatic: true, startedAt: T0 - 5000 } },
+      },
+    });
+    act(() => {
+      root.render(<LiveOutputMeter sessionKey={KEY} turnStartedAt={T0 - 60_000} alone />);
+    });
+    expect(container.textContent).toBe("耗时 5s");
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(container.textContent).toBe("耗时 1m5s");
+  });
+
+  it("counts down to a later stop for a large request", () => {
+    const session = { ...EMPTY_SESSION, streaming: true, turnStartedAt: T0 - 65_000, messages: [] };
+    useChatStore.setState({ bySession: { [KEY]: session } });
+    useRequestSizes.setState({ byKey: { [KEY]: { bytes: 28 * 1024 * 1024, images: 34, imageBytes: 1 } } });
+    try {
+      act(() => {
+        root.render(<LiveOutputMeter sessionKey={KEY} turnStartedAt={T0 - 65_000} />);
+      });
+      // 5 minutes picked by default, plus 10 seconds per MB.
+      expect(container.querySelector("span[title]")?.getAttribute("title")).toContain("约 8m35s 后自动停止");
+    } finally {
+      useRequestSizes.setState({ byKey: {}, dismissed: {} });
+    }
   });
 
   it("shows the network check: checking, what it found, and 重新检查", async () => {
@@ -204,7 +256,7 @@ describe("LiveOutputMeter", () => {
     act(() => {
       root.render(<LiveOutputMeter sessionKey={KEY} turnStartedAt={T0 - 65_000} />);
     });
-    expect(container.textContent).toBe("·1m5s 未收到数据，正在检查网络…");
+    expect(container.textContent).toBe("1m5s 未收到数据，正在检查网络…");
     expect(container.querySelector("button")).toBeNull();
 
     await act(async () => {
@@ -243,6 +295,16 @@ describe("LiveOutputMeter", () => {
       await Promise.resolve();
       vi.advanceTimersByTime(500);
     });
-    expect(container.querySelector("span[title]")?.textContent).toBe("1m6s 未收到数据 · 能连上 relay.example.com，上游没有回应");
+    expect(container.querySelector("span[title]")?.textContent).toBe("1m6s 未收到数据 · 能连上 relay.example.com，还没收到回复");
+
+    // The size is read when the stall starts and may arrive after the check.
+    act(() => {
+      useRequestSizes.setState({ byKey: { [KEY]: { bytes: 28 * 1024 * 1024, images: 34, imageBytes: 1 } } });
+      vi.advanceTimersByTime(500);
+    });
+    expect(container.querySelector("span[title]")?.textContent).toBe(
+      "1m6s 未收到数据 · 能连上 relay.example.com，请求约 28.0 MB，可能还在传",
+    );
+    useRequestSizes.setState({ byKey: {}, dismissed: {} });
   });
 });

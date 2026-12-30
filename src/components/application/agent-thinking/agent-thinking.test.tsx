@@ -116,6 +116,20 @@ describe("AgentThinking", () => {
     );
   });
 
+  it("wraps whole entries in a narrow window instead of squeezing each one", () => {
+    act(() => {
+      root.render(
+        <AgentThinking label="响应中" startedAt={Date.now() - 5000} usage="↑12.3k ↓412" model="模型 opus" />,
+      );
+    });
+    const row = container.querySelector('[role="status"]')!;
+    const [head, meta] = [...row.children];
+    // The label keeps its width (it used to break into one character a line).
+    expect(head.textContent).toBe("响应中");
+    expect(head.className).toMatch(/\bshrink-0\b.*\bwhitespace-nowrap\b/);
+    expect(meta.className).toMatch(/\bmin-w-0\b.*\bflex-wrap\b/);
+  });
+
   it("renders the live slot between the usage and the model", () => {
     act(() => {
       root.render(

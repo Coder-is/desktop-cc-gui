@@ -94,6 +94,15 @@ export interface AgentLimitsCardProps {
     segments: ContextSegment[];
     groups?: ContextGroup[];
   };
+  /** How large the next request is ("28.1 MB / 32.0 MB"): sending it takes
+   *  time of its own, whatever the token count says. Omit when unknown. */
+  requestSize?: {
+    label: string;
+    value: string;
+    hint: string;
+    /** Large enough to slow replies down: the value takes the warning colour. */
+    warning: boolean;
+  };
   /** Plan name shown after "Plan usage limits ·". */
   plan?: string;
   planHref?: string;
@@ -622,6 +631,7 @@ function PlanLimitsSection({
 
 export function AgentLimitsCard({
   context,
+  requestSize,
   plan,
   planHref,
   planTitle,
@@ -711,6 +721,24 @@ export function AgentLimitsCard({
           onToggleGroup={toggleGroup}
         />
       </Collapsible>
+
+      {requestSize && (
+        <div
+          title={requestSize.hint}
+          data-testid="request-size"
+          className="mt-2 flex items-center justify-between gap-3 text-body-regular"
+        >
+          <span className="min-w-0 truncate text-text-secondary">{requestSize.label}</span>
+          <span
+            className={cx(
+              "whitespace-nowrap tabular-nums",
+              requestSize.warning ? "text-text-warning-primary" : "text-text-tertiary",
+            )}
+          >
+            {requestSize.value}
+          </span>
+        </div>
+      )}
 
       {/* ---------------------------------------------- actions: compact & refresh */}
       <ContextActions

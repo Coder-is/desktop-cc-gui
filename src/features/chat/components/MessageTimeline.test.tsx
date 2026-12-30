@@ -1109,6 +1109,41 @@ describe("host compaction rows", () => {
     expect(container.textContent).not.toContain(i18n.t("chat.thinking"));
   });
 
+  it("shows one line for a /compact message whose compaction the engine reports", async () => {
+    // Typed while a turn ran, or sent by another client: an ordinary message,
+    // so it is the engine that says a compaction runs.
+    const messages: Message[] = [
+      { seq: 1, role: "user", text: "继续", ts: null },
+      { seq: 2, role: "user", text: "/compact", ts: null },
+    ];
+    await renderCompacting(messages, { automatic: true, startedAt: 1 }, true);
+    expect(curtains().length).toBe(1);
+    // An earlier, finished one is not this compaction's line.
+    await renderCompacting(
+      [{ seq: 1, role: "__compact_summary__", text: "摘要", ts: null }],
+      { automatic: true, startedAt: 1 },
+      true,
+    );
+    expect([...curtains()].map((line) => line.textContent)).toEqual([
+      `< ${i18n.t("chat.compactedContext")} >`,
+      hintText(),
+    ]);
+  });
+
+  it("says how long a compaction has been running", async () => {
+    const messages: Message[] = [{ seq: 1, role: "user", text: "/compact", ts: null }];
+    const compaction = { automatic: false, startedAt: Date.now() - 83_000 };
+    const active = { engine: "claude", sessionId: "s-long", workspacePath: "/ws" };
+    useChatStore.setState({
+      active,
+      openTabs: [active],
+      bySession: { "claude/s-long": { ...EMPTY_SESSION, streaming: true, messages, compaction } },
+    });
+    await renderCompacting(messages, compaction, true);
+    expect(curtains()[0].parentElement?.parentElement?.textContent).toContain("耗时 1m23s");
+    useChatStore.setState({ active: null, openTabs: [], bySession: {} });
+  });
+
   it("mounts the line at the tail for an engine compaction, then returns to the indicator", async () => {
     const messages: Message[] = [{ seq: 1, role: "user", text: "继续", ts: null }];
     await renderCompacting(messages, { automatic: true, startedAt: 1 }, true);

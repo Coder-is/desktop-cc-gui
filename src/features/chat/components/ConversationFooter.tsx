@@ -11,13 +11,15 @@ import type { BranchInfo, Workspace } from "@/lib/ipc";
 import type { ActiveSession, QueuedMessage, QueueMoveDirection } from "../store";
 import { useChatStore } from "../store";
 import { ImageLightbox } from "@/components/base/image-lightbox";
-import { imageMetaText } from "@/utils/image-meta";
+import { formatFileSize, imageMetaText } from "@/utils/image-meta";
 import type { AttachmentPreview } from "./use-composer-images";
 import { RunStatusStrip } from "./RunStatusStrip";
 import { QuestionDock, usePendingQuestion } from "./QuestionDock";
 import { PlanReviewDock, usePendingPlanReview } from "./PlanReviewDock";
 import { ErrorBanner } from "./ErrorBanner";
 import { UnfinishedTurnNotice } from "./UnfinishedTurnNotice";
+import { LargeRequestNotice } from "./LargeRequestNotice";
+import { refreshRequestSize, REQUEST_LIMIT_BYTES, requestSizeLevel, useRequestSizes } from "../request-size";
 import { GoalStrip } from "./GoalStrip";
 import { goalDecidesNext } from "../codex-goal";
 import { forgetNextPrompt, useNextPrompts } from "../next-prompt";
@@ -277,20 +279,37 @@ function FooterStatusBar({
   // looked up only when the popover opens (features/quota).
   const quota = useSessionQuota(active);
   const loadQuota = quota.load;
-  const handleLimitsOpen = useCallback(() => {
-    void loadQuota(false);
-  }, [loadQuota]);
 
   // 压缩/刷新按本格子的会话 key 发出：分屏时不能再落到全局 active 上。
   const sessionKeyValue = active
     ? sessionKey(active.engine, active.sessionId, active.workspacePath)
     : "";
+  const handleLimitsOpen = useCallback(() => {
+    void loadQuota(false);
+    // The turn in flight may have added screenshots since the last read.
+    void refreshRequestSize(sessionKeyValue);
+  }, [loadQuota, sessionKeyValue]);
+  const requestBytes = useRequestSizes((s) => s.byKey[sessionKeyValue]?.bytes);
+  const requestSize = useMemo(() => {
+    if (requestBytes === undefined) return undefined;
+    const limit = formatFileSize(REQUEST_LIMIT_BYTES);
+    return {
+      label: t("chat.requestSize"),
+      value: `${formatFileSize(requestBytes)} / ${limit}`,
+      hint: t("chat.requestSizeHint", { limit }),
+      warning: requestSizeLevel(requestBytes) > 0,
+    };
+  }, [requestBytes, t]);
   // 进行中的压缩按会话 key 记账：同一格子里切换会话时 footer 不会重挂载，
   // 单个布尔值会把 A 的压缩带到 B 上，B 的手动与自动压缩都会被挡住直到 A 结束。
   const [compactingKeys, setCompactingKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const compacting = sessionKeyValue !== "" && compactingKeys.has(sessionKeyValue);
+  // The store knows the ones started elsewhere: the large-request reminder,
+  // `/compact` in the composer, the engine itself.
+  const compactionRuns = useChatStore((s) => Boolean(s.bySession[sessionKeyValue]?.compaction));
+  const compacting =
+    compactionRuns || (sessionKeyValue !== "" && compactingKeys.has(sessionKeyValue));
   const autoCompact = useAutoCompactSettings(sessionKeyValue);
   const autoCompactLatch = useRef<{
     sessionKey: string;
@@ -472,6 +491,7 @@ function FooterStatusBar({
         usagePct={usage?.pct}
         contextMax={contextMax}
         contextSegments={contextSegments}
+        requestSize={requestSize}
         onCompactContext={handleCompact}
         onRefreshUsage={handleRefresh}
         compacting={compacting}
@@ -631,6 +651,11 @@ export function ConversationFooter({
         <ErrorBanner message={imageError} onDismiss={onDismissImageError} />
         <ErrorBanner message={branchError} onDismiss={onDismissBranchError} />
         <UnfinishedTurnNotice
+          active={active}
+          noEnabledEngines={noEnabledEngines}
+          className={centerColumnClass(wideLayout)}
+        />
+        <LargeRequestNotice
           active={active}
           noEnabledEngines={noEnabledEngines}
           className={centerColumnClass(wideLayout)}

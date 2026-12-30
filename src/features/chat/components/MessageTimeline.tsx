@@ -1177,10 +1177,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     return null;
   }, [items, streaming]);
-  // The tail item is the turn-status indicator (or the grey compaction line).
-  // A compaction keeps it mounted even between sends, so the line does not
-  // blink out in the gap between the compact turn and the resume turn.
+  // The tail item is the turn-status indicator (or what a compaction shows).
+  // A compaction keeps it mounted even between sends, so it does not blink out
+  // in the gap between the compact turn and the resume turn.
   const count = rows.length + (streaming || session.compaction ? 1 : 0);
+  // A /compact message became the grey line itself, whoever sent it. The
+  // engine's own mid-turn compaction has no row, so the tail carries the line.
+  const lastRow = rows.at(-1);
+  const compactionHasRow = lastRow?.kind === "curtain" && !lastRow.done && !lastRow.goal;
 
   // 上方前文区的高度：虚拟列表从它下面开始排，scrollMargin 让可见区判断和行位置都扣掉这一段。
   const preludeRef = useRef<HTMLDivElement | null>(null);
@@ -1433,12 +1437,19 @@ export const MessageTimeline = memo(function MessageTimeline({
                 className="py-2"
               >
                 {isTail ? (
-                  // A host-sent compaction already shows in place (its /compact
-                  // row became the grey line), so the tail only carries the
-                  // engine's own mid-turn compaction — a flag with no row.
-                  session.compaction?.automatic ? (
-                    <CompactionCurtain />
-                  ) : session.compaction ? null : (
+                  session.compaction ? (
+                    <>
+                      {session.compaction.automatic && !compactionHasRow && <CompactionCurtain />}
+                      <div className="pr-1 text-right text-caption-1-regular text-text-tertiary tabular-nums">
+                        <LiveOutputMeter
+                          sessionKey={liveKey}
+                          turnStartedAt={session.turnStartedAt}
+                          paused={!visible}
+                          alone
+                        />
+                      </div>
+                    </>
+                  ) : (
                     <AgentThinking
                       variant="wave"
                       label={t("chat.thinking")}

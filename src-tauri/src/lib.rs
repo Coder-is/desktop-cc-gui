@@ -632,6 +632,7 @@ pub fn run() {
             history::reader::restore_session,
             history::reader::load_session_page,
             history::reader::load_session_image,
+            history::request_size::session_request_size,
             history::reader::load_remote_session_page,
             history::edit::read_session_file,
             history::edit::write_session_file,

@@ -47,6 +47,7 @@ import { mergePlanReviewHistory } from "./plan-review";
 import { loadBackgroundTasks } from "../background-tasks";
 import { loadCodexGoals } from "../codex-goal";
 import { loadUnfinishedTurns } from "../unfinished-turns";
+import { refreshRequestSize } from "../request-size";
 import { withoutComposerAttachments } from "./attachments";
 import { persistSessionLinks, withSessionLink } from "./session-links";
 import i18n from "@/lib/i18n";
@@ -1216,6 +1217,7 @@ export function createSessionActions(
           usage:
             [...page.messages].reverse().find((m) => m.usage)?.usage ?? page.latestUsage ?? null,
         });
+        void refreshRequestSize(key);
         armStatusRetry(key);
         // 历史页应用后再并入计划卡片(按 planId+revision 去重;活跃等待点
         // 可否恢复由后端状态保证,前端只按 record.status 渲染)。
@@ -1321,6 +1323,7 @@ export function createSessionActions(
           }
         }
         patchSession(set, key, { messages, subagentHistory, nextBefore: before, usage, turnUsage: null, loading: false });
+        void refreshRequestSize(key);
       } catch (error) {
         if (unchanged()) set({ actionError: i18n.t("chat.sessionRefreshFailed", { error: errorText(error) }) });
       } finally {

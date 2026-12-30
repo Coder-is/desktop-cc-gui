@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc, type AppSettings, type NetworkCheckResult } from "@/lib/ipc";
 import i18n from "@/lib/i18n";
 import { notifyInterrupted } from "@/lib/notifications";
+import { useRequestSizes } from "./request-size";
 import { useChatStore } from "./store";
 import { handleEngineEvents, settledRuns, type EngineEventDeps } from "./store/engine-events";
 import { resetLiveOutput } from "./store/live-output";
@@ -39,6 +40,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
     getCliConfig: vi.fn(async () => null),
     readSessionUsage: vi.fn(async () => null),
     networkCheck: vi.fn(async () => FINE),
+    sessionRequestSize: vi.fn(async () => null),
   },
 }));
 vi.mock("@/lib/events", () => ({
@@ -97,7 +99,7 @@ async function advance(ms: number) {
 
 /** How the zh copy words FINE in the notice. */
 const OK_FINDING =
-  "能连上 relay.example.com（渠道地址，HTTP 401，230 毫秒）：本机到请求地址是通的，问题更可能在上游服务或这次请求本身，可以稍后重试或换个渠道。";
+  "能连上 relay.example.com（渠道地址，HTTP 401，230 毫秒）：本机到请求地址是通的。检查只发了一个很小的请求，看不出这一轮的内容有没有传完、上游有没有开始处理；一直这样可以重试或换个渠道。";
 
 let stopWatchdog: (() => void) | null = null;
 
@@ -267,6 +269,55 @@ describe("stall watchdog", () => {
     await useChatStore.getState().interrupt();
     report("warn", "engine stderr: socket hang up");
     expect(useChatStore.getState().bySession[KEY]?.error).toBe("engine stderr: socket hang up");
+  });
+});
+
+describe("turns that are quiet for longer", () => {
+  const CLAUDE_TAB = { engine: "claude", sessionId: "big-1", workspacePath: WS };
+  const CLAUDE_KEY = "claude/big-1";
+  const session = () => useChatStore.getState().bySession[CLAUDE_KEY];
+
+  beforeEach(async () => {
+    // The turn every test of this file starts with is not the subject here.
+    report("done", { usage: null });
+    vi.mocked(ipc.sendMessage).mockResolvedValue({ runId: "run-2", sessionId: null });
+    useChatStore.setState({ activeEngine: "claude", openTabs: [CLAUDE_TAB], active: CLAUDE_TAB });
+    await advance(1000);
+    vi.mocked(ipc.interruptSession).mockClear();
+    stopWatchdog = startStallWatchdog();
+  });
+
+  afterEach(() => {
+    vi.mocked(ipc.sendMessage).mockResolvedValue({ runId: "run-1", sessionId: null });
+    vi.mocked(ipc.sessionRequestSize).mockResolvedValue(null);
+    useRequestSizes.setState({ byKey: {}, dismissed: {} });
+  });
+
+  it("waits for a large request to be sent, and says how large it was", async () => {
+    await useChatStore.getState().send("继续", []);
+    // Small when the turn began: its own screenshots made it grow.
+    vi.mocked(ipc.sessionRequestSize).mockResolvedValue({ bytes: 28 * 1024 * 1024, images: 34, imageBytes: 1 });
+    await advance(9 * 60_000);
+    expect(session()?.streaming).toBe(true);
+    await advance(41_000);
+    expect(session()?.streaming).toBe(false);
+    expect(session()?.error).toContain("已 9 分钟没有收到模型的任何数据，已自动停止本轮");
+    expect(session()?.error).toContain("这次请求约 28.0 MB，网络慢时光传完就要几分钟");
+  });
+
+  it("lets a compaction finish, and stops one that never does", async () => {
+    void useChatStore.getState().compactContext(CLAUDE_KEY);
+    await advance(5 * 60_000 - 2000);
+    expect(session()).toMatchObject({ streaming: true, compaction: { automatic: false } });
+    expect(ipc.networkCheck).not.toHaveBeenCalled();
+    // Past what one takes: checked and warned about first, then stopped.
+    await advance(3000);
+    expect(ipc.networkCheck).toHaveBeenCalledTimes(1);
+    await advance(4 * 60_000);
+    expect(session()?.streaming).toBe(true);
+    await advance(62_000);
+    expect(session()?.streaming).toBe(false);
+    expect(session()?.error).toContain("已 10 分钟没有收到模型的任何数据");
   });
 });
 

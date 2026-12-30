@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/lib/ipc";
+import { useRequestSizes } from "../request-size";
 import { noteRunActivity, resetLiveOutput } from "./live-output";
 import { EMPTY_SESSION, runRouting, type SessionState } from "./stream";
 import {
@@ -10,6 +11,7 @@ import {
   refreshStallSettings,
   resetStallWatch,
   setStallAutoStopMinutes,
+  stallAutoStopMs,
   stallPause,
   turnRunsTool,
 } from "./stall-watch";
@@ -73,7 +75,6 @@ describe("turnRunsTool", () => {
 describe("stallPause", () => {
   it("names why a quiet run is not waiting on the model", () => {
     expect(stallPause(session({ retry: { attempt: 1, max: 5, message: "502" } }), null)).toBe("retry");
-    expect(stallPause(session({ compaction: { automatic: true, startedAt: T0 } }), null)).toBe("compaction");
     expect(
       stallPause(
         session({
@@ -129,6 +130,17 @@ describe("readStall", () => {
     expect(readStall(KEY, answered, T0 + 300_500)?.since).toBe(T0 + 300_000);
   });
 
+  it("expects a compaction to be quiet for five minutes, then counts all of them", () => {
+    for (const automatic of [true, false]) {
+      const compacting = session({ compaction: { automatic, startedAt: T0 } });
+      expect(readStall(KEY, compacting, T0 + 299_000)).toBeNull();
+      expect(readStall(KEY, compacting, T0 + 300_000)).toEqual({ since: T0, quietMs: 300_000 });
+    }
+    // The CLI reports the end, and the wait on the model starts there.
+    noteRunActivity("run-1", T0 + 200_000, "compaction");
+    expect(readStall(KEY, session(), T0 + 230_000)).toEqual({ since: T0 + 200_000, quietMs: 30_000 });
+  });
+
   it("forgets a pause once the session stops streaming", () => {
     readStall(KEY, session({ messages: [msg("user"), msg("tool")] }), T0 + 50_000);
     readStall(KEY, session({ streaming: false }), T0 + 51_000);
@@ -143,6 +155,29 @@ describe("readStall", () => {
     noteRunActivity("run-1", T0 + 5000, "progress");
     const writing = session({ messages: [msg("user"), msg("tool")] });
     expect(readStall(KEY, writing, T0 + 65_000)).toEqual({ since: T0 + 5000, quietMs: 60_000 });
+  });
+});
+
+describe("stallAutoStopMs", () => {
+  const MB = 1024 * 1024;
+  const sized = (bytes: number) =>
+    useRequestSizes.setState({ byKey: { [KEY]: { bytes, images: 0, imageBytes: 0 } } });
+
+  afterEach(() => useRequestSizes.setState({ byKey: {}, dismissed: {} }));
+
+  it("is the time the user picked for an ordinary request", () => {
+    expect(stallAutoStopMs(KEY, session(), 5)).toBe(300_000);
+    sized(8 * MB - 1);
+    expect(stallAutoStopMs(KEY, session(), 5)).toBe(300_000);
+  });
+
+  it("adds what sending a large request and compacting take", () => {
+    sized(27.2 * MB);
+    expect(stallAutoStopMs(KEY, session(), 5)).toBe(300_000 + 280_000);
+    const compacting = session({ compaction: { automatic: false, startedAt: T0 } });
+    expect(stallAutoStopMs(KEY, compacting, 2)).toBe(120_000 + 280_000 + 300_000);
+    // Another conversation's size does not count.
+    expect(stallAutoStopMs("claude/s-2", session(), 5)).toBe(300_000);
   });
 });
 

@@ -353,7 +353,7 @@ pub(crate) fn session_file_path(
         .ok_or_else(|| format!("session not found: {engine}/{session_id}"))
 }
 
-fn find_session_file_path(
+pub(super) fn find_session_file_path(
     db: &crate::db::Db,
     engine: &str,
     session_id: &str,

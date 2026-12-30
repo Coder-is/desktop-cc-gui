@@ -12,6 +12,7 @@ import {
 } from "../auto-compact-context";
 import { useCodexGoals } from "../codex-goal";
 import { useNextPrompts } from "../next-prompt";
+import { useRequestSizes } from "../request-size";
 import { ConversationFooter } from "./ConversationFooter";
 
 vi.mock("@/lib/ipc", () => ({
@@ -32,6 +33,7 @@ vi.mock("@/lib/ipc", () => ({
     getAppSettings: vi.fn(async () => ({})),
     updateAppSettings: vi.fn(async () => {}),
     rescanSessions: vi.fn(async () => {}),
+    sessionRequestSize: vi.fn(async () => null),
   },
 }));
 vi.mock("@/lib/events", () => ({
@@ -220,6 +222,35 @@ describe("自动压缩后要不要接着做", () => {
   });
 });
 
+describe("压缩超过两分钟", () => {
+  it("一直算在压缩，压完照样接着做", async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(<ConversationFooter {...footerProps()} />);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(4 * 60_000));
+      expect(ipc.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ prompt: "/compact" }));
+      expect(statusBarProps.current?.compacting).toBe(true);
+      expect(ipc.sendMessage).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        useChatStore.setState((s) => ({
+          streamingByKey: {},
+          bySession: { ...s.bySession, [KEY_A]: { ...s.bySession[KEY_A]!, streaming: false, compaction: null } },
+        }));
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(ipc.sendMessage).toHaveBeenCalledTimes(2);
+      expect(ipc.sendMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ prompt: i18n.t("chat.autoCompactResume") }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("ConversationFooter 压缩状态按会话隔离", () => {
   it("A 压缩进行中切到 B：B 的压缩按钮可用，切回 A 仍显示压缩中", async () => {
     const deferredA = Promise.withResolvers<void>();
@@ -285,6 +316,55 @@ describe("ConversationFooter 压缩状态按会话隔离", () => {
       deferredA.resolve();
       await deferredA.promise;
     });
+  });
+});
+
+describe("每次请求多大", () => {
+  const MB = 1024 * 1024;
+  const show = (props: Record<string, unknown> = {}) =>
+    act(async () => {
+      root.render(<ConversationFooter {...footerProps()} sessionUsage={null} {...props} />);
+    });
+
+  beforeEach(() => useRequestSizes.setState({ byKey: {}, dismissed: {} }));
+
+  it("用量卡只写当前对话的，量不到就不写", async () => {
+    useRequestSizes.setState({ byKey: { [KEY_A]: { bytes: 28.1 * MB, images: 34, imageBytes: 26.9 * MB } } });
+    await show();
+    expect(statusBarProps.current?.requestSize).toMatchObject({
+      label: "每次请求大小",
+      value: "28.1 MB / 32.0 MB",
+      warning: true,
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("每次请求约 28.1 MB");
+    await show({ active: TAB_B });
+    expect(statusBarProps.current?.requestSize).toBeUndefined();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    await show({ active: null });
+    expect(statusBarProps.current?.requestSize).toBeUndefined();
+  });
+
+  it("打开用量卡时重新量一次：正在跑的这一轮可能又截了图", async () => {
+    await show();
+    vi.mocked(ipc.sessionRequestSize).mockClear().mockResolvedValue({ bytes: 9 * MB, images: 1, imageBytes: MB });
+    await act(async () => (statusBarProps.current!.onLimitsOpen as () => void)());
+    expect(ipc.sessionRequestSize).toHaveBeenCalledWith("claude", "s-a");
+    expect(statusBarProps.current?.requestSize).toMatchObject({ value: "9.0 MB / 32.0 MB" });
+    vi.mocked(ipc.sessionRequestSize).mockResolvedValue(null);
+  });
+
+  it("从提示条或别处发起的压缩，用量卡也显示压缩中", async () => {
+    await show();
+    expect(statusBarProps.current).toMatchObject({ compacting: false, canCompact: true });
+    await act(async () =>
+      useChatStore.setState((s) => ({
+        bySession: {
+          ...s.bySession,
+          [KEY_A]: { ...s.bySession[KEY_A]!, compaction: { automatic: false, startedAt: 1 } },
+        },
+      })),
+    );
+    expect(statusBarProps.current).toMatchObject({ compacting: true, canCompact: false });
   });
 });
 

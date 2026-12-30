@@ -22,6 +22,7 @@ import {
 } from "react-aria-components";
 import {
   AgentLimitsCard,
+  type AgentLimitsCardProps,
   type ContextSegment,
   type UsageLimit,
 } from "@/components/application/agent-limits/agent-limits-card";
@@ -563,6 +564,7 @@ export function StatusBar({
   usagePct,
   contextMax,
   contextSegments,
+  requestSize,
   onCompactContext,
   onRefreshUsage,
   compacting,
@@ -588,6 +590,8 @@ export function StatusBar({
   usagePct?: number;
   contextMax?: number;
   contextSegments?: ContextSegment[];
+  /** The card's row on how large the next request is. */
+  requestSize?: AgentLimitsCardProps["requestSize"];
   onCompactContext?: () => void;
   onRefreshUsage?: () => void;
   compacting?: boolean;
@@ -723,6 +727,7 @@ export function StatusBar({
             <AriaDialog aria-label={t("chat.contextWindow")} className="outline-none">
               <AgentLimitsCard
                 context={limitsContext}
+                requestSize={requestSize}
                 plan={planName ?? EMPTY_PLAN}
                 planTitle={planTitle}
                 planNote={planNote}

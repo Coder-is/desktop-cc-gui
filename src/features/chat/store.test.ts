@@ -56,6 +56,7 @@ vi.mock("@/lib/ipc", () => ({
     getCliConfig: vi.fn(async () => null),
     writeHandoffTranscript: vi.fn(async (id: string) => `/app-home/handoff/${id}.md`),
     deleteHandoffTranscript: vi.fn(async () => {}),
+    sessionRequestSize: vi.fn(async () => null),
   },
 }));
 vi.mock("@/lib/events", () => ({
@@ -686,6 +687,89 @@ describe("compactContext and refreshSessionUsage", () => {
     expect(ipc.loadSessionPage).toHaveBeenCalledWith("claude", "sess-compact", 100);
     expect(useChatStore.getState().bySession[key]?.usage).toEqual(newUsage);
     expect(useChatStore.getState().bySession[key]?.compaction).toBeNull();
+  });
+
+  it("measures the next request when a conversation opens, reloads and settles a turn", async () => {
+    const measured = vi.mocked(ipc.sessionRequestSize).mockClear();
+    const page = { messages: [{ seq: 1, role: "user", text: "你好", ts: null }], nextBefore: null, subagentHistory: [] };
+    vi.mocked(ipc.loadSessionPage).mockResolvedValueOnce(page as never).mockResolvedValueOnce(page as never);
+    const target = { engine: "claude", sessionId: "sess-size", workspacePath: WS } as SessionMeta;
+    await useChatStore.getState().selectSession(target.engine, target.sessionId, WS);
+    expect(measured.mock.calls).toEqual([["claude", "sess-size"]]);
+    await useChatStore.getState().reloadSession(target);
+    expect(measured).toHaveBeenCalledTimes(2);
+    // What every settled turn ends with; nothing to read its usage from here.
+    await useChatStore.getState().refreshSessionUsage("claude/sess-size");
+    expect(measured).toHaveBeenCalledTimes(3);
+  });
+
+  it("a compaction that takes longer than two minutes stays one until it ends", async () => {
+    const tab = { engine: "claude", sessionId: "sess-slow", workspacePath: WS };
+    const key = "claude/sess-slow";
+    useChatStore.setState({
+      activeEngine: "claude",
+      openTabs: [tab],
+      active: tab,
+      bySession: { [key]: { ...EMPTY_SESSION } },
+      streamingByKey: {},
+    });
+    vi.useFakeTimers();
+    try {
+      let finished = false;
+      const compacting = useChatStore.getState().compactContext(key).then(() => {
+        finished = true;
+      });
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(useChatStore.getState().bySession[key]).toMatchObject({
+        streaming: true,
+        compaction: { automatic: false },
+      });
+      expect(finished).toBe(false);
+
+      useChatStore.setState((s) => ({
+        streamingByKey: {},
+        bySession: { ...s.bySession, [key]: { ...s.bySession[key]!, streaming: false } },
+      }));
+      await vi.advanceTimersByTimeAsync(2000);
+      await compacting;
+      expect(useChatStore.getState().bySession[key]?.compaction).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the end of one compaction leaves the next one's flag alone", async () => {
+    const tab = { engine: "claude", sessionId: "sess-twice", workspacePath: WS };
+    const key = "claude/sess-twice";
+    useChatStore.setState({
+      activeEngine: "claude",
+      openTabs: [tab],
+      active: tab,
+      bySession: { [key]: { ...EMPTY_SESSION } },
+      streamingByKey: {},
+    });
+    const settle = () =>
+      useChatStore.setState((s) => ({
+        streamingByKey: {},
+        bySession: { ...s.bySession, [key]: { ...s.bySession[key]!, streaming: false, compaction: null } },
+      }));
+    vi.useFakeTimers();
+    try {
+      const first = useChatStore.getState().compactContext(key);
+      await vi.advanceTimersByTimeAsync(1000);
+      settle();
+      // Asked for again while the first one still re-reads the usage.
+      const second = useChatStore.getState().compactContext(key);
+      await vi.advanceTimersByTimeAsync(2000);
+      await first;
+      expect(useChatStore.getState().bySession[key]?.compaction).toMatchObject({ automatic: false });
+      settle();
+      await vi.advanceTimersByTimeAsync(2000);
+      await second;
+      expect(useChatStore.getState().bySession[key]?.compaction).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

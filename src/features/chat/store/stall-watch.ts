@@ -1,4 +1,5 @@
 import { ipc, type Message } from "@/lib/ipc";
+import { largeRequestOf } from "../request-size";
 import { readLiveOutput } from "./live-output";
 import type { SessionState } from "./stream";
 import { turnAwaitsUser } from "./turn-notice";
@@ -14,13 +15,22 @@ import { turnAwaitsUser } from "./turn-notice";
  * the turn once it reaches the auto-stop time the user picked.
  *
  * Only a wait on the model counts. The clock is paused (and restarts from
- * the end of the pause) while the CLI says it is retrying, while a context
- * compaction runs, while a card waits on the user, and while a tool runs —
- * a long build or test run is quiet but healthy.
+ * the end of the pause) while the CLI says it is retrying, while a card waits
+ * on the user, and while a tool runs — a long build or test run is quiet but
+ * healthy. A context compaction can be quiet from start to end too, but one
+ * that hangs must still come to a stop, so it only gets longer to answer.
  */
 
 /** Quiet time after which the tail indicator flags the run as stalled. */
 export const STALL_WARN_MS = 60_000;
+/** Quiet time that is normal for a compaction: the whole conversation is sent
+ *  once more and a long summary written. Only Claude Code's automatic ones tell
+ *  in between that the summary is growing; most say nothing until they are done.
+ *  The longest of 162 real ones took 4m21s. */
+export const COMPACTION_QUIET_MS = 5 * 60_000;
+/** What a large request adds, per MB: the slowest line measured takes about 8
+ *  seconds to send one. */
+const LARGE_REQUEST_MS_PER_MB = 10_000;
 /** Auto-stop times offered in settings, in minutes. 0 (never) is offered
  *  separately. */
 export const STALL_AUTO_STOP_CHOICES = [2, 3, 5, 10] as const;
@@ -83,16 +93,14 @@ export function turnRunsTool(messages: readonly Message[], lastKind: string | nu
 }
 
 /** Why a quiet run is not waiting on the model right now. */
-export type StallPause = "retry" | "compaction" | "user" | "tool";
+export type StallPause = "retry" | "user" | "tool";
 
 export function stallPause(
-  session: Pick<SessionState, "messages" | "retry" | "compaction">,
+  session: Pick<SessionState, "messages" | "retry">,
   lastKind: string | null,
 ): StallPause | null {
   // The CLI reports a retry itself, and the retry chip says why nothing arrives.
   if (session.retry) return "retry";
-  // A compaction summarizes the whole context; it has its own indicator.
-  if (session.compaction) return "compaction";
   if (turnAwaitsUser(session.messages)) return "user";
   if (turnRunsTool(session.messages, lastKind)) return "tool";
   return null;
@@ -112,9 +120,10 @@ export interface StallReading {
 /**
  * The stall reading of session `key` at `now`: since when the run streaming
  * into it has been waiting on the model without a report. Null when the
- * session is not streaming or its clock is paused (see `stallPause`). The
- * tail indicator and the watchdog both read through here, so either one
- * seeing a pause restarts the clock for both.
+ * session is not streaming, its clock is paused (see `stallPause`), or it is
+ * compacting and no quieter than that normally is. The tail indicator and the
+ * watchdog both read through here, so either one seeing a pause restarts the
+ * clock for both.
  */
 export function readStall(
   key: string,
@@ -136,7 +145,25 @@ export function readStall(
     pausedAt.get(key) ?? 0,
   );
   if (since <= 0) return null;
-  return { since, quietMs: Math.max(0, now - since) };
+  const quietMs = Math.max(0, now - since);
+  if (session.compaction && quietMs < COMPACTION_QUIET_MS) return null;
+  return { since, quietMs };
+}
+
+/**
+ * Quiet time after which session `key`'s turn is stopped: the time the user
+ * picked (`minutes`), on top of what a compaction or sending a large request
+ * takes. Nothing can come back before that, and a turn stopped halfway starts
+ * over from the first byte with the next message.
+ */
+export function stallAutoStopMs(
+  key: string,
+  session: Pick<SessionState, "compaction"> | undefined,
+  minutes: number,
+): number {
+  const compaction = session?.compaction ? COMPACTION_QUIET_MS : 0;
+  const largeMb = Math.ceil((largeRequestOf(key) ?? 0) / (1024 * 1024));
+  return minutes * 60_000 + compaction + largeMb * LARGE_REQUEST_MS_PER_MB;
 }
 
 /** Runs the watchdog stopped, with the notice it posted. A stopped process

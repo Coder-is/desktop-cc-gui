@@ -368,7 +368,9 @@ function MetaRow({
     return null;
   }
   return (
-    <div className="flex items-center gap-1.5 text-caption-1-regular text-text-tertiary tabular-nums">
+    // Short of room, entries move to the next line whole instead of each
+    // being squeezed into a narrow column.
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 pt-0.5 text-caption-1-regular text-text-tertiary tabular-nums">
       {showTimer && (
         <ElapsedTimer
           startedAt={startedAt}
@@ -420,18 +422,20 @@ export function AgentThinking({
     <div
       role="status"
       className={cx(
-        "flex items-center gap-2.5",
+        "flex items-start gap-2.5",
         !animated && "bui-agent-thinking-static",
         className,
       )}
       style={{ color, "--bui-agent-thinking-tone": color } as CSSProperties}
     >
-      <VariantIndicator variant={variant} animated={animated} />
-      <span
-        aria-label={label}
-        className={cx("text-body-medium", shimmer && animated && "bui-agent-thinking-label")}
-      >
-        {label}
+      <span className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
+        <VariantIndicator variant={variant} animated={animated} />
+        <span
+          aria-label={label}
+          className={cx("text-body-medium", shimmer && animated && "bui-agent-thinking-label")}
+        >
+          {label}
+        </span>
       </span>
       <MetaRow
         showTimer={showTimer}

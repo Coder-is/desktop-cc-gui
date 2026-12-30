@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { ipc, type NetworkCheckResult } from "@/lib/ipc";
+import { formatFileSize } from "@/utils/image-meta";
 import { parseDraftSessionKey } from "./persistence";
 
 /**
@@ -105,10 +106,14 @@ export interface NetworkFinding {
 }
 
 /** What a finished check says, in the user's words: always about the request
- *  address; the proxy only as the route, or as the reason when it is down. */
+ *  address; the proxy only as the route, or as the reason when it is down.
+ *  Reachable says nothing about the turn itself — the check sends next to
+ *  nothing — so for a turn that sends a lot (`largeRequest`, in bytes) that is
+ *  named instead. */
 export function describeNetworkCheck(
   result: NetworkCheckResult | null,
   t: TFunction,
+  largeRequest: number | null = null,
 ): NetworkFinding {
   if (!result) {
     return { short: null, detail: t("chat.netCheckIncomplete") };
@@ -120,14 +125,19 @@ export function describeNetworkCheck(
   const via = proxy ? t("chat.netCheckVia", { proxy }) : "";
   const params = { target, proxy, detail, source, via };
   switch (result.outcome) {
-    case "ok":
+    case "ok": {
+      const size = largeRequest === null ? "" : formatFileSize(largeRequest);
+      const note = size ? t("chat.netCheckOkLarge", { size }) : t("chat.netCheckOkSmall");
       return {
-        short: t("chat.netCheckOkShort", params),
+        short: size
+          ? t("chat.netCheckOkShortLarge", { target, size })
+          : t("chat.netCheckOkShort", params),
         detail:
           result.status === null
-            ? t("chat.netCheckOkSocks", { ...params, ms: result.elapsedMs ?? 0 })
-            : t("chat.netCheckOk", { ...params, status: result.status, ms: result.elapsedMs ?? 0 }),
+            ? t("chat.netCheckOkSocks", { ...params, note, ms: result.elapsedMs ?? 0 })
+            : t("chat.netCheckOk", { ...params, note, status: result.status, ms: result.elapsedMs ?? 0 }),
       };
+    }
     case "unknown_target":
       return { short: null, detail: t("chat.netCheckUnknownTarget") };
     case "proxy_unreachable":

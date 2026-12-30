@@ -56,6 +56,19 @@ describe("AgentLimitsCard", () => {
     });
   }
 
+  it("shows how large the next request is, in the warning colour once that slows replies down", async () => {
+    const row = () => container.querySelector<HTMLElement>("[data-testid='request-size']");
+    await renderCard();
+    expect(row()).toBeNull();
+    const requestSize = { label: "每次请求大小", value: "2.4 MB / 32.0 MB", hint: "整个重传", warning: false };
+    await renderCard({ requestSize });
+    expect(row()?.textContent).toBe("每次请求大小2.4 MB / 32.0 MB");
+    expect(row()?.title).toBe("整个重传");
+    expect(row()?.lastElementChild?.className).toContain("text-text-tertiary");
+    await renderCard({ requestSize: { ...requestSize, value: "28.1 MB / 32.0 MB", warning: true } });
+    expect(row()?.lastElementChild?.className).toContain("text-text-warning-primary");
+  });
+
   it("renders compact and refresh action buttons when callbacks provided", async () => {
     const onCompact = vi.fn();
     const onRefresh = vi.fn();

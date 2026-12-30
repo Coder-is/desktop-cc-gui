@@ -6,6 +6,7 @@ pub(crate) mod edit;
 mod extract;
 pub(crate) mod images;
 pub mod reader;
+pub mod request_size;
 pub mod scanner;
 pub mod search;
 

@@ -3,11 +3,13 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { MetaItem } from "@/components/application/agent-thinking/agent-thinking";
 import { RATE_WINDOW_MS, readLiveOutput } from "../store/live-output";
+import { largeRequestOf } from "../request-size";
 import { useChatStore } from "../store";
 import {
   getStallAutoStopMinutes,
   readStall,
   STALL_WARN_MS,
+  stallAutoStopMs,
   type StallReading,
 } from "../store/stall-watch";
 import {
@@ -35,12 +37,16 @@ export interface LiveOutputLabel {
 export interface StallContext {
   /** The session's stall reading; null while its clock is paused. */
   reading: StallReading | null;
-  /** Auto-stop setting in minutes; 0 = never. */
-  autoStopMinutes: number;
+  /** Quiet time after which the turn stops by itself; null = never. */
+  autoStopMs: number | null;
   /** The OS reports no network connection (`navigator.onLine === false`). */
   offline: boolean;
   /** 网络检查 of this quiet spell, once the watchdog started one. */
   network?: StallNetworkCheck;
+  /** Bytes of the session's next request when it is large. */
+  largeRequest?: number | null;
+  /** When the compaction that runs began. */
+  compactingSince?: number | null;
 }
 
 /** Whole seconds: "12s", "2m5s", "1h3m" (the elapsed timer's units). */
@@ -59,7 +65,8 @@ function formatQuiet(ms: number): string {
  * turn's start), nothing within the first second of quiet. When the run has
  * waited on the model past `STALL_WARN_MS` (`stall`, see stall-watch.ts) the
  * quiet readout turns into a warning that names the likely cause, with the
- * auto-stop countdown in its hint.
+ * auto-stop countdown in its hint. A compaction is expected to be quiet: until
+ * it looks stalled, only how long it has been running.
  */
 export function describeLiveOutput(
   sessionKey: string,
@@ -69,8 +76,9 @@ export function describeLiveOutput(
   stall: StallContext | null = null,
 ): LiveOutputLabel | null {
   const live = readLiveOutput(sessionKey, now);
+  const compactingSince = stall?.compactingSince ?? null;
   const rate = live.tokensPerSecond === null ? 0 : Math.round(live.tokensPerSecond);
-  if (rate > 0) {
+  if (rate > 0 && compactingSince === null) {
     return {
       text: t("chat.metaSpeed", { rate }),
       hint: t("chat.metaSpeedHint", { seconds: RATE_WINDOW_MS / 1000 }),
@@ -79,9 +87,9 @@ export function describeLiveOutput(
   const reading = stall?.reading;
   if (stall && reading && reading.quietMs >= STALL_WARN_MS) {
     const duration = formatQuiet(reading.quietMs);
-    const stopInMs = stall.autoStopMinutes * 60_000 - reading.quietMs;
     const network = stall.network;
-    const finding = network?.status === "done" ? describeNetworkCheck(network.result, t) : null;
+    const finding =
+      network?.status === "done" ? describeNetworkCheck(network.result, t, stall.largeRequest) : null;
     let text: string;
     if (stall.offline) text = t("chat.metaStalledOffline", { duration });
     else if (network?.status === "checking") text = t("chat.metaStalledChecking", { duration });
@@ -90,13 +98,21 @@ export function describeLiveOutput(
     const hint = [
       t("chat.metaStalledHint"),
       finding ? t("chat.metaStalledNetwork", { finding: finding.detail }) : "",
-      stall.autoStopMinutes > 0
-        ? t("chat.metaStalledAutoStop", { remaining: formatQuiet(Math.max(0, stopInMs)) })
-        : "",
+      stall.autoStopMs === null
+        ? ""
+        : t("chat.metaStalledAutoStop", {
+            remaining: formatQuiet(Math.max(0, stall.autoStopMs - reading.quietMs)),
+          }),
     ]
       .filter(Boolean)
       .join("\n");
     return { text, hint, tone: "warning", recheck: network?.status === "done" };
+  }
+  if (compactingSince !== null) {
+    return {
+      text: t("chat.metaDuration", { duration: formatQuiet(Math.max(0, now - compactingSince)) }),
+      hint: t("chat.metaCompactingHint"),
+    };
   }
   // A stall reading already restarts after pauses (a card answered); without
   // one (paused now, or no context) count from the last report.
@@ -110,12 +126,16 @@ export function describeLiveOutput(
 
 /** The stall context of session `key` right now, read from the store. */
 function currentStall(key: string, now: number): StallContext {
-  const reading = readStall(key, useChatStore.getState().bySession[key], now);
+  const session = useChatStore.getState().bySession[key];
+  const reading = readStall(key, session, now);
+  const minutes = getStallAutoStopMinutes();
   return {
     reading,
-    autoStopMinutes: getStallAutoStopMinutes(),
+    autoStopMs: minutes > 0 ? stallAutoStopMs(key, session, minutes) : null,
     offline: typeof navigator !== "undefined" && navigator.onLine === false,
     network: reading ? networkCheckFor(key, reading.since) : undefined,
+    largeRequest: largeRequestOf(key),
+    compactingSince: session?.compaction?.startedAt ?? null,
   };
 }
 
@@ -135,15 +155,19 @@ function recheckNetwork(key: string) {
  * words change; stops while paused (hidden keep-alive tab) or while the
  * window is hidden. Stopping a stalled turn is not its job: the app-level
  * watchdog (stall-watchdog.ts) does that, visible or not.
+ *
+ * `alone`: nothing stands before it, so it goes without the "·".
  */
 export function LiveOutputMeter({
   sessionKey,
   turnStartedAt,
   paused = false,
+  alone = false,
 }: {
   sessionKey: string;
   turnStartedAt: number | null;
   paused?: boolean;
+  alone?: boolean;
 }) {
   const { t } = useTranslation();
   const [label, setLabel] = useState(() => {
@@ -189,8 +213,8 @@ export function LiveOutputMeter({
   }, [sessionKey, turnStartedAt, paused, t]);
 
   if (!label) return null;
-  return (
-    <MetaItem>
+  const readout = (
+    <>
       <span
         title={label.hint}
         className={label.tone === "warning" ? "text-text-warning-primary" : undefined}
@@ -206,11 +230,16 @@ export function LiveOutputMeter({
             const now = Date.now();
             setLabel(describeLiveOutput(sessionKey, turnStartedAt, now, t, currentStall(sessionKey, now)));
           }}
-          className="cursor-pointer rounded px-1 text-text-secondary underline-offset-2 hover:text-text-primary hover:underline"
+          className="ml-1 cursor-pointer rounded px-1 whitespace-nowrap text-text-secondary underline-offset-2 hover:text-text-primary hover:underline"
         >
           {t("chat.netCheckRecheck")}
         </button>
       )}
-    </MetaItem>
+    </>
   );
+  if (alone) return readout;
+  // The warning is a sentence with a button: it takes the line below, so the
+  // short entries keep their place and nothing moves when it appears.
+  if (label.tone === "warning") return <div className="order-last basis-full">{readout}</div>;
+  return <MetaItem>{readout}</MetaItem>;
 }

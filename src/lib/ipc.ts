@@ -181,6 +181,14 @@ export interface SessionPage {
   latestUsage?: unknown;
 }
 
+/** What the next request of a conversation weighs (history/request_size.rs). */
+export interface RequestSize {
+  bytes: number;
+  images: number;
+  /** The images' share of `bytes`. */
+  imageBytes: number;
+}
+
 /** Complete native source, or an editable native-record view for database CLIs. */
 export interface SessionFileDocument {
   path: string;
@@ -2091,6 +2099,10 @@ export const ipc = {
    *  bounded thumbnail is generated once and cached by the backend. */
   loadSessionImage: (reference: string, full?: boolean) =>
     invoke<string>("load_session_image", { reference, full }),
+  /** How much of the conversation the next request carries, read from the
+   *  session file; null for engines it cannot be read for. */
+  sessionRequestSize: (engine: string, sessionId: string) =>
+    invoke<RequestSize | null>("session_request_size", { engine, sessionId }),
   /** Full-text search over message bodies (⌘L palette). FTS5 trigram when
    *  every token is ≥3 chars, exact AND-substring LIKE otherwise. */
   searchMessages: (

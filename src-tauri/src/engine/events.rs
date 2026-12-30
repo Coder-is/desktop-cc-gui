@@ -115,9 +115,10 @@ pub enum EngineEvent {
         status: String,
     },
     /// Context compaction started/ended (omp `auto_compaction_start/end`,
-    /// forwarded by rpc-ui). Not terminal: the turn keeps running after the
-    /// summary swap. The UI shows a live "compacting" indicator; `reason`
-    /// carries the CLI's trigger label when it reports one.
+    /// forwarded by rpc-ui; claude `system/status`). Not terminal: the turn
+    /// keeps running after the summary swap. The UI shows a live "compacting"
+    /// indicator; `reason` carries the CLI's trigger label when it reports one.
+    /// `active` may be sent again while it runs: the summary has grown.
     Compaction {
         active: bool,
         reason: Option<String>,

@@ -2082,10 +2082,12 @@ function clearRetry(key: string, deps: EngineEventDeps) {
   }
 }
 
-/** Engine-reported compaction progress (omp rpc-ui `auto_compaction_*`):
- *  automatic mid-turn summarization, surfaced as the tail indicator's label
- *  swap. `active: false` clears only an automatic flag — a manual compact
- *  turn owns its flag until the turn settles. */
+/** Engine-reported compaction progress (omp rpc-ui `auto_compaction_*`, claude
+ *  `system/status`): automatic mid-turn summarization, surfaced as the tail
+ *  indicator's label swap. `active: true` again means that the summary keeps
+ *  growing, which matters to the quiet clock alone. `active: false` clears only
+ *  an automatic flag — a manual compact turn owns its flag until the turn
+ *  settles. */
 function onCompaction(event: ChatEngineEvent, key: string, deps: EngineEventDeps) {
   const data = (event.data ?? {}) as { active?: unknown };
   if (data.active === true) {

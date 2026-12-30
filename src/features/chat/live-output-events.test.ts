@@ -8,6 +8,7 @@ import {
 } from "./store/engine-events";
 import { readLiveOutput, resetLiveOutput } from "./store/live-output";
 import { sessionKey } from "./store/persistence";
+import { readStall } from "./store/stall-watch";
 import { EMPTY_SESSION, runRouting } from "./store/stream";
 
 vi.mock("@/lib/ipc", () => ({
@@ -90,6 +91,20 @@ describe("live output of a turn writing a file", () => {
     expect(live.tokensPerSecond).toBeCloseTo(1040, 5);
     // Size only: no text, no args, the tool row untouched.
     expect(session().messages).toBe(rowsBefore);
+  });
+
+  it("keeps the clock of a compaction whose summary keeps growing", () => {
+    deliverAt(T0 + 1000, [ev("compaction", { active: true, reason: null })]);
+    for (const minute of [1, 2, 3, 4, 5, 6]) {
+      deliverAt(T0 + minute * 60_000, [ev("compaction", { active: true, reason: null })]);
+    }
+    // Six minutes in and still at it: neither restarted nor stalled.
+    expect(session().compaction).toEqual({ automatic: true, startedAt: T0 + 1000 });
+    expect(readStall(KEY, session(), T0 + 380_000)).toBeNull();
+    // Five minutes without any more of it is another matter.
+    expect(readStall(KEY, session(), T0 + 660_000)).toEqual({ since: T0 + 360_000, quietMs: 300_000 });
+    deliverAt(T0 + 661_000, [ev("compaction", { active: false, reason: null })]);
+    expect(session().compaction).toBeNull();
   });
 
   it("counts streamed text and reasoning, and every report restarts the quiet clock", () => {

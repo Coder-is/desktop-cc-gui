@@ -88,6 +88,7 @@ import { botById } from "@/features/bots/bot-store";
 import { assembleBotPrompt, builtInBotShell } from "@/features/bots/bot-prompt";
 import { appendCommittedRows, insertUserRow } from "./session-utils";
 import { rememberStallStop } from "./stall-watch";
+import { refreshRequestSize } from "../request-size";
 import { forgetNextPrompt } from "../next-prompt";
 import {
   prepareSessionContributions,
@@ -111,7 +112,7 @@ import { emitSessionActivated } from "@/features/plugins/runtime/events";
 import { sessionSelection } from "./selection";
 import type { RuntimeSwitchEvent } from "@ccgui/plugin-sdk";
 import type { ChatStore } from "./types";
-import type { QueuedMessage } from "./stream";
+import type { QueuedMessage, SessionState } from "./stream";
 import {
   buildHandoffContext,
   buildHandoffTranscript,
@@ -1486,13 +1487,12 @@ export function createMessagingActions(
       // (and the done/end handlers) clear it. The engine's own mid-turn
       // compaction events are the only producer of automatic: true, and they
       // must not take ownership of this flag. `trigger` records who asked.
-      patchSession(set, targetKey, {
-        compaction: {
-          automatic: false,
-          startedAt: Date.now(),
-          trigger: options?.trigger ?? "manual",
-        },
-      });
+      const mine: SessionState["compaction"] = {
+        automatic: false,
+        startedAt: Date.now(),
+        trigger: options?.trigger ?? "manual",
+      };
+      patchSession(set, targetKey, { compaction: mine });
 
       // Track the compaction turn completion so callers (and UI) can await it.
       let cleanup: (() => void) | undefined;
@@ -1514,6 +1514,9 @@ export function createMessagingActions(
           );
           if (isStreaming) {
             started = true;
+            // From here on the turn's own end settles it, however long it
+            // takes: 47 of 162 real compactions needed more than two minutes.
+            if (timeoutId) clearTimeout(timeoutId);
           } else if (started) {
             done();
           }
@@ -1525,6 +1528,7 @@ export function createMessagingActions(
           resolve();
         };
 
+        // Only for a run that never starts: nothing would end the wait.
         timeoutId = setTimeout(done, 120_000);
         cleanup = () => {
           if (timeoutId) clearTimeout(timeoutId);
@@ -1557,10 +1561,9 @@ export function createMessagingActions(
           )
         : targetKey;
       await get().refreshSessionUsage(finalKey);
-      // The settle paths clear the flag as well; this covers the subscription
-      // timing out while the run keeps streaming in the background — the
-      // indicator then belongs to that turn, not to compaction.
-      if (get().bySession[targetKey]?.compaction?.automatic === false) {
+      // The settle paths clear the flag as well; this covers a run that never
+      // started. Only our own: the next compaction may be running by now.
+      if (get().bySession[targetKey]?.compaction === mine) {
         patchSession(set, targetKey, { compaction: null });
       }
     },
@@ -1632,6 +1635,9 @@ export function createMessagingActions(
         }
       } catch (error) {
         console.error("Failed to refresh session usage:", error);
+      } finally {
+        // Last, so the engine has had the most time to write the turn down.
+        void refreshRequestSize(targetKey);
       }
     },
   };
