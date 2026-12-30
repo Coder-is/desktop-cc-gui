@@ -478,6 +478,7 @@ mod tests {
             prompt: "say hello".to_string(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: Some("hy4-preview".to_string()),
             effort: Some("high".to_string()),

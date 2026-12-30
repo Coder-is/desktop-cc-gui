@@ -45,9 +45,14 @@ fn build_app(
     let app = tauri::test::mock_builder()
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
+    // Wired like the app; keeps nothing until a test opens it.
+    let processes = Arc::new(ProcessRegistry::default());
+    let journal = Arc::clone(processes.unfinished());
     let state = AppState {
         db: Arc::new(Db::open_at(&home.join("app.db")).unwrap()),
-        sink: EventSink::new(Arc::new(app.handle().clone())),
+        sink: EventSink::observed(Arc::new(app.handle().clone()), move |event| {
+            journal.observe(event)
+        }),
         terminal_sink: EventSink::with_name(
             Arc::new(app.handle().clone()),
             ccgui_next_lib::terminal::TERMINAL_OUTPUT_EVENT,
@@ -61,7 +66,7 @@ fn build_app(
             ccgui_next_lib::event_sink::MISSION_AGENT_EVENT_NAME,
         ),
         terminals: ccgui_next_lib::terminal::TerminalRegistry::default(),
-        processes: Arc::new(ProcessRegistry::default()),
+        processes,
         emitters: ccgui_next_lib::event_sink::BroadcastEmit::new(Arc::new(app.handle().clone())),
         web: ccgui_next_lib::web::WebAccessState::default(),
         relay: ccgui_next_lib::relay::RelayState::default(),
@@ -114,6 +119,7 @@ async fn send_message_streams_events_end_to_end() {
         None,
         "hi".to_string(),
         Vec::new(),
+        None,
         None,
         None,
         None,
@@ -248,6 +254,7 @@ sleep 60
         None,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -294,6 +301,299 @@ sleep 60
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
+
+/// Quitting kills the engines, and what that cut off is on offer after the
+/// next start; a turn that finished or that the user stopped is not.
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_turn_cut_off_by_quitting_is_offered_after_the_next_start() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let home = temp_home("cut-off");
+    let bin_dir = home.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    // Finishes or hangs mid-turn, as the prompt says.
+    let script = r#"#!/bin/sh
+read -r line
+case "$line" in
+  *finish*) id=fake-finished ;;
+  *halt*) id=fake-stopped ;;
+  *) id=fake-cut-off ;;
+esac
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$id"
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}}'
+if [ "$id" = fake-finished ]; then
+  echo '{"type":"result","subtype":"success","session_id":"fake-finished"}'
+  exit 0
+fi
+sleep 60
+"#;
+    let path = bin_dir.join("claude");
+    std::fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()));
+    let workspace = home.join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = workspace.to_string_lossy().to_string();
+    let file = home.join("unfinished-turns.json");
+    let _ = std::fs::remove_file(&file);
+
+    async fn send(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        workspace: &str,
+        session: Option<&str>,
+        prompt: &str,
+    ) {
+        engine::send_message(
+            app.state::<AppState>(),
+            "claude".to_string(),
+            workspace.to_string(),
+            session.map(str::to_string),
+            prompt.to_string(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    // What a start of the app finds.
+    let offered = || {
+        let next = Arc::new(engine::unfinished::Journal::default());
+        next.open(file.clone());
+        let turns = next.cut_off();
+        turns.into_iter().map(|turn| (turn.engine, turn.session_id)).collect::<Vec<_>>()
+    };
+    let cut_off = vec![("claude".to_string(), "fake-cut-off".to_string())];
+
+    let (app, events) = build_app(&home);
+    app.state::<AppState>().processes.unfinished().open(file.clone());
+    for prompt in ["finish", "halt", "keep going"] {
+        send(&app, &workspace, None, prompt).await;
+    }
+    let seen = |kind: &str, session: &str| {
+        events.lock().unwrap().iter().any(|e| e["kind"] == kind && e["sessionId"] == session)
+    };
+    eventually(|| {
+        (seen("done", "fake-finished")
+            && seen("delta", "fake-stopped")
+            && seen("delta", "fake-cut-off"))
+        .then_some(())
+    })
+    .await
+    .expect("one turn finishes, two are under way");
+    engine::interrupt_session(app.state::<AppState>(), "fake-stopped".to_string()).await.unwrap();
+    eventually(|| (offered() == cut_off).then_some(()))
+        .await
+        .expect("on disk while it still runs: a crash gives no notice");
+    app.state::<AppState>().processes.kill_all();
+    // Long enough for the killed engine's end to come through.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(offered(), cut_off);
+
+    let (app, _events) = build_app(&home);
+    app.state::<AppState>().processes.unfinished().open(file.clone());
+    let listed = engine::unfinished::unfinished_turns(app.state::<AppState>()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    send(&app, &workspace, Some("fake-cut-off"), "go on, then finish").await;
+    let listed = engine::unfinished::unfinished_turns(app.state::<AppState>()).await.unwrap();
+    assert!(listed.is_empty(), "the conversation went on");
+    eventually(|| offered().is_empty().then_some(())).await.expect("and that is on disk too");
+    app.state::<AppState>().processes.kill_all();
+}
+
+/// A Claude that stays after its result until its stdin closes, like the real
+/// one. What the prompt says decides what it does with the wait.
+#[cfg(unix)]
+fn write_guessing_claude(dir: &std::path::Path, offers: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = --help ]; then
+  echo '  --print  Print and exit'
+  FLAG
+  exit 0
+fi
+echo "$*" >> "$here/launched"
+read -r line
+echo '{"type":"system","subtype":"init","session_id":"fake-guess"}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}}'
+echo '{"type":"result","subtype":"success","session_id":"fake-guess"}'
+case "$line" in
+  *stubborn*) echo 'a notice' >&2; exec sleep 60 ;;
+  *quiet*) ;;
+  *) sleep 0.2; echo '{"type":"prompt_suggestion","suggestion":" \"now step 2\"","session_id":"fake-guess"}' ;;
+esac
+while read -r more; do echo "$more" >> "$here/told"; done
+echo left >> "$here/told"
+"#
+    .replace("FLAG", if offers { "echo '  --prompt-suggestions  Guess'" } else { ":" });
+    let path = dir.join("claude");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// 设置 → 通用 → 行为 → 猜你的下一句, on for one test.
+#[cfg(unix)]
+struct Guessing;
+#[cfg(unix)]
+impl Guessing {
+    fn on() -> Self {
+        engine::next_prompt::set_enabled(true);
+        Self
+    }
+}
+#[cfg(unix)]
+impl Drop for Guessing {
+    fn drop(&mut self) {
+        engine::next_prompt::set_enabled(false);
+    }
+}
+
+#[cfg(unix)]
+struct GuessStage {
+    app: tauri::App<tauri::test::MockRuntime>,
+    events: Arc<Mutex<Vec<Value>>>,
+    bin_dir: std::path::PathBuf,
+    workspace: String,
+}
+
+#[cfg(unix)]
+impl GuessStage {
+    fn new(tag: &str, offers: bool) -> Self {
+        let home = temp_home(tag);
+        let bin_dir = home.join("bin");
+        let workspace = home.join("ws");
+        for dir in [&bin_dir, &workspace] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for left in ["launched", "told"] {
+            let _ = std::fs::remove_file(bin_dir.join(left));
+        }
+        write_guessing_claude(&bin_dir, offers);
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()));
+        let (app, events) = build_app(&home);
+        Self { app, events, bin_dir, workspace: workspace.to_string_lossy().to_string() }
+    }
+
+    async fn send(&self, session: Option<&str>, prompt: &str) -> String {
+        let sent = engine::send_message(
+            self.app.state::<AppState>(),
+            "claude".to_string(),
+            self.workspace.clone(),
+            session.map(str::to_string),
+            prompt.to_string(),
+            Vec::new(),
+            None,
+            None, None, None, None, None, None, None, None, None, None,
+        )
+        .await
+        .unwrap();
+        sent.run_id
+    }
+
+    fn noted(&self, file: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.bin_dir.join(file)).unwrap_or_default();
+        text.lines().map(str::to_string).collect()
+    }
+
+    fn kinds(&self, run: &str) -> Vec<String> {
+        let events = self.events.lock().unwrap();
+        let of_run = events.iter().filter(|event| event["runId"] == run);
+        of_run.map(|event| event["kind"].as_str().unwrap().to_string()).collect()
+    }
+
+    async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        eventually(|| done(self).then_some(())).await.unwrap_or_else(|| panic!("never: {what}"));
+    }
+
+    fn idle(&self) -> bool {
+        self.app.state::<AppState>().processes.0.lock().unwrap().is_empty()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn the_next_prompt_is_guessed_after_the_turn() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let stage = GuessStage::new("guess", true);
+    let run = stage.send(None, "step 1").await;
+    stage.until("the process leaves with its turn", GuessStage::idle).await;
+    assert!(!stage.kinds(&run).contains(&"next_prompt".to_string()), "off by default");
+    assert!(!stage.noted("launched")[0].contains("--prompt-suggestions"));
+
+    let _on = Guessing::on();
+    let run = stage.send(Some("fake-guess"), "step 1").await;
+    stage.until("a guess", |stage| stage.kinds(&run).last().is_some_and(|kind| kind == "next_prompt")).await;
+    let kinds = stage.kinds(&run);
+    assert_eq!(kinds[kinds.len() - 2], "done", "the turn is over before the guess: {kinds:?}");
+    let events = stage.events.lock().unwrap().clone();
+    let guess = events.iter().rfind(|event| event["kind"] == "next_prompt").unwrap();
+    assert_eq!(guess["data"]["text"], "now step 2");
+    assert_eq!(guess["sessionId"], "fake-guess");
+    assert!(stage.noted("launched")[1].contains("--prompt-suggestions"));
+    stage.until("the process leaves with its guess", GuessStage::idle).await;
+}
+
+/// Two processes on one conversation would both write its transcript.
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_new_message_does_not_wait_for_the_guess() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let stage = GuessStage::new("guess-overtaken", true);
+    let _on = Guessing::on();
+    for (prompt, limit) in [("quiet", 1.0), ("stubborn", 4.0)] {
+        let first = stage.send(Some("fake-guess"), prompt).await;
+        let over = |stage: &GuessStage| stage.kinds(&first).last().is_some_and(|kind| kind == "done");
+        stage.until("the turn is over", over).await;
+        assert!(!stage.idle(), "{prompt}: it stays for its guess");
+        let processes = Arc::clone(&stage.app.state::<AppState>().processes);
+        assert_eq!(processes.active_run_count(), 0, "{prompt}: which is no turn");
+        let started = std::time::Instant::now();
+        let second = stage.send(Some("fake-guess"), "step 2").await;
+        assert!(!processes.0.lock().unwrap().contains_key(&first), "{prompt}: gone before the next one starts");
+        assert!(started.elapsed().as_secs_f64() < limit, "{prompt}: {:?}", started.elapsed());
+        stage.until("the next turn's guess", |stage| {
+            stage.kinds(&second).last().is_some_and(|kind| kind == "next_prompt")
+        })
+        .await;
+        // Ended by us, so neither its exit code nor its stderr is news.
+        assert_eq!(stage.kinds(&first).last().unwrap(), "done", "{prompt}");
+        stage.until("free again", GuessStage::idle).await;
+    }
+    let told = stage.noted("told");
+    assert!(told[0].contains(r#""subtype":"interrupt""#), "{told:?}");
+    assert_eq!(told[1], "left", "and it left by itself");
+}
+
+/// An unknown flag would keep Claude from starting at all.
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_older_claude_is_not_asked_to_guess() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let stage = GuessStage::new("guess-older", false);
+    let _on = Guessing::on();
+    let run = stage.send(None, "quiet").await;
+    stage.until("the process leaves with its turn", GuessStage::idle).await;
+    assert_eq!(stage.kinds(&run).last().unwrap(), "done");
+    assert!(!stage.noted("launched")[0].contains("--prompt-suggestions"));
 }
 
 /// The JS side invokes with camelCase args (`workspacePath`, `sessionId`,
@@ -431,6 +731,7 @@ echo '{"type":"agent_end"}'
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -528,6 +829,7 @@ async fn codebuddy_question_round(
         None,
         None,
         None,
+        None,
         Some("auto".into()),
         None,
         Some(run_id.clone()),
@@ -618,6 +920,7 @@ echo '{"type":"result","subtype":"success","session_id":"fake-approval","permiss
         None,
         "check permissions".into(),
         Vec::new(),
+        None,
         None,
         None,
         None,
@@ -878,6 +1181,7 @@ async fn start_approval_run(
         None,
         None,
         None,
+        None,
         Some(permission.into()),
         None,
         None,
@@ -1115,7 +1419,7 @@ echo '{"method":"turn/completed","params":{"threadId":"fake-codex","turn":{"id":
     let (app, events) = build_app(&home);
     let result = engine::send_message(
         app.state(), "codex".into(), workspace.to_string_lossy().into(),
-        None, "check".into(), Vec::new(), None, None, None, None,
+        None, "check".into(), Vec::new(), None, None, None, None, None,
         Some("manual".into()), None, None, None, None, None,
     ).await.unwrap();
     let request = |item: &str| {

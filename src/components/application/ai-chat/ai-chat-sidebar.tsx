@@ -33,6 +33,7 @@ import { formatShortcutLabelOrNull } from "@/features/shortcuts/shortcuts";
 import { useShortcutsStore } from "@/features/shortcuts/store";
 import FolderPlus from "lucide-react/dist/esm/icons/folder-plus";
 import Globe from "lucide-react/dist/esm/icons/globe";
+import MessageCircleWarning from "lucide-react/dist/esm/icons/message-circle-warning";
 import SquarePen from "lucide-react/dist/esm/icons/square-pen";
 import { cx } from "@/utils/cx";
 
@@ -58,6 +59,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   onThreadSelect,
   onNewSessionInWorkspace,
   onNewSession,
+  onNextAttention,
   onNewBrowser,
   onOpenPlugins,
   onOpenMission,
@@ -131,6 +133,8 @@ export const AiChatSidebar = memo(function AiChatSidebar({
   onRemoveGroup?: (groupId: string) => void;
   /** 新建会话 nav entry: start a new chat in the current workspace. */
   onNewSession?: () => void;
+  /** Search palette action: go to the next chat that waits for the user. */
+  onNextAttention?: () => void;
   /** 新建浏览器 nav entry (desktop only): open a browser tab. */
   onNewBrowser?: () => void;
   /** 插件 nav entry: open the native plugin hub center tab. */
@@ -173,6 +177,15 @@ export const AiChatSidebar = memo(function AiChatSidebar({
         run: onNewSession,
       });
     }
+    if (onNextAttention) {
+      out.push({
+        id: "quick:nextAttention",
+        label: t("shortcuts.actions.nextAttention"),
+        icon: MessageCircleWarning,
+        shortcut: binding("nextAttention"),
+        run: onNextAttention,
+      });
+    }
     if (onAddWorkspace) {
       out.push({ id: "quick:addWorkspace", label: t("chat.addWorkspace"), icon: FolderPlus, run: onAddWorkspace });
     }
@@ -180,7 +193,7 @@ export const AiChatSidebar = memo(function AiChatSidebar({
       out.push({ id: "quick:newBrowser", label: t("chat.newBrowser"), icon: Globe, run: onNewBrowser });
     }
     return out;
-  }, [onNewSession, onAddWorkspace, onNewBrowser, shortcutValues, t]);
+  }, [onNewSession, onNextAttention, onAddWorkspace, onNewBrowser, shortcutValues, t]);
   const { collapsedGroups, toggleGroup } = useCollapsedGroups();
   // Worktree 子行也进展开集/搜索面板的数据源：跟着父行扁平化。
   const allRepos = useMemo(() => {

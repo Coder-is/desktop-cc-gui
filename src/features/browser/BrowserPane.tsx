@@ -3,6 +3,7 @@ import ArrowRight from "lucide-react/dist/esm/icons/arrow-right";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import Globe from "lucide-react/dist/esm/icons/globe";
 import RotateCw from "lucide-react/dist/esm/icons/rotate-cw";
+import SquareMousePointer from "lucide-react/dist/esm/icons/square-mouse-pointer";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionFeedbackIcon, useActionFeedback } from "@/components/base/action-feedback";
@@ -13,6 +14,9 @@ import { onZoomChange, readZoomPct } from "@/lib/zoom";
 import { useBrowserStore, type BrowserTab } from "./store";
 import { normalizeAddress } from "./address";
 import { useBrowserOccluded } from "./occlusion";
+import { usePageNotes, useTabNotes } from "./page-notes";
+import { PageNotes } from "./PageNotes";
+import { usePagePicker } from "./use-page-picker";
 import {
   browserCurrentUrl,
   browserGoBack,
@@ -159,6 +163,28 @@ function useWebviewSync(
   }, [id, active, onUrlChange]);
 }
 
+/** Esc ends picking also while the keyboard is still in the app: right after
+ *  the click on the button nobody has clicked the page yet. */
+function useEscapeEndsPicking(tabId: string, paneRef: React.RefObject<HTMLDivElement | null>) {
+  const { picking } = useTabNotes(tabId);
+  useEffect(() => {
+    if (!picking) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      const target = event.target as Element | null;
+      // Another field's Esc (the chat composer's, a menu's) is not ours, and
+      // in the note field it only drops the note.
+      if (target !== document.body && !paneRef.current?.contains(target)) return;
+      if (target?.tagName === "TEXTAREA") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      usePageNotes.getState().stop(tabId);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [picking, tabId, paneRef]);
+}
+
 /** One browser tab: toolbar chrome + the placeholder rect the native
  * webview paints over. Stays mounted while the tab is open; `active`
  * controls both visibility and the webview's show/hide. `onUrlChange`
@@ -177,6 +203,7 @@ export function BrowserPane({
   const storeSetUrl = useBrowserStore((s) => s.setUrl);
   const setUrl = onUrlChange ?? storeSetUrl;
   const placeholderRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState(tab.url);
   const [addressFocused, setAddressFocused] = useState(false);
   // Same spin → check feedback as the app's other refresh actions.
@@ -184,6 +211,9 @@ export function BrowserPane({
   const reloading = reloadAction.feedback === "running";
 
   useWebviewSync(tab.id, tab.url, active, placeholderRef, setUrl);
+  usePagePicker(tab.id, active);
+  useEscapeEndsPicking(tab.id, paneRef);
+  const { picking } = useTabNotes(tab.id);
 
   // Follow external URL changes (nav events, polling) unless the user is
   // mid-edit in the address bar.
@@ -209,7 +239,7 @@ export function BrowserPane({
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={paneRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-separator-border px-3">
         <button
           type="button"
@@ -270,6 +300,23 @@ export function BrowserPane({
         />
         <button
           type="button"
+          aria-label={t("browser.notes.toggle")}
+          title={t("browser.notes.toggleHint")}
+          aria-pressed={picking}
+          onClick={() => {
+            const { start, stop } = usePageNotes.getState();
+            if (picking) stop(tab.id);
+            else start(tab.id);
+          }}
+          className={cx(
+            TOOL_BUTTON,
+            picking && "bg-background-secondary-hover text-foreground-icon-primary ring-1 ring-border-button-active",
+          )}
+        >
+          <SquareMousePointer className="size-4" aria-hidden />
+        </button>
+        <button
+          type="button"
           aria-label={t("browser.openExternal")}
           title={t("browser.openExternal")}
           onClick={() => openExternal(tab.url)}
@@ -280,6 +327,7 @@ export function BrowserPane({
       </div>
       {/* The native webview paints exactly over this rect. */}
       <div ref={placeholderRef} className="min-h-0 min-w-0 flex-1 bg-background-primary-default" />
+      <PageNotes tabId={tab.id} />
     </div>
   );
 }

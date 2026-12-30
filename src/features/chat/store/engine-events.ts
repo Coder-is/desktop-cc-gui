@@ -24,6 +24,10 @@ import { migrateSessionLink, persistSessionLinks } from "./session-links";
 import { moveComposerState } from "./attachments";
 import { migrateAutoCompactSettings } from "../auto-compact-context";
 import { migrateAgentBrowser } from "@/features/browser/agent-browser";
+import { applyBackgroundTasks } from "../background-tasks";
+import { conversationWentOn } from "../unfinished-turns";
+import { applyCodexGoal, goalErrorText, goalRunEnded, moveGoalForm } from "../codex-goal";
+import { applyNextPrompt, forgetOutdatedPrompt } from "../next-prompt";
 import {
   EMPTY_SESSION,
   appendToolMessages,
@@ -516,6 +520,8 @@ export interface EngineEventDeps {
   get: () => ChatStore;
   /** After a turn ends, send the oldest queued message for that session. */
   drainQueue: (key: string) => void;
+  /** A goal goes on with its next round: hand it the queued messages. */
+  deliverToGoal?: (key: string) => void;
   /** Flag a finished background session for the sidebar's unseen dot. */
   markUnseenIfBackground: (key: string) => void;
   /** Insert/bump a freshly created session in the sidebar list cache. */
@@ -1076,6 +1082,7 @@ function onSession(
   void reapOrphanedRuns(deps.set, routeRun(event.runId, newKey));
   // Unflushed stream chunks sit under the pre-migration key; move them too.
   migratePendingStream(fromKey, newKey);
+  if (fromKey !== newKey) moveGoalForm(fromKey, newKey);
   // A delta-only engine reports no native id from the send, so a remembered
   // session contribution still sits under the pending scope. Rekey it onto the
   // native id exactly like the session state (the workspace resolved above is
@@ -1300,6 +1307,7 @@ export function settleOrphanedRuns(
   if (orphaned.length === 0) return;
   for (const [runId, key] of orphaned) {
     dropRunUsage(runId);
+    goalRunEnded(runId);
     // An orphaned run is exactly the case where done/error never arrive
     // (engine hung or died), so settle its plugin lifecycle here: flush any
     // buffered partial frame back to visible text like onError does, and
@@ -1536,7 +1544,7 @@ function localizedEngineError(message: string): string {
   if (message === "CCGUI_QODER_MODEL_ID_UNSUPPORTED") {
     return i18n.t("chat.qoderModelIdUnsupported");
   }
-  return message;
+  return goalErrorText(message) ?? message;
 }
 
 /**
@@ -1894,6 +1902,22 @@ function updateLiveMessages(
     if (!next) return {};
     return { bySession: { ...s.bySession, [key]: { ...cur, messages: next } } };
   });
+}
+
+/** What a goal says in its next round is a message of its own, as history shows
+ *  it: without this the two would run into each other in one row. */
+function endGoalRound(event: ChatEngineEvent, key: string, deps: EngineEventDeps) {
+  const held = flushInternalFrameDelta(event.runId);
+  if (held) {
+    bufferStreamPart(
+      key,
+      "delta",
+      held,
+      stampedModel(deps, event.engine, key),
+      stampedEffort(deps, event.engine, key),
+    );
+  }
+  updateLiveMessages(deps, key, event, (messages) => messages);
 }
 
 const PLAN_STATUSES: readonly PlanReviewStatus[] = [
@@ -2306,6 +2330,31 @@ export function handleEngineEvents(
     )) {
       flushTools();
     }
+    // Not part of any turn: the list outlives `done` and Stop, and an update
+    // must never mark an idle session as running.
+    if (event.kind === "background_tasks") {
+      applyBackgroundTasks(event);
+      continue;
+    }
+    // Nor is this: a goal also changes while nothing runs, and its state after
+    // the turn arrives behind the turn's own error.
+    if (event.kind === "goal") {
+      const goesOn = applyCodexGoal(event);
+      if (goesOn) {
+        endGoalRound(event, goesOn, deps);
+        deps.deliverToGoal?.(goesOn);
+      }
+      continue;
+    }
+    // It is about what follows the turn. Too late once that has begun.
+    if (event.kind === "next_prompt") {
+      const key = sessionKey(event.engine, event.sessionId, "");
+      if (!deps.get().streamingByKey[key]) applyNextPrompt(event);
+      continue;
+    }
+    if (event.kind === "done" || event.kind === "error") goalRunEnded(event.runId);
+    conversationWentOn(event.engine, event.sessionId);
+    forgetOutdatedPrompt(event);
     // Plans outlive their run's terminal event: expire_parked_plans settles
     // parked approvals after done/error at teardown (either order for a
     // kill), so plan events must reach the switch even then.

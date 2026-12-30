@@ -4,7 +4,13 @@ import type {
   SessionMeta,
   WorkspaceGroup,
 } from "@/lib/ipc";
-import { EMPTY_SESSION, type SessionState } from "./stream";
+import {
+  EMPTY_SESSION,
+  applyStreamParts,
+  drainPending,
+  settleLiveRows,
+  type SessionState,
+} from "./stream";
 import { sessionKey } from "./persistence";
 import type { ChatStore } from "./types";
 
@@ -81,6 +87,34 @@ export function preserveUnscannedSessions(
     return !scanned.has(key) && bySession[key];
   });
   return missing.length === 0 ? refreshed : [...refreshed, ...missing];
+}
+
+/** A user row in the middle of a turn that goes on (a goal in progress): what
+ *  was streamed so far belongs above it, what follows starts below it. */
+export function insertUserRow(
+  set: (fn: (s: ChatStore) => Partial<ChatStore>) => void,
+  key: string,
+  text: string,
+  images: string[] = [],
+) {
+  const pending = drainPending(key);
+  set((s) => {
+    const prev = s.bySession[key] ?? EMPTY_SESSION;
+    const messages = settleLiveRows(
+      pending
+        ? applyStreamParts(prev.messages, pending.parts, pending.model, pending.effort)
+        : prev.messages,
+    );
+    return { bySession: { ...s.bySession, [key]: { ...prev, messages } } };
+  });
+  appendCommittedRows(set, key, [
+    {
+      role: "user",
+      text,
+      ts: new Date().toISOString(),
+      images: images.length ? [...images] : undefined,
+    },
+  ]);
 }
 
 /** Append committed timeline rows, assigning seq after the session's last

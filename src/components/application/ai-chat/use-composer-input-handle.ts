@@ -1,6 +1,7 @@
 import { useEffect, type MutableRefObject, type RefObject } from "react";
 import {
   extractText,
+  insertQuote,
   insertTextAtCaret,
   setCaretOffset,
 } from "@/components/application/ai-chat/file-tags";
@@ -34,6 +35,13 @@ export function useComposerInputHandle({
         const el = editableRef.current;
         if (!el) return;
         insertTextAtCaret(el, text);
+        emitChange();
+        syncTags();
+      },
+      insertQuote: (quote) => {
+        const el = editableRef.current;
+        if (!el) return;
+        insertQuote(el, quote);
         emitChange();
         syncTags();
       },

@@ -395,6 +395,32 @@ const INJECTED_LEADING_TAGS: &[&str] = &[
     "recommended_plugins",
 ];
 
+/// One leading `<codex_internal_context source="…">` block: how the
+/// conversation shows it, and the text after it.
+///
+/// Codex keeps notes about a conversation's goal as user turns. The user's own
+/// changes (`user_goal`) read as the command that makes them, like every slash
+/// command here; the prompts Codex gives itself to go on, one per turn, are
+/// not shown. Shapes recorded from 0.180.0.
+fn codex_internal_context(text: &str) -> Option<(Option<String>, &str)> {
+    let (source, rest) = text
+        .strip_prefix("<codex_internal_context source=\"")?
+        .split_once("\">")?;
+    let (note, rest) = rest.split_once("</codex_internal_context>")?;
+    let shown = (source == "user_goal").then(|| {
+        let find = |label: &str| note.lines().find_map(|line| line.trim().strip_prefix(label));
+        match find("User set the goal: ") {
+            // Codex leaves a long objective out of the note.
+            Some(objective) => Some(match serde_json::from_str::<String>(objective) {
+                Ok(objective) => format!("/goal {objective}"),
+                Err(_) => "/goal …".to_string(),
+            }),
+            None => find("User set goal status: \"active\"").map(|_| "/goal resume".to_string()),
+        }
+    });
+    Some((shown.flatten(), rest.trim_start()))
+}
+
 /// Clean a user turn down to the typed body: drop leading injected blocks
 /// (codex instructions / environment / skills), then unwrap the Grok-style
 /// `<user_query>` envelope. Noise-only turns come back empty.
@@ -403,8 +429,13 @@ pub(crate) fn clean_user_turn(text: &str) -> String {
     if let Some(display) = slash_command_display(rest) {
         return display;
     }
+    let mut goal = None;
     loop {
         let prev_len = rest.len();
+        if let Some((shown, after)) = codex_internal_context(rest) {
+            goal = shown.or(goal);
+            rest = after;
+        }
         // The `# AGENTS.md instructions` heading precedes the `<INSTRUCTIONS>`
         // block; drop it only when that block actually follows.
         if let Some(after) = rest.strip_prefix("# AGENTS.md instructions") {
@@ -432,7 +463,10 @@ pub(crate) fn clean_user_turn(text: &str) -> String {
             break;
         }
     }
-    unwrap_user_turn(rest)
+    match goal {
+        Some(command) if rest.is_empty() => command,
+        _ => unwrap_user_turn(rest),
+    }
 }
 
 fn strip_title_noise(text: &str) -> String {
@@ -653,6 +687,53 @@ mod tests {
         let text =
             "<recommended_plugins>Here is a list of plugins…</recommended_plugins>\n继续定位一下";
         assert_eq!(clean_user_turn(text), "继续定位一下");
+    }
+
+    /// The notes a goal leaves in a Codex transcript, one user turn each.
+    #[test]
+    fn clean_shows_a_goal_as_the_command_that_set_it() {
+        let note = |body: &str| {
+            clean_user_turn(&format!(
+                "<codex_internal_context source=\"user_goal\">\n{body}\n</codex_internal_context>"
+            ))
+        };
+        let active = "User set goal status: \"active\".";
+        assert_eq!(
+            note(&format!("User set the goal: \"make \\\"all\\\" tests\\npass\"\n{active}")),
+            "/goal make \"all\" tests\npass"
+        );
+        // An edit while it runs, and one while it does not.
+        assert_eq!(note("User set the goal: \"改成蓝色\""), "/goal 改成蓝色");
+        assert_eq!(
+            note("User set the goal: \"x\"\nUser set goal status: \"paused\"."),
+            "/goal x"
+        );
+        assert_eq!(
+            note(&format!(
+                "User set the goal: [objective omitted; exceeds the evidence limit].\n{active}"
+            )),
+            "/goal …"
+        );
+        assert_eq!(note(active), "/goal resume");
+        assert_eq!(note("User set goal status: \"paused\"."), "");
+        assert_eq!(note("User cleared the goal."), "");
+        // What Codex tells itself at the start of every turn.
+        let own = "<codex_internal_context source=\"goal\">\nContinue working toward the active \
+                   thread goal.\n\n<goal_objective>\nUser set the goal: \"x\"\n</goal_objective>\n\
+                   </codex_internal_context>";
+        assert_eq!(clean_user_turn(own), "");
+        // Several notes in one turn, and words after them.
+        let set = format!(
+            "<codex_internal_context source=\"user_goal\">\nUser set the goal: \"x\"\n{active}\n\
+             </codex_internal_context>"
+        );
+        assert_eq!(clean_user_turn(&format!("{set}\n{own}")), "/goal x");
+        assert_eq!(clean_user_turn(&format!("{own}\nand use blue")), "and use blue");
+        // Only a whole block at the start is one.
+        let cut = "<codex_internal_context source=\"goal\">\nContinue";
+        assert_eq!(clean_user_turn(cut), cut);
+        let quoted = "what is <codex_internal_context source=\"goal\">x</codex_internal_context>?";
+        assert_eq!(clean_user_turn(quoted), quoted);
     }
 
     #[test]

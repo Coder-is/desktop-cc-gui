@@ -47,8 +47,13 @@
 //! the user reviews, and [`run_plan_decision`] later re-attaches, re-fetches
 //! the final plan item to prove it is unchanged, and atomically starts one
 //! execution (`mode:"default"`) or follow-up planning turn.
+//!
+//! Goals: a run may cover many turns, which Codex starts by itself (see
+//! [`goal`]).
 
 mod approvals;
+mod goal;
+mod guess;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,7 +70,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::time::{timeout, Instant};
 
+use super::background_tasks::{RunningCommands, Stopper};
 use super::codex_approval;
+use super::codex_goal::Goal;
 use super::codex_read_only;
 use super::images;
 use super::qoder_session::{
@@ -79,6 +86,8 @@ use super::{
     ChildEntry, Engine, EngineEvent, LineRead, SendRequest, TurnCore, TurnState, VirtualRunGuard,
     MAX_LINE_BYTES,
 };
+
+pub(super) use goal::change_idle_goal;
 
 /// Terminal marker for a kill-interrupted turn. The driver swallows it (the
 /// killed flag already said why) and lets the turn settle as an interruption,
@@ -115,6 +124,9 @@ enum Expect<'a> {
     Reply(&'a str),
     /// No reply — the turn's own terminal notification ends this pump.
     Turn,
+    /// The turn an active goal starts by itself. Also met when the goal stops
+    /// being active, and at the deadline: the caller looks at the view.
+    NextTurn,
 }
 
 /// How the pump should treat one decoded line.
@@ -139,7 +151,8 @@ struct TurnView {
     /// it would print the answer twice. Same for reasoning.
     streamed_message: Option<String>,
     streamed_reasoning: Option<String>,
-    /// Turn id from the `turn/start` reply — the handle `turn/interrupt` needs.
+    /// Turn id from the `turn/start` reply or the `turn/started` report — the
+    /// handle `turn/interrupt` needs. None once that turn is over.
     turn_id: Option<String>,
     /// The thread this run drives, set once `thread/start`/`thread/resume`
     /// answers. Sub-agents the turn spawns are threads of their own on the
@@ -156,6 +169,15 @@ struct TurnView {
     /// Last `thread/tokenUsage/updated` payload, folded into this turn's Done:
     /// the terminal notification itself carries no usage.
     last_usage: Option<Value>,
+    /// Commands of this turn that have not ended; the ones the model went on
+    /// without are listed (and can be stopped) in the UI.
+    commands: RunningCommands,
+    /// The thread's goal, which decides whether another turn follows.
+    goal: goal::Watch,
+    /// Guess the next prompt when the run is over (see [`guess`]), which
+    /// follows on from this turn.
+    guess_next: bool,
+    last_turn: Option<String>,
     exit_unconfirmed: bool,
     isolated_home: Option<std::path::PathBuf>,
     /// This run is a human-approved planning turn (`permission == "plan"`):
@@ -223,6 +245,25 @@ impl AppServer {
         Ok(id.to_string())
     }
 
+    /// One request and its answer, in a process that runs no turn.
+    async fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let key = self.request(method, params).await?;
+        loop {
+            let line = match read_line_capped(&mut self.stdout, &mut self.line_buf).await {
+                Ok(LineRead::Line(line)) => line,
+                Ok(_) => return Err(format!("{method}: the codex app-server closed stdout")),
+                Err(error) => return Err(format!("{method}: reading codex stdout: {error}")),
+            };
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            let answers = value.get("id").and_then(jsonrpc_id_key).as_deref() == Some(key.as_str());
+            if answers && value.get("method").is_none() {
+                return reply_result(&value);
+            }
+        }
+    }
+
     /// Read until this pump's expectation is met.
     ///
     /// `Ok(Some(result))` is the awaited reply; `Ok(None)` means the turn ended
@@ -242,12 +283,28 @@ impl AppServer {
         (core, state, view): (&TurnCore, &mut TurnState, &mut TurnView),
     ) -> Result<Option<Value>, String> {
         let mut interrupted = false;
+        let mut settle_by: Option<Instant> = None;
         let mut deadline: Option<Instant> = deadline.into();
         loop {
+            if matches!(expect, Expect::NextTurn)
+                && (view.turn_id.is_some() || !view.goal.is_active())
+            {
+                return Ok(None);
+            }
             if killed.load(Ordering::SeqCst) {
                 // Stop accepting decisions immediately, even while waiting for
                 // the interrupt acknowledgement. Settle expires the cards.
                 view.approvals.take();
+                // An active goal answers an interruption with its next turn,
+                // so it is paused first.
+                if let Some(pause) = view.goal.stop_request(view.thread_id.as_deref()) {
+                    self.request("thread/goal/set", pause).await?;
+                }
+                if interrupt.is_some() || view.goal.is_stopping() {
+                    let by = *settle_by
+                        .get_or_insert_with(|| Instant::now() + INTERRUPT_SETTLE_TIMEOUT);
+                    deadline = Some(deadline.map_or(by, |until| until.min(by)));
+                }
                 match interrupt {
                     // Ask the CLI to stop the turn itself: its `interrupted`
                     // completion is what lets it persist the rollout before the
@@ -259,8 +316,6 @@ impl AppServer {
                     // completion, not on the acknowledgement.
                     Some((thread_id, turn_id)) if !interrupted => {
                         interrupted = true;
-                        let settle_by = Instant::now() + INTERRUPT_SETTLE_TIMEOUT;
-                        deadline = Some(deadline.map_or(settle_by, |until| until.min(settle_by)));
                         self.request(
                             "turn/interrupt",
                             json!({ "threadId": thread_id, "turnId": turn_id }),
@@ -269,6 +324,9 @@ impl AppServer {
                     }
                     // Already asked: read on until the window closes.
                     Some(_) => {}
+                    // Between two turns of a goal: read on until the pause is
+                    // confirmed, or a turn that was quicker shows up.
+                    None if view.goal.is_stopping() => {}
                     // Nothing to interrupt, so there is no turn left to settle.
                     // The answer command still needs the registry entry, so
                     // this returns rather than tearing the child down here.
@@ -279,11 +337,13 @@ impl AppServer {
             // is honored within KILL_POLL rather than at the next line.
             let remaining = deadline.map(|until| until.saturating_duration_since(Instant::now()));
             if remaining == Some(Duration::ZERO) {
-                return Err(if interrupted {
-                    CANCELLED.to_string()
-                } else {
-                    format!("{label} timed out")
-                });
+                if settle_by.is_some() {
+                    return Err(CANCELLED.to_string());
+                }
+                if matches!(expect, Expect::NextTurn) {
+                    return Ok(None);
+                }
+                return Err(format!("{label} timed out"));
             }
             let read = timeout(
                 remaining.map_or(KILL_POLL, |remaining| remaining.min(KILL_POLL)),
@@ -351,19 +411,7 @@ impl AppServer {
                     let _ = route(core, state, view, &value);
                     continue;
                 }
-                if let Some(error) = value.get("error") {
-                    // Label-free so `terminal_message` surfaces the CLI's own
-                    // words instead of this driver's.
-                    return Err(format!(
-                        "rpc:{}:{}",
-                        error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                        error
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("codex reported an error"),
-                    ));
-                }
-                return Ok(Some(value.get("result").cloned().unwrap_or(Value::Null)));
+                return reply_result(&value).map(Some);
             }
             match route(core, state, view, &value) {
                 Handled::Ended => return Ok(None),
@@ -377,6 +425,22 @@ impl AppServer {
     }
 }
 
+/// What a reply says. An error is label-free so `terminal_message` surfaces the
+/// CLI's own words instead of this driver's.
+fn reply_result(reply: &Value) -> Result<Value, String> {
+    let Some(error) = reply.get("error") else {
+        return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
+    };
+    Err(format!(
+        "rpc:{}:{}",
+        error.get("code").and_then(Value::as_i64).unwrap_or(0),
+        error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("codex reported an error"),
+    ))
+}
+
 /// Classify and project one decoded frame.
 fn route(core: &TurnCore, state: &mut TurnState, view: &mut TurnView, value: &Value) -> Handled {
     let Some(method) = value.get("method").and_then(Value::as_str) else {
@@ -385,11 +449,8 @@ fn route(core: &TurnCore, state: &mut TurnState, view: &mut TurnView, value: &Va
                 let message = error
                     .get("message")
                     .and_then(Value::as_str)
-                    .unwrap_or("Codex rejected the question answer");
-                Err(format!(
-                    "Codex did not accept the question answer: {}",
-                    super::reader::redact_secrets(message)
-                ))
+                    .unwrap_or("Codex rejected the request");
+                Err(super::reader::redact_secrets(message))
             } else {
                 Ok(value.get("result").cloned().unwrap_or(Value::Null))
             };
@@ -535,9 +596,23 @@ fn handle_notification(
         "item/started" | "item/completed" => {
             if let Some(item) = params.get("item") {
                 let thread_id = params.get("threadId").and_then(Value::as_str);
+                view.goal.item(item, method == "item/completed");
                 handle_item(core, state, view, item, method == "item/completed", thread_id);
             }
         }
+        // A goal's turns are never asked for, so this names them.
+        "turn/started" => {
+            if view.turn_id.is_none() {
+                view.turn_id = non_blank(params.pointer("/turn/id")).map(str::to_owned);
+            }
+            view.goal.turn_started();
+        }
+        "thread/goal/updated" => {
+            if let Some(goal) = params.get("goal").and_then(Goal::from_codex) {
+                goal::reported(core, state, view, Some(goal));
+            }
+        }
+        "thread/goal/cleared" => goal::reported(core, state, view, None),
         // Plan body streaming (EXPERIMENTAL): draft preview only. The schema
         // warns the concatenated deltas need not match the completed plan
         // item, so the review text below comes from the item, never from
@@ -565,6 +640,7 @@ fn handle_notification(
         // statuses), not the proposed plan body: it must never trigger a
         // review, and it has no timeline row of its own.
         "thread/tokenUsage/updated" => {
+            view.commands.response_ended();
             if let Some(usage) = params.get("tokenUsage") {
                 if let Some(payload) = usage_payload(usage, params.get("modelContextWindow")) {
                     view.last_usage = Some(payload);
@@ -609,7 +685,8 @@ fn handle_notification(
                 .and_then(|turn| turn.pointer("/error/message"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if failed || !message.is_empty() {
+            let failed = failed || !message.is_empty();
+            if failed {
                 core.dispatch_event(
                     state,
                     EngineEvent::Error(if message.is_empty() {
@@ -619,6 +696,8 @@ fn handle_notification(
                     }),
                 );
             }
+            view.last_turn = non_blank(params.pointer("/turn/id")).map(str::to_owned);
+            goal::turn_ended(core, state, view, failed);
             return Handled::Ended;
         }
         // 帮我批准: Codex's review subagent is deciding whether an action the
@@ -679,6 +758,17 @@ fn project_auto_review(
     }
 }
 
+fn publish_background(core: &TurnCore, state: &mut TurnState, view: &TurnView) {
+    // Stopping one needs the thread; before it is known nothing can run in it.
+    if let Some(thread_id) = view.thread_id.clone() {
+        core.publish_background(
+            state,
+            Stopper::Codex { thread_id },
+            view.commands.background(),
+        );
+    }
+}
+
 /// Project one item lifecycle event. Tool work opens a row on start (the
 /// app-server reports the command up front, unlike exec) and the same row is
 /// patched with its result on completion; assistant and reasoning text comes
@@ -696,6 +786,18 @@ fn handle_item(
         return;
     };
     let item_id = item.get("id").and_then(Value::as_str);
+    let background_changed = if !completed {
+        let changed = view.commands.model_went_on();
+        if kind == "commandExecution" {
+            view.commands.started(item);
+        }
+        changed
+    } else {
+        kind == "commandExecution" && item_id.is_some_and(|id| view.commands.ended(id))
+    };
+    if background_changed {
+        publish_background(core, state, view);
+    }
     // 非命令类完成态工具结果统一过一遍失败标记（见 [`settled_item_result`]）。
     let settled = |keys: &[&str]| settled_item_result(item, pick(item, keys));
     match kind {
@@ -2088,9 +2190,11 @@ pub(super) async fn run_app_server_turn(
     built: BuiltCommand,
     killed: Arc<AtomicBool>,
     virtual_pid: u32,
+    guess_next: bool,
 ) {
     let mut state = TurnState::new(req.session_id.clone());
     let mut view = TurnView::default();
+    view.guess_next = guess_next;
     view.plan_mode = req.permission.as_deref() == Some("plan");
     view.workspace = req.workspace.to_string_lossy().into_owned();
     // Plan decisions (`run_plan_decision`) skip it: their start is synchronous
@@ -2106,7 +2210,7 @@ pub(super) async fn run_app_server_turn(
     settle(
         &core,
         &mut state,
-        &view,
+        &mut view,
         result,
         &killed,
         virtual_pid,
@@ -2115,19 +2219,17 @@ pub(super) async fn run_app_server_turn(
     .await;
 }
 
-/// Shared settle for every virtual app-server run (ordinary turns and plan
-/// decision turns): parked questions die with the turn, parked plan reviews
-/// expire with it (a no-op for codex — next_turn never parks — kept as the
-/// host-driver contract the sibling drivers follow), then the turn reports
-/// either the engine's error or its own Done.
-async fn settle(
+/// The end of a run as the UI sees it: parked questions die with the turn,
+/// parked plan reviews expire with it (a no-op for codex — next_turn never
+/// parks — kept as the host-driver contract the sibling drivers follow), then
+/// the turn reports either the engine's error or its own Done. Once: a run that
+/// stays for a guess reports before it, and finds nothing left to say here.
+fn report(
     core: &TurnCore,
     state: &mut TurnState,
-    view: &TurnView,
+    view: &mut TurnView,
     result: Result<(), String>,
-    killed: &Arc<AtomicBool>,
-    virtual_pid: u32,
-    preassigned_session_id: Option<String>,
+    killed: &AtomicBool,
 ) {
     // Pending questions die with the turn: settle their cards BEFORE any
     // terminal dispatch, or the monotonic saw_done/saw_error guard in
@@ -2139,7 +2241,11 @@ async fn settle(
         core.dispatch_event(state, EngineEvent::QuestionSettled { request_id });
     }
     super::reader::expire_parked_plans(core, state, &core.run_id);
+    // The app-server is torn down with the turn, and the commands it still had
+    // running with it.
+    core.registry.release_background(&core.run_id);
     core.registry.settle_pending_rpc_replies(&core.run_id);
+    goal::settle(core, state, view);
     // A killed turn is not an error: it was interrupted on purpose, and the
     // marker below only exists to end this pump.
     if let Err(error) = result {
@@ -2158,6 +2264,20 @@ async fn settle(
         let session_id = state.native_session_id.clone();
         core.dispatch_event(state, EngineEvent::Done { session_id, usage });
     }
+}
+
+/// Shared settle for every virtual app-server run (ordinary turns and plan
+/// decision turns), once its process is gone.
+async fn settle(
+    core: &TurnCore,
+    state: &mut TurnState,
+    view: &mut TurnView,
+    result: Result<(), String>,
+    killed: &Arc<AtomicBool>,
+    virtual_pid: u32,
+    preassigned_session_id: Option<String>,
+) {
+    report(core, state, view, result, killed);
     core.registry.remove_if_pid(&core.run_id, virtual_pid);
     // Clean up both the native session id (if the CLI reported one) and the
     // preassigned session id (if we resumed an existing conversation). A
@@ -2222,6 +2342,9 @@ async fn drive(
     let result =
         handshake_and_turn(&mut spawned.server, core, state, view, req, killed, decision).await;
     view.approvals.take();
+    if view.guess_next && result.is_ok() {
+        guess::ask(&mut spawned.server, killed, (core, state, view)).await;
+    }
     teardown(&mut spawned.child).await;
     view.exit_unconfirmed = !matches!(spawned.child.try_wait(), Ok(Some(_)));
     match result {
@@ -2252,9 +2375,10 @@ async fn handshake_and_turn(
     )
     .await?
     else {
-        return Ok(());
+        return goal::keep_going(server, killed, (core, state, view)).await;
     };
-    pump_turn_to_end(server, core, state, view, &started, killed).await
+    pump_turn_to_end(server, core, state, view, &started, killed).await?;
+    goal::keep_going(server, killed, (core, state, view)).await
 }
 
 /// A turn whose `turn/start` the server has acknowledged.
@@ -2314,8 +2438,9 @@ async fn handshake_and_start(
         && req.permission.as_deref() == Some("manual")
         && !req.native_compact
         && decision.is_none();
-    // Experimental fields include the command's additional permissions.
-    let experimental = manual
+    // Experimental fields include the command's additional permissions, and a
+    // chat may stop one background command (`thread/backgroundTerminals/*`).
+    let experimental = core.sink.is_chat()
         || req.session_id.is_some()
         || codex_read_only::requested(req)
         || decision.is_some()
@@ -2388,6 +2513,7 @@ async fn handshake_and_start(
         )
         .await?;
     }
+    goal::before_open(server, req, killed, (core, state, view)).await?;
     // Resuming re-attaches the conversation the app already holds; starting
     // opens a new one. Both restate the run's sandbox and approval routing:
     // changing mode on a resumed thread must not inherit the previous turn's.
@@ -2537,6 +2663,28 @@ async fn handshake_and_start(
             thread_id,
             turn_id: None,
         }));
+    }
+    if let Some(run) = &req.goal {
+        let mut settings = json!({});
+        if !user_sets_reasoning_summary(&super::codex_home()) {
+            settings["summary"] = json!(DEFAULT_REASONING_SUMMARY);
+        }
+        // Goals do not run in the plan mode an earlier planning turn may have
+        // left behind.
+        if let Some(model) = req
+            .model
+            .as_deref()
+            .or(thread_model.as_deref())
+            .filter(|m| !m.trim().is_empty())
+        {
+            settings["collaborationMode"] = collaboration_mode(
+                "default",
+                model,
+                req.effort.as_deref().or(reported_effort.as_deref()),
+            );
+        }
+        let projection = (core, state, view);
+        return goal::begin(server, req, run, &thread_id, settings, killed, projection).await;
     }
     // A decision turn may only start once the reviewed plan is proven live and
     // unchanged: re-fetch the final plan item from the thread and compare id +
@@ -2766,6 +2914,7 @@ pub(crate) async fn run_plan_decision(
         // 内部校验 spawn:不属于任何插件回合,没有可注入的贡献。
         prompt_contributions: Vec::new(),
         native_compact: false,
+        goal: None,
         images: Vec::new(),
         // Settings inherit the thread's reported model/effort instead.
         model: None,
@@ -2791,6 +2940,7 @@ pub(crate) async fn run_plan_decision(
     }
     super::codex_provider_env::apply(&mut built.command).await;
 
+    state.processes.end_guess(&thread_id).await;
     // Register like send_host_stream does: the entry routes interrupts and
     // question answers for the new run; the session alias lets the frontend
     // stop it by conversation id. Registration precedes the spawn so a Stop
@@ -2967,8 +3117,9 @@ async fn finish_decision_turn(
 ) {
     let _registry_guard =
         VirtualRunGuard::new(Arc::clone(&core.registry), core.run_id.clone(), virtual_pid);
-    let result = match started {
-        Some(started) => {
+    let result = async {
+        // None: the turn ended inside its own ack window.
+        if let Some(started) = started {
             pump_turn_to_end(
                 &mut spawned.server,
                 &core,
@@ -2977,18 +3128,18 @@ async fn finish_decision_turn(
                 &started,
                 &killed,
             )
-            .await
+            .await?;
         }
-        // The turn ended inside its own ack window.
-        None => Ok(()),
-    };
+        goal::keep_going(&mut spawned.server, &killed, (&core, &mut state, &mut view)).await
+    }
+    .await;
     teardown(&mut spawned.child).await;
     view.exit_unconfirmed = !matches!(spawned.child.try_wait(), Ok(Some(_)));
     let result = result.map_err(|error| terminal_message(error, &spawned.stderr_buf));
     settle(
         &core,
         &mut state,
-        &view,
+        &mut view,
         result,
         &killed,
         virtual_pid,
@@ -3027,7 +3178,7 @@ mod tests {
     use std::collections::HashMap;
 
     /// Test emitter collecting flushed event JSON for assertions.
-    struct CollectingEmitter(Mutex<Vec<String>>);
+    pub(super) struct CollectingEmitter(Mutex<Vec<String>>);
 
     impl Emit for CollectingEmitter {
         fn emit_json(&self, _name: &str, raw_json: &str) {
@@ -3037,7 +3188,7 @@ mod tests {
 
     /// A TurnCore with a registry entry under its run id (so question parking
     /// has somewhere to land) plus the collected flushes for assertions.
-    fn test_core() -> (TurnCore, Arc<ProcessRegistry>, Arc<CollectingEmitter>) {
+    pub(super) fn test_core() -> (TurnCore, Arc<ProcessRegistry>, Arc<CollectingEmitter>) {
         let emitter = Arc::new(CollectingEmitter(Mutex::new(Vec::new())));
         let registry = Arc::new(ProcessRegistry::default());
         registry.insert(
@@ -3065,7 +3216,7 @@ mod tests {
     }
 
     /// Flush the sink and return `(kind, data)` for every event emitted.
-    fn flushed(core: &TurnCore, emitter: &Arc<CollectingEmitter>) -> Vec<(String, Value)> {
+    pub(super) fn flushed(core: &TurnCore, emitter: &Arc<CollectingEmitter>) -> Vec<(String, Value)> {
         core.sink.flush();
         let mut out = Vec::new();
         for raw in emitter.0.lock().unwrap().iter() {
@@ -3115,6 +3266,7 @@ mod tests {
             prompt: "not sent".into(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: vec![],
             model: Some("probe".into()),
             effort: None,
@@ -3203,6 +3355,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: vec![],
             model: None,
             effort: None,
@@ -3233,6 +3386,7 @@ mod tests {
             built,
             killed,
             virtual_pid,
+            false,
         ));
         let child_pid = timeout(Duration::from_secs(3), async {
             loop {
@@ -3479,6 +3633,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,
@@ -3844,6 +3999,107 @@ mod tests {
         assert!(!broken, "an unreadable config falls back to requesting a summary");
     }
 
+    /// Item order captured from codex-cli 0.180. A command the model is still
+    /// waiting for never shows up; one it went on without does, can be stopped
+    /// by its process id, and leaves the list when it ends.
+    #[tokio::test]
+    async fn a_command_the_model_went_on_without_is_listed_until_it_ends() {
+        let (core, registry, emitter) = test_core();
+        let mut state = TurnState::new(None);
+        let mut view = TurnView {
+            thread_id: Some("t-1".to_string()),
+            ..TurnView::default()
+        };
+        let mut step = |method: &str, thread: &str, item: Value| {
+            route(
+                &core,
+                &mut state,
+                &mut view,
+                &json!({ "method": method, "params": { "threadId": thread, "item": item } }),
+            );
+        };
+        let command = |id: &str, process: &str, command: &str| {
+            json!({
+                "type": "commandExecution", "id": id, "processId": process,
+                "source": "unifiedExecStartup", "command": format!("powershell.exe -Command '{command}'"),
+                "commandActions": [{ "type": "unknown", "command": command }],
+                "startedAtMs": 1_798_511_765_362_i64,
+            })
+        };
+        let reasoning = json!({ "type": "reasoning", "id": "rs", "summary": [], "content": [] });
+
+        step("item/started", "t-1", command("i-1", "44134", "npm run dev"));
+        step("item/started", "t-1", command("i-2", "53975", "npm test"));
+        step("item/completed", "t-1", command("i-2", "53975", "npm test"));
+        assert!(registry.background_work().is_empty(), "both calls were waited for");
+        step("thread/tokenUsage/updated", "t-1", Value::Null);
+        // A sub-agent's thread says nothing about this one.
+        step("item/started", "t-2", reasoning.clone());
+        assert!(registry.background_work().is_empty());
+
+        step("item/started", "t-1", reasoning.clone());
+        let listed = registry.background_work();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].tasks.len(), 1);
+        assert_eq!(
+            registry.background_stopper("test-run", "44134"),
+            Some(Stopper::Codex { thread_id: "t-1".to_string() })
+        );
+        step("item/started", "t-1", reasoning);
+        step("item/completed", "t-1", command("i-1", "44134", "npm run dev"));
+        assert!(registry.background_work().is_empty());
+
+        let lists: Vec<Value> = flushed(&core, &emitter)
+            .into_iter()
+            .filter(|(kind, _)| kind == "background_tasks")
+            .map(|(_, data)| data)
+            .collect();
+        assert_eq!(
+            lists,
+            vec![
+                json!({ "tasks": [{
+                    "id": "44134", "kind": "command", "title": "",
+                    "command": "npm run dev", "startedAt": 1_798_511_765_362_i64,
+                }] }),
+                json!({ "tasks": [] }),
+            ],
+            "one report per change"
+        );
+    }
+
+    /// The app-server is torn down with the turn, so whatever it still had
+    /// running leaves the list with it.
+    #[tokio::test]
+    async fn a_settled_turn_leaves_no_background_command_listed() {
+        let (core, registry, emitter) = test_core();
+        let mut state = TurnState::new(Some("t-1".to_string()));
+        let mut view = TurnView::default();
+        core.publish_background(
+            &mut state,
+            Stopper::Codex { thread_id: "t-1".to_string() },
+            vec![super::super::background_tasks::BackgroundTask {
+                id: "44134".to_string(),
+                kind: super::super::background_tasks::BackgroundTaskKind::Command,
+                title: String::new(),
+                command: Some("npm run dev".to_string()),
+                started_at: 1,
+            }],
+        );
+        settle(
+            &core,
+            &mut state,
+            &mut view,
+            Ok(()),
+            &Arc::new(AtomicBool::new(false)),
+            4_000_000_099,
+            None,
+        )
+        .await;
+        assert!(registry.background_work().is_empty());
+        let kinds: Vec<String> = flushed(&core, &emitter).into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(kinds, ["background_tasks", "background_tasks", "done"]);
+    }
+
     #[test]
     fn resumed_threads_skip_full_history_hydration() {
         let (method, params) = thread_open_request(Some("thread-123"));
@@ -3864,8 +4120,10 @@ mod tests {
 const assert = require('node:assert/strict');
 const mode = process.argv[1];
 const expectedSummary = process.argv[2] === '-' ? undefined : process.argv[2];
-const resumed = mode !== 'new';
-const methods = ['initialize', resumed ? 'thread/resume' : 'thread/start'];
+const resumed = mode === 'resume' || mode === 'decision';
+// Reopening a conversation asks for its goal first: an active one would start
+// turns by itself (codex_app::goal).
+const methods = resumed ? ['initialize', 'thread/goal/get', 'thread/resume'] : ['initialize', 'thread/start'];
 if (mode === 'decision') methods.push('thread/turns/list');
 methods.push('turn/start');
 let step = 0;
@@ -3874,7 +4132,9 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   assert.equal(method, methods[step++]);
   let result;
   if (method === 'initialize') {
-    assert.equal(params.capabilities.experimentalApi, resumed);
+    // A chat always opts in (it can stop a background command); a plugin's
+    // turn only when its own request needs the experimental fields.
+    assert.equal(params.capabilities.experimentalApi, mode !== 'plugin');
     result = {};
   } else if (method === 'thread/resume' || method === 'thread/start') {
     assert.equal(params.approvalPolicy, 'never');
@@ -3883,6 +4143,9 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     assert.equal(params.threadId, resumed ? 'thread-123' : undefined);
     assert.equal(params.history, undefined);
     result = {thread: {id: 'thread-123', turns: []}, model: 'test-model', reasoningEffort: 'high'};
+  } else if (method === 'thread/goal/get') {
+    assert.equal(params.threadId, 'thread-123');
+    result = {goal: null};
   } else if (method === 'thread/turns/list') {
     assert.equal(params.threadId, 'thread-123');
     assert.equal(params.itemsView, 'full');
@@ -3915,7 +4178,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
         } else {
             DEFAULT_REASONING_SUMMARY
         };
-        for mode in ["new", "resume", "decision"] {
+        for mode in ["new", "plugin", "resume", "decision"] {
             let mut child = Command::new("node")
                 .args(["-e", peer, mode, expected_summary])
                 .stdin(Stdio::piped())
@@ -3926,11 +4189,12 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             let stdin = Arc::new(TokioMutex::new(child.stdin.take()));
             let mut server = AppServer::new(stdin, child.stdout.take().unwrap());
             let req = SendRequest {
-                session_id: (mode != "new").then(|| "thread-123".into()),
+                session_id: matches!(mode, "resume" | "decision").then(|| "thread-123".into()),
                 workspace: std::env::temp_dir(),
                 prompt: "Continue the conversation".into(),
                 prompt_contributions: Vec::new(),
                 native_compact: false,
+                goal: None,
                 images: Vec::new(),
                 model: None,
                 effort: None,
@@ -3950,7 +4214,13 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
                 native_plan_id: "plan-1".into(),
                 content_hash: plan_review::content_hash("# Plan"),
             });
-            let (core, _registry, _emitter) = test_core();
+            let (mut core, _registry, emitter) = test_core();
+            if mode == "plugin" {
+                core.sink = EventSink::with_name(
+                    emitter,
+                    crate::event_sink::PLUGIN_AGENT_EVENT_NAME,
+                );
+            }
             let result = handshake_and_start(
                 &mut server,
                 &core,
@@ -3980,6 +4250,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             prompt: "/compact".into(),
             prompt_contributions: Vec::new(),
             native_compact: true,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,
@@ -4004,13 +4275,15 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
         // the reported bug.
         let peer = r#"
 const assert = require('node:assert/strict');
-const methods = ['initialize', 'thread/resume', 'thread/compact/start'];
+const methods = ['initialize', 'thread/goal/get', 'thread/resume', 'thread/compact/start'];
 let step = 0;
 require('node:readline').createInterface({input: process.stdin}).on('line', line => {
   const {id, method, params} = JSON.parse(line);
   assert.equal(method, methods[step++], `unexpected method ${method}`);
   let result = {};
-  if (method === 'thread/resume') {
+  if (method === 'thread/goal/get') {
+    result = {goal: null};
+  } else if (method === 'thread/resume') {
     assert.equal(params.threadId, 'thread-123');
     result = {thread: {id: 'thread-123'}, model: 'test-model'};
   } else if (method === 'thread/compact/start') {
@@ -4726,6 +4999,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             append_system_prompt: None,
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,

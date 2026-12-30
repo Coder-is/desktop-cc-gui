@@ -60,6 +60,14 @@ import {
 } from "./engine-events";
 import { ASK_OTHER_OPTION, askLoops, beginAskSubmit, revertAskSubmit } from "./ask-loop";
 import { computerUseRefusalKey } from "../computer-use";
+import { GOAL_RESUME_TEXT } from "../internal-rows";
+import {
+  goalErrorText,
+  goalInProgress,
+  goalRanLast,
+  goalRefusal,
+  goalRunOf,
+} from "../codex-goal";
 import type { SendOptions } from "./types";
 import { patchPlanReview } from "./plan-review";
 import { effectivePermission } from "./permissions";
@@ -72,13 +80,15 @@ import {
   freezeSelectedBotBlock,
   getSelectedBot,
   migrateSelectedBot,
+  type SelectedBot,
 } from "@/features/bots/selected-bot";
 import { buildBotPromptBlock } from "@/features/bots/bot-block";
 import { engineSupportsMemory } from "@/features/bots/memory";
 import { botById } from "@/features/bots/bot-store";
 import { assembleBotPrompt, builtInBotShell } from "@/features/bots/bot-prompt";
-import { appendCommittedRows } from "./session-utils";
+import { appendCommittedRows, insertUserRow } from "./session-utils";
 import { rememberStallStop } from "./stall-watch";
+import { forgetNextPrompt } from "../next-prompt";
 import {
   prepareSessionContributions,
   sessionContributionScope,
@@ -101,6 +111,7 @@ import { emitSessionActivated } from "@/features/plugins/runtime/events";
 import { sessionSelection } from "./selection";
 import type { RuntimeSwitchEvent } from "@ccgui/plugin-sdk";
 import type { ChatStore } from "./types";
+import type { QueuedMessage } from "./stream";
 import {
   buildHandoffContext,
   buildHandoffTranscript,
@@ -198,6 +209,8 @@ export function createMessagingActions(
 > & {
   /** After a turn ends, send the oldest queued message for that session. */
   drainQueue: (key: string) => void;
+  /** Between two rounds of a goal: the queued messages go along. */
+  deliverToGoal: (key: string) => void;
   /** Flag a finished background session for the sidebar's unseen dot. */
   markUnseenIfBackground: (key: string) => void;
 } {
@@ -303,6 +316,59 @@ export function createMessagingActions(
     return buildHandoffContext(segments, { targetEngine: tab.engine, transcriptPath });
   }
 
+  /** Tools of the pinned bot this send can mount. 记忆工具每次发送都要重新挂载
+   *  （每次发送都是一个新进程）；冻结的只是提示词。能挂的条件：选中了自定义 Bot、
+   *  它开着记忆、这个引擎支持 MCP。 */
+  function memoryBotFor(tab: ActiveSession, selectedBot: SelectedBot | null) {
+    const pinnedBot = selectedBot ? botById(selectedBot.id) : null;
+    return pinnedBot !== null &&
+      pinnedBot.memory.enabled !== false &&
+      engineSupportsMemory(get().engines, tab.engine)
+      ? pinnedBot
+      : null;
+  }
+
+  /** Assemble the pinned bot's prompt for its first message here, and freeze
+   *  it. A bot that is gone is unpinned, and `error` says so. */
+  async function assembleBotBlock(
+    tab: ActiveSession,
+    selectedBot: SelectedBot,
+  ): Promise<{ block: string } | { error: string }> {
+    let block: string;
+    if (selectedBot.source === "builtIn") {
+      // Built-in picks store no prompt: resolve the current catalog prompt
+      // at send time. A since-disabled catalog entry fails the resolve —
+      // drop the stale pin, surface the session error banner, and still
+      // send the bare text.
+      try {
+        const resolved = await ipc.resolveEnabledBuiltInAgent(selectedBot.id);
+        block = buildBotBlock({
+          name: resolved.name,
+          icon: resolved.icon ?? undefined,
+          body: assembleBotPrompt({
+            bot: builtInBotShell(resolved.name, resolved.prompt),
+          }).text,
+        });
+      } catch {
+        clearSelectedBot(tab.workspacePath, tab.sessionId);
+        return { error: i18n.t("chat.agentUnavailable") };
+      }
+    } else {
+      const bot = botById(selectedBot.id);
+      if (!bot) {
+        // The bot was deleted between picking and sending. Say so instead
+        // of silently sending a bare prompt the user did not ask for.
+        clearSelectedBot(tab.workspacePath, tab.sessionId);
+        return { error: i18n.t("chat.botUnavailable") };
+      }
+      block = await buildBotPromptBlock(bot, {
+        memoryToolAvailable: memoryBotFor(tab, selectedBot) !== null,
+      });
+    }
+    freezeSelectedBotBlock(tab.workspacePath, tab.sessionId, block);
+    return { block };
+  }
+
   /**
    * Send a prompt to a specific tab. Unlike the public `send` action this is
    * not bound to the active session, so the queue can drain on a background
@@ -323,54 +389,24 @@ export function createMessagingActions(
     // The block is frozen on first send: the rest of this session reuses that
     // exact text, so editing the bot mid-conversation cannot change a prompt
     // the model has already been primed with (and the prefix cache holds).
+    //
+    // `/goal …` starts or continues a goal. That is a request to Codex, not a
+    // text, so whatever a message would have carried travels beside it.
+    const goal = options?.nativeCompact ? null : (options?.goal ?? goalRunOf(prompt, tab));
     const selectedBot = getSelectedBot(tab.workspacePath, tab.sessionId);
-    // 记忆工具每次发送都要重新挂载（每次发送都是一个新进程）；冻结的只是
-    // 提示词。能挂的条件：选中了自定义 Bot、它开着记忆、这个引擎支持 MCP。
-    const pinnedBot = selectedBot ? botById(selectedBot.id) : null;
-    const memoryToolAvailable =
-      pinnedBot !== null &&
-      pinnedBot.memory.enabled !== false &&
-      engineSupportsMemory(get().engines, tab.engine);
+    const memoryBot = memoryBotFor(tab, selectedBot);
     // Built-in resolve failures are re-flagged after the optimistic-turn
     // patch below (which resets `error` for the new turn).
     let agentResolveError: string | null = null;
-    if (selectedBot && !prompt.startsWith("/") && !hasAgentBlock(prompt)) {
-      if (selectedBot.block) {
-        prompt += `\n\n${selectedBot.block}`;
-      } else if (selectedBot.source === "builtIn") {
-        // Built-in picks store no prompt: resolve the current catalog prompt
-        // at send time. A since-disabled catalog entry fails the resolve —
-        // drop the stale pin, surface the session error banner, and still
-        // send the bare text.
-        try {
-          const resolved = await ipc.resolveEnabledBuiltInAgent(selectedBot.id);
-          const block = buildBotBlock({
-            name: resolved.name,
-            icon: resolved.icon ?? undefined,
-            body: assembleBotPrompt({
-              bot: builtInBotShell(resolved.name, resolved.prompt),
-            }).text,
-          });
-          freezeSelectedBotBlock(tab.workspacePath, tab.sessionId, block);
-          prompt += `\n\n${block}`;
-        } catch {
-          clearSelectedBot(tab.workspacePath, tab.sessionId);
-          agentResolveError = i18n.t("chat.agentUnavailable");
-        }
-      } else {
-        const bot = botById(selectedBot.id);
-        if (bot) {
-          const block = await buildBotPromptBlock(bot, { memoryToolAvailable });
-          freezeSelectedBotBlock(tab.workspacePath, tab.sessionId, block);
-          prompt += `\n\n${block}`;
-        } else {
-          // The bot was deleted between picking and sending. Say so instead
-          // of silently sending a bare prompt the user did not ask for.
-          clearSelectedBot(tab.workspacePath, tab.sessionId);
-          agentResolveError = i18n.t("chat.botUnavailable");
-        }
-      }
+    let botBlock: string | null = null;
+    if (selectedBot && (goal || !prompt.startsWith("/")) && !hasAgentBlock(prompt)) {
+      const resolved = selectedBot.block
+        ? { block: selectedBot.block }
+        : await assembleBotBlock(tab, selectedBot);
+      if ("error" in resolved) agentResolveError = resolved.error;
+      else botBlock = resolved.block;
     }
+    if (botBlock && !goal) prompt += `\n\n${botBlock}`;
     const engine = tab.engine;
     const key = sessionKey(engine, tab.sessionId, tab.workspacePath);
     if (options?.onStarted && tab.sessionId && (get().streamingByKey[key] || get().bySession[key]?.loading)) {
@@ -385,6 +421,19 @@ export function createMessagingActions(
       : null;
     if (cuaRefusal) {
       patchSession(set, key, { error: i18n.t(cuaRefusal) });
+      return;
+    }
+    // The composer asks this before it clears the draft; a queued goal meets
+    // whatever changed since.
+    const goalRefused =
+      goal &&
+      goalRefusal(goal, tab, {
+        images: images.length,
+        engines: get().engines,
+        permission: get().permission,
+      });
+    if (goalRefused) {
+      patchSession(set, key, { error: goalRefused });
       return;
     }
     // 让 Agent 使用浏览器: read from the conversation's toggle at send time,
@@ -462,6 +511,7 @@ export function createMessagingActions(
     const releaseUnacked = trackUnackedSend(key, hookRunId);
     // Optimistic user message, right away: the hooks below can take up to
     // their timeout, and the turn must be visible (and stoppable) meanwhile.
+    forgetNextPrompt(key);
     set((s) => ({
       streamingByKey: setStreamingFlag(s.streamingByKey, key, true),
     }));
@@ -552,6 +602,18 @@ export function createMessagingActions(
       }
       if (context) promptContributions = [...promptContributions, handoffContribution(context)];
     }
+    if (goal && botBlock) {
+      promptContributions = [
+        ...promptContributions,
+        {
+          id: "ccgui:bot",
+          content: botBlock,
+          placement: "request-tail",
+          visibility: "internal",
+          persistence: "turn",
+        },
+      ];
+    }
     // Register the run lifecycle BEFORE the send: a fast engine's
     // session/delta/done events may outrun the send result, and unregistered
     // events would lose their runtime and afterTurn delivery.
@@ -607,6 +669,7 @@ export function createMessagingActions(
         prompt,
         promptContributions,
         nativeCompact: options?.nativeCompact === true,
+        ...(goal ? { goal } : {}),
         imagePaths: images.length ? images : null,
         model,
         effort,
@@ -617,7 +680,7 @@ export function createMessagingActions(
         ),
         providerId: provider,
         computerUse: options?.computerUse === true,
-        memoryBot: memoryToolAvailable ? pinnedBot.id : null,
+        memoryBot: memoryBot?.id ?? null,
         browserTab,
       });
       confirmPromptContributions(promptContributions);
@@ -841,7 +904,7 @@ export function createMessagingActions(
         streamingByKey: setStreamingFlag(s.streamingByKey, failedKey, false),
       }));
       patchSession(set, failedKey, {
-        error: String(error),
+        error: goalErrorText(String(error)) ?? String(error),
         streaming: false,
         turnStartedAt: null,
       });
@@ -886,7 +949,76 @@ export function createMessagingActions(
     }));
     void sendPrompt(tab, head.text, head.images, {
       computerUse: head.computerUse,
+      goal: head.goal,
     });
+  }
+
+  function replaceQueue(key: string, change: (queue: QueuedMessage[]) => QueuedMessage[]) {
+    set((s) => {
+      const prev = s.bySession[key] ?? EMPTY_SESSION;
+      return { bySession: { ...s.bySession, [key]: { ...prev, queue: change(prev.queue) } } };
+    });
+  }
+
+  /** The conversation whose goal in progress can take this message. Null = it
+   *  waits for the run to end like any other: computer use is mounted at
+   *  launch, and a `/goal …` is no message. */
+  function goalTaking(key: string, item: QueuedMessage) {
+    if (item.computerUse || item.goal || !goalInProgress(key)) return null;
+    const tab = get().openTabs.find(
+      (t) => sessionKey(t.engine, t.sessionId, t.workspacePath) === key,
+    );
+    return tab?.sessionId ? { ...tab, sessionId: tab.sessionId } : null;
+  }
+
+  /** Give one queued message to the goal in progress: Codex adds it to the
+   *  turn that runs, or to the next one, and goes on. */
+  async function tellGoal(
+    key: string,
+    tab: ActiveSession & { sessionId: string },
+    item: QueuedMessage,
+  ): Promise<boolean> {
+    // Out of the queue first: the run may end, and drain it, meanwhile.
+    replaceQueue(key, (queue) => queue.filter((entry) => entry.id !== item.id));
+    try {
+      const selectedBot = getSelectedBot(tab.workspacePath, tab.sessionId);
+      const bot =
+        selectedBot?.block !== undefined
+          ? { block: selectedBot.block }
+          : selectedBot && (await assembleBotBlock(tab, selectedBot));
+      const text = bot && "block" in bot ? `${item.text}\n\n${bot.block}` : item.text;
+      await ipc.tellCodexGoal(
+        tab.sessionId,
+        tab.workspacePath,
+        text,
+        item.images.length ? item.images : null,
+      );
+      insertUserRow(set, key, text, item.images);
+      return true;
+    } catch (error) {
+      replaceQueue(key, (queue) => [item, ...queue]);
+      const message = String(error);
+      if (!get().streamingByKey[key]) drainQueue(key);
+      // Gone = the run just ended; its own report drains the queue.
+      else if (!message.startsWith("CCGUI_GOAL_GONE")) patchSession(set, key, { error: message });
+      return false;
+    }
+  }
+
+  const delivering = new Set<string>();
+  /** Everything typed during a round goes along with the next one, in order. */
+  async function deliverToGoal(key: string) {
+    if (delivering.has(key)) return;
+    delivering.add(key);
+    try {
+      for (;;) {
+        const head = get().bySession[key]?.queue[0];
+        const tab = head && goalTaking(key, head);
+        if (!tab || !(await tellGoal(key, tab, head))) return;
+      }
+    } finally {
+      delivering.delete(key);
+    }
   }
 
   function settleInterruptedSession(key: string) {
@@ -1016,6 +1148,7 @@ export function createMessagingActions(
 
   return {
     drainQueue,
+    deliverToGoal: (key) => void deliverToGoal(key),
     markUnseenIfBackground,
 
     send: async (prompt, images, options, target) => {
@@ -1169,10 +1302,17 @@ export function createMessagingActions(
         s.openTabs.find(
           (t) => sessionKey(t.engine, t.sessionId, t.workspacePath) === key,
         ) ?? s.active;
-      if (tab)
-        await sendPrompt(tab, lastUser.text, lastUser.images ?? [], {
-          computerUse: s.bySession[key]?.activeComputerUse === true,
-        });
+      if (!tab) return;
+      // The run that failed was working on a goal: it goes on where it was.
+      // Its text again would start it over, and a message sent into it would
+      // pause it.
+      if (goalRanLast(key, s.bySession[key]?.settledRunIds)) {
+        await sendPrompt(tab, GOAL_RESUME_TEXT, [], { goal: { action: "resume" } });
+        return;
+      }
+      await sendPrompt(tab, lastUser.text, lastUser.images ?? [], {
+        computerUse: s.bySession[key]?.activeComputerUse === true,
+      });
     },
 
     queueMessage: (text, images, options, target) => {
@@ -1198,6 +1338,7 @@ export function createMessagingActions(
                   images,
                   queuedAt: Date.now(),
                   computerUse: options?.computerUse === true,
+                  ...(options?.goal ? { goal: options.goal } : {}),
                 },
               ],
             },
@@ -1262,7 +1403,8 @@ export function createMessagingActions(
       });
     },
 
-    /** Jump the queue with one message. An engine takes one prompt at a time,
+    /** Jump the queue with one message. A goal in progress takes it along.
+     *  Otherwise an engine takes one prompt at a time,
      *  so "now" means stopping the turn in flight; the row moves to the head
      *  and the stop's own park is lifted, so the exit drain sends this message
      *  instead of waiting the turn out. The rows behind it follow on the next
@@ -1274,6 +1416,11 @@ export function createMessagingActions(
       const item = session?.queue.find((entry) => entry.id === id);
       if (!item || !session) return;
       const running = session.streaming;
+      const goalTab = running ? goalTaking(targetKey, item) : null;
+      if (goalTab) {
+        await tellGoal(targetKey, goalTab, item);
+        return;
+      }
       set((s) => {
         const prev = s.bySession[targetKey] ?? EMPTY_SESSION;
         return {

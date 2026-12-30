@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { ipc } from "@/lib/ipc";
-import type { ShortcutSettingKey } from "./actions";
+import { shortcutActions, type ShortcutSettingKey } from "./actions";
 
 /**
  * 快捷键设置的运行时镜像：dispatcher 在 keydown 热路径上同步读它，
@@ -23,21 +23,11 @@ export const useShortcutsStore = create<ShortcutsState>((set) => ({
   reload: async () => {
     const settings = await ipc.getAppSettings();
     set({
-      values: {
-        newSessionShortcut: settings.newSessionShortcut,
-        interruptShortcut: settings.interruptShortcut,
-        commandPaletteShortcut: settings.commandPaletteShortcut,
-        sidebarSearchShortcut: settings.sidebarSearchShortcut,
-        chatSearchShortcut: settings.chatSearchShortcut,
-        toggleTerminalShortcut: settings.toggleTerminalShortcut,
-        toggleSidebarShortcut: settings.toggleSidebarShortcut,
-        toggleSidePanelShortcut: settings.toggleSidePanelShortcut,
-        saveFileShortcut: settings.saveFileShortcut,
-        openSettingsShortcut: settings.openSettingsShortcut,
-        increaseUiScaleShortcut: settings.increaseUiScaleShortcut,
-        decreaseUiScaleShortcut: settings.decreaseUiScaleShortcut,
-        resetUiScaleShortcut: settings.resetUiScaleShortcut,
-      },
+      // Every action of the table: one left out here would ignore what the
+      // settings page saved for it.
+      values: Object.fromEntries(
+        shortcutActions.map(({ setting }) => [setting, settings[setting]]),
+      ),
     });
   },
 }));

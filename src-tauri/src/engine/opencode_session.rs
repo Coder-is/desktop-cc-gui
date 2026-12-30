@@ -932,6 +932,7 @@ mod tests {
             prompt: "测试提问".to_string(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,

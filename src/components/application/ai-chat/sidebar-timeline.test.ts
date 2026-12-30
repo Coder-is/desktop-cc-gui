@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bucketTimeline, isPriorityThread } from "./sidebar-timeline";
+import { bucketTimeline, isPriorityThread, nextThreadNeedingYou } from "./sidebar-timeline";
 import type { AiChatThread } from "./sidebar-types";
 
 const labels = { priority: "优先事项", today: "今天", yesterday: "昨天", older: "更早" };
@@ -69,5 +69,59 @@ describe("bucketTimeline", () => {
     const buckets = bucketTimeline([thread("late", at(2026, 12, 15, 23))], justAfterMidnight, labels, "en-US");
     expect(buckets.map((b) => b.key)).toEqual(["yesterday"]);
     expect(bucketTimeline([], now, labels, "en-US")).toEqual([]);
+  });
+});
+
+describe("nextThreadNeedingYou", () => {
+  const walk = (threads: AiChatThread[], from: string | null = null) => {
+    let inView = from;
+    const shown = new Map<string, number>();
+    return {
+      press: () => (inView = nextThreadNeedingYou(threads, inView, shown) ?? inView),
+      goTo: (id: string | null) => (inView = id),
+      set: (next: AiChatThread[]) => (threads = next),
+    };
+  };
+  const awaiting = (id: string, updatedAt: number) => thread(id, updatedAt, { awaitingUser: true });
+  const unseen = (id: string, updatedAt: number) => thread(id, updatedAt, { unseen: true });
+
+  it("has nowhere to go when nothing needs you", () => {
+    expect(nextThreadNeedingYou([thread("a", 1)], null, new Map())).toBeNull();
+    expect(nextThreadNeedingYou([], "a", new Map())).toBeNull();
+  });
+
+  it("starts with what waits for an answer, then goes to the unread ones", () => {
+    const w = walk([unseen("read-me", 9), thread("plain", 8), awaiting("ask-old", 1), awaiting("ask-new", 5)], "plain");
+    expect([w.press(), w.press(), w.press()]).toEqual(["ask-new", "ask-old", "read-me"]);
+  });
+
+  it("reaches every chat although unanswered ones stay on the list", () => {
+    const w = walk([awaiting("a", 4), awaiting("b", 3), unseen("c", 2), unseen("d", 1)]);
+    expect([w.press(), w.press(), w.press()]).toEqual(["a", "b", "c"]);
+    // Opening c marked it as seen.
+    w.set([awaiting("a", 4), awaiting("b", 3), unseen("d", 1)]);
+    expect(w.press()).toBe("d");
+    w.set([awaiting("a", 4), awaiting("b", 3)]);
+    expect([w.press(), w.press(), w.press()]).toEqual(["a", "b", "a"]);
+  });
+
+  it("does not walk back to the chat it started from before the others", () => {
+    const w = walk([awaiting("a", 3), awaiting("b", 2), awaiting("c", 1)], "a");
+    expect([w.press(), w.press(), w.press()]).toEqual(["b", "c", "a"]);
+  });
+
+  it("goes to a shown chat again once it has moved on", () => {
+    const w = walk([awaiting("a", 3), awaiting("b", 2), awaiting("c", 1)]);
+    expect([w.press(), w.press()]).toEqual(["a", "b"]);
+    // a was answered, ran on and asks again.
+    w.set([awaiting("a", 9), awaiting("b", 2), awaiting("c", 1)]);
+    expect([w.press(), w.press()]).toEqual(["a", "c"]);
+  });
+
+  it("offers the active chat only when it is the only one", () => {
+    // Covered by a file or the settings page it counts as not in view.
+    expect(nextThreadNeedingYou([awaiting("a", 1)], null, new Map())).toBe("a");
+    expect(nextThreadNeedingYou([awaiting("a", 1)], "a", new Map())).toBe("a");
+    expect(nextThreadNeedingYou([awaiting("a", 2), unseen("b", 1)], "a", new Map())).toBe("b");
   });
 });

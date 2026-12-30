@@ -321,8 +321,11 @@ export function buildSessionMarkdown(
   };
   for (const row of buildRows(source.messages as Message[])) {
     if (row.kind === "curtain") {
-      // A compaction ends the reply in front of it; what follows answers anew.
-      if (options.process) blocks.push(`*${t("chat.compactedContext")}*`);
+      // A compaction, and a goal that goes on, end the reply in front of them;
+      // what follows answers anew.
+      if (options.process) {
+        blocks.push(`*${t(row.goal ? "chat.goal.resumed" : "chat.compactedContext")}*`);
+      }
       replyOpen = false;
       continue;
     }

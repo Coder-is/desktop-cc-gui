@@ -36,13 +36,14 @@ export function useChatPageLifecycle(
   }, [activeWorkspacePath, gitRefresh]);
 }
 
-/** Terminal toggle + new-session + interrupt + close-tab keys live in the
- * shortcut runtime (defaults ⌘J / ⌘N / ⌃C / ⌘W, configurable in
- * Settings → Shortcuts). */
+/** Terminal toggle + new-session + next-attention + interrupt + close-tab keys
+ * live in the shortcut runtime (defaults ⌘J / ⌘N / ⇧⌘U / ⌃C / ⌘W, configurable
+ * in Settings → Shortcuts). */
 export function useChatShortcutHandlers(
   activeWorkspacePath: string | undefined,
   toggleTerminal: (workspacePath: string) => void,
   handleNewSession: () => void,
+  handleNextAttention: () => void,
   closeActiveTab: () => void,
 ) {
   useEffect(
@@ -55,6 +56,10 @@ export function useChatShortcutHandlers(
   useEffect(
     () => registerShortcutHandler("newSession", handleNewSession),
     [handleNewSession],
+  );
+  useEffect(
+    () => registerShortcutHandler("nextAttention", handleNextAttention),
+    [handleNextAttention],
   );
   useEffect(
     () =>

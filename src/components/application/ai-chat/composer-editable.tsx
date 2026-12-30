@@ -4,12 +4,13 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useRef,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
   COMPOSER_INSERTING_ATTR,
   extractText,
-  insertTextAtCaret,
+  insertPastedText,
   macFunctionKeyMove,
   MAC_FUNCTION_KEY_RE,
   stripMacFunctionKeys,
@@ -29,7 +30,7 @@ import { cx } from "@/utils/cx";
  * wiring: IME composition gating (WKWebView fires `compositionend` BEFORE
  * the Enter keydown that commits the candidate, so Enter is gated on a sync
  * ref plus the IME keyCode 229), mention-picker key
- * delegation, ghost-text Tab accept, ArrowUp/ArrowDown history recall, the
+ * delegation, ghost-text and suggestion Tab accept, ArrowUp/ArrowDown history recall, the
  * configured send gesture, and file/text paste. All state lives in
  * the composer and arrives as props.
  */
@@ -60,6 +61,7 @@ export function ComposerEditable({
   onPastePaths,
   manualHeightPx,
   placeholder,
+  suggestion,
 }: {
   editableRef: RefObject<HTMLDivElement>;
   sendShortcut: "enter" | "cmdEnter";
@@ -101,6 +103,15 @@ export function ComposerEditable({
   /** 覆盖占位提示。发送被前置条件挡住时用它说明缺什么——默认文案写着
    *  「Enter 发送」，而那种状态下 Enter 会被丢弃（见 onKeyDown 的守卫）。 */
   placeholder?: string;
+  /** A guess at the next message, in place of the placeholder; only ever set
+   *  while the field is empty. */
+  suggestion?: {
+    text: string;
+    /** The button beside the field that accepts it, too. */
+    buttonId: string;
+    accept: () => void;
+    dismiss?: () => void;
+  };
 }) {
   const { t } = useTranslation();
   /** Resolve pasted files to absolute paths and hand them over: the webview
@@ -128,6 +139,9 @@ export function ComposerEditable({
     },
     [onPastePaths],
   );
+  /** The last key press was the plain-paste gesture (Ctrl/⌘+Shift+V): a long
+   *  text then goes into the field as it is instead of becoming a card. */
+  const pasteAsIsRef = useRef(false);
   // Send gesture labels name the real modifier: ⌘ on macOS, Ctrl elsewhere.
   const isMac = navigator.platform.includes("Mac");
 
@@ -164,7 +178,9 @@ export function ComposerEditable({
       role="textbox"
       aria-multiline="true"
       aria-label={t("chat.send")}
-      data-placeholder={placeholder ?? (sendShortcut === "cmdEnter"
+      aria-describedby={suggestion?.buttonId}
+      data-suggested={suggestion && ""}
+      data-placeholder={suggestion?.text ?? placeholder ?? (sendShortcut === "cmdEnter"
         ? t(isMac ? "chat.inputPlaceholderCmdEnter" : "chat.inputPlaceholderCmdEnterCtrl")
         : t("chat.inputPlaceholder"))}
       data-completion-suffix={mentionOpen || slashOpen || botOpen || promptOpen ? undefined : completionSuffix || undefined}
@@ -195,6 +211,8 @@ export function ComposerEditable({
         updateTriggers();
       }}
       onKeyDown={(event) => {
+        pasteAsIsRef.current =
+          event.code === "KeyV" && event.shiftKey && (event.ctrlKey || event.metaKey);
         // Leave active composition to the IME. WebKit can report the final
         // candidate-confirming Enter after compositionend; keyCode 229 still
         // identifies it. Preserve IME default behavior and let the next
@@ -227,6 +245,18 @@ export function ComposerEditable({
           event.preventDefault();
           const full = acceptCompletion();
           if (full !== null) setEditableText(full);
+          return;
+        }
+        // Same for the guess at the next message. Enter never takes it: what
+        // is sent has to be in the field first.
+        if (suggestion && event.key === "Tab" && !event.shiftKey) {
+          event.preventDefault();
+          suggestion.accept();
+          return;
+        }
+        if (suggestion?.dismiss && event.key === "Escape") {
+          event.preventDefault();
+          suggestion.dismiss();
           return;
         }
         // ArrowUp/ArrowDown recall submitted prompts from history.
@@ -273,13 +303,14 @@ export function ComposerEditable({
         event.preventDefault();
         const el = editableRef.current;
         if (!el) return;
-        insertTextAtCaret(el, text);
+        insertPastedText(el, text, pasteAsIsRef.current);
+        pasteAsIsRef.current = false;
         emitChange();
         syncTags();
       }}
       style={manualHeightPx != null ? { height: manualHeightPx } : undefined}
       className={cx(
-        "composer-editable w-full overflow-y-auto bg-transparent px-1.5 py-1 text-body-regular text-text-primary caret-accent-500 outline-none",
+        "composer-editable w-full min-w-0 overflow-y-auto bg-transparent px-1.5 py-1 text-body-regular text-text-primary caret-accent-500 outline-none",
         manualHeightPx == null && "max-h-40 min-h-[52px]",
       )}
     />

@@ -133,4 +133,20 @@ describe("buildRows hidden agent status deliveries", () => {
     expect(rows[2]).toEqual({ kind: "msg", message: messages[2], turnFinal: true });
     expect(rowKey(rows[1])).toBe("curtain-2");
   });
+
+  it("shows a goal that goes on as a line, and the goal itself as what the user said", () => {
+    const messages: Message[] = [
+      { seq: 1, role: "user", text: "/goal make every test pass", ts: null },
+      { seq: 2, role: "assistant", text: "Working on it.", ts: null },
+      { seq: 3, role: "user", text: "/goal resume", ts: null },
+      { seq: 4, role: "assistant", text: "Done.", ts: null },
+    ];
+
+    expect(buildRows(messages)).toEqual([
+      { kind: "msg", message: messages[0], turnFinal: false },
+      { kind: "msg", message: messages[1], turnFinal: true },
+      { kind: "curtain", seq: 3, goal: true },
+      { kind: "msg", message: messages[3], turnFinal: true },
+    ]);
+  });
 });

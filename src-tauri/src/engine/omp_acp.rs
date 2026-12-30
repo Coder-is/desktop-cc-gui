@@ -1020,6 +1020,7 @@ mod tests {
             prompt: "规划一下".to_string(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,

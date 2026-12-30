@@ -560,6 +560,7 @@ mod tests {
             prompt: "hi".to_string(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,

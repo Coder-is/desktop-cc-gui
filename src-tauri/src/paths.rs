@@ -128,6 +128,11 @@ pub fn db_path() -> PathBuf {
     app_home().join("app.db")
 }
 
+/// The chat turns running now, for the next start (engine/unfinished.rs).
+pub fn unfinished_turns_path() -> PathBuf {
+    app_home().join("unfinished-turns.json")
+}
+
 /// Directory containing the running executable (portable/program storage base).
 pub fn program_dir() -> Result<PathBuf, String> {
     std::env::current_exe()

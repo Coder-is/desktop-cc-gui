@@ -11,7 +11,12 @@
  * - 结论由代码按固定规则算出，并记录触发了哪些规则；模型不直接定结论。
  */
 
+import type { GitReviewScope } from "@/lib/ipc";
+
 export type Severity = "P0" | "P1" | "nit";
+
+/** What one review covers. */
+export type ReviewScope = { kind: "uncommitted" } | GitReviewScope;
 
 export interface Evidence {
   /** Workspace-relative path with `/` separators. */
@@ -78,7 +83,21 @@ export function chooseDepth(files: string[], changedLines: number): { depth: Dep
 
 // ----------------------------------------------------------------- prompt --
 
+/** What the reviewers are told they are looking at. */
+function describeScope(scope: ReviewScope): string {
+  if (scope.kind === "branch") {
+    return `everything this branch changed since it left ${scope.base}, including work that is not committed yet`;
+  }
+  return scope.kind === "commit" ? `one commit (${scope.sha.slice(0, 12)})` : "uncommitted changes in this repository";
+}
+
+/** Reviewers read the files as they are now, which an older commit's diff
+ *  does not describe. */
+const LATER_CHANGES =
+  "\n\nThe files in the workspace may contain later changes: the diff shows what this commit did, the files show the code as it is now. Do not report a problem the current files no longer have.";
+
 export interface ReviewInput {
+  scope: ReviewScope;
   /** Workspace-relative changed files. */
   files: string[];
   /** Unified diff text (possibly capped). */
@@ -94,7 +113,8 @@ export function buildReviewerPrompt(input: ReviewInput): string {
   const omitted = input.omitted.length
     ? `\nThese changed files did not fit in the diff below; read them yourself if relevant:\n${input.omitted.map((f) => `- ${f}`).join("\n")}\n`
     : "";
-  return `You are reviewing uncommitted changes in this repository for correctness bugs. You can read any file in the workspace; you cannot change anything.
+  const later = input.scope.kind === "commit" ? LATER_CHANGES : "";
+  return `You are reviewing ${describeScope(input.scope)} for correctness bugs. You can read any file in the workspace; you cannot change anything.${later}
 
 Report only real problems introduced by these changes: wrong behavior, crashes, data loss, security holes, race conditions, broken error handling, missed cases. Do not report style, naming or formatting. Prefer a few well-founded findings over many guesses. If you find nothing, return an empty list.
 
@@ -121,7 +141,12 @@ Answer with one fenced JSON block and nothing after it:
 }
 
 /** The judge sees every merged finding with who raised it, and decides. */
-export function buildJudgePrompt(findings: MergedFinding[], reviewerCount: number, language: string): string {
+export function buildJudgePrompt(
+  findings: MergedFinding[],
+  reviewerCount: number,
+  language: string,
+  scope: ReviewScope,
+): string {
   const list = findings
     .map((f) =>
       JSON.stringify({
@@ -136,7 +161,7 @@ export function buildJudgePrompt(findings: MergedFinding[], reviewerCount: numbe
       }),
     )
     .join("\n");
-  return `You are the judge of a code review. ${reviewerCount} independent reviewers looked at the same uncommitted changes; their findings are merged below (raisedBy = how many reviewers reported it). Read the code yourself; you cannot change anything.
+  return `You are the judge of a code review. ${reviewerCount} independent reviewers looked at ${describeScope(scope)}; their findings are merged below (raisedBy = how many reviewers reported it). Read the code yourself; you cannot change anything.${scope.kind === "commit" ? LATER_CHANGES : ""}
 
 For each finding decide:
 - "adopt": it is a real problem in the changed code.

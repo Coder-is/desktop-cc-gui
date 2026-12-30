@@ -675,6 +675,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: vec![],
             native_compact: false,
+            goal: None,
             images: vec![],
             workspace: PathBuf::from("/tmp"),
             model: Some("grok-3".into()),

@@ -1,4 +1,5 @@
 import { invoke, isWeb, listen } from "@/lib/transport";
+import { usePageNotes, type PageMark } from "./page-notes";
 
 /** Thin IPC layer over the Rust child-webview commands in
  * src-tauri/src/browser.rs. Everything is a no-op in web-access mode: the
@@ -31,6 +32,8 @@ export function createBrowserWebview(id: string, url: string, rect: WebviewRect)
 
 export async function closeBrowserWebview(id: string): Promise<void> {
   if (isWeb) return Promise.resolve();
+  // Notes about a page nobody can go back to are of no use.
+  usePageNotes.getState().drop(id);
   // Hide first so the page stops covering the app right away, even if the
   // pending create below is slow to settle.
   void invoke<void>("browser_set_visible", { id, visible: false }).catch(() => {});
@@ -80,6 +83,18 @@ export function browserReload(id: string): Promise<void> {
 export function browserCurrentUrl(id: string): Promise<string | null> {
   if (isWeb) return Promise.resolve(null);
   return invoke<string | null>("browser_current_url", { id }).catch(() => null);
+}
+
+/** One step of「标注页面」, run by src-tauri/src/browser_notes.rs. */
+export type PageNotesRequest =
+  | { action: "start"; marks: PageMark[] }
+  | { action: "poll"; seen: number; marks: PageMark[] | null }
+  | { action: "stop" };
+
+/** Unlike the calls above this one reports failures: the caller retries while
+ *  a page loads. The answer comes from the page and is not to be trusted. */
+export function browserNotes(id: string, request: PageNotesRequest): Promise<unknown> {
+  return invoke<unknown>("browser_notes", { id, request });
 }
 
 /** Subscribe to native navigation events (payload: {id, url}). */

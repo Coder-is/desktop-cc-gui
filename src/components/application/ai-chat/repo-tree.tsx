@@ -37,19 +37,22 @@ function ThreadStatusDot({
   retrying,
   unseen,
   awaitingUser = false,
+  cutOff = false,
 }: {
   streaming: boolean;
   retrying: boolean;
   unseen: boolean;
   awaitingUser?: boolean;
+  cutOff?: boolean;
 }) {
   const { t } = useTranslation();
   if (awaitingUser) {
+    const label = t(cutOff ? "chat.sessionCutOff" : "chat.sessionAwaitingUser");
     return (
       <span
         className="sidebar-thread-status sidebar-thread-status-awaiting"
-        aria-label={t("chat.sessionAwaitingUser")}
-        title={t("chat.sessionAwaitingUser")}
+        aria-label={label}
+        title={label}
       />
     );
   }
@@ -170,6 +173,7 @@ function ThreadItem({
   retrying = false,
   unseen = false,
   awaitingUser = false,
+  cutOff = false,
   isDraft = false,
   workspaceLabel,
   continuedIn,
@@ -223,7 +227,7 @@ function ThreadItem({
             className="size-3 shrink-0 text-foreground-icon-secondary"
           />
         )}
-        <ThreadStatusDot streaming={streaming} retrying={retrying} unseen={unseen} awaitingUser={awaitingUser} />
+        <ThreadStatusDot streaming={streaming} retrying={retrying} unseen={unseen} awaitingUser={awaitingUser} cutOff={cutOff} />
         {/* Native title tooltip: hover a moment to read the full title when
             the row truncates it (same pattern as the repo row below); flat
             rows add the workspace they belong to. */}

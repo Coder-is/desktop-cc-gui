@@ -29,6 +29,9 @@ export interface AiChatThread {
   /** The turn ended on (or is paused at) a question, approval or plan that
    *  waits for the user — 按时间 view lists it under 优先事项. */
   awaitingUser?: boolean;
+  /** Its turn was cut off when the app last closed, and it waits for you to
+   *  go on (`awaitingUser` is set as well; this only words the status dot). */
+  cutOff?: boolean;
   /** Last activity (epoch ms) — 按时间 view buckets by it. */
   updatedAt?: number;
   /** Pending tab: no native file exists yet, so only split/delete apply. */

@@ -1,7 +1,9 @@
 //! Live engine child-process registry: session/run-id keyed entries,
 //! interrupt routing, and teardown sweeps.
 
+use super::background_tasks::{BackgroundWork, Stopper};
 use super::reader::READER_SETTLE_GRACE;
+use super::unfinished::Journal;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -93,7 +95,49 @@ pub struct ProcessRegistry(
     /// Fired whenever a run or a save lease releases a session, so a deferred
     /// native edit (rename during a running turn) can retry promptly.
     tokio::sync::Notify,
+    /// run id -> its background work as last reported: the only tasks the stop
+    /// command acts on, and what a (re)loaded UI starts from.
+    Mutex<HashMap<String, BackgroundWork>>,
+    /// The chat turns running now, on disk for the next start of the app.
+    Arc<Journal>,
+    /// native session id -> settled run whose process only stays for a guess at
+    /// the next prompt (next_prompt.rs).
+    Mutex<HashMap<String, Guess>>,
 );
+
+struct Guess {
+    run_id: String,
+    /// What makes the CLI drop a guess it is working on and leave by itself.
+    /// None = it does not, its process is ended.
+    stop: Option<&'static str>,
+    /// The guess is there or was given up: the process is on its way out.
+    over: bool,
+}
+
+/// How long a process that only stays for its guess may take to leave when the
+/// session is needed, and to go once it is killed. It takes 0.02 s, plus what
+/// the user's own SessionEnd hooks need (Claude gives them 1.5 s).
+const GUESS_LEAVE: std::time::Duration = std::time::Duration::from_secs(2);
+const GUESS_KILL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Why a request to the engine of a run has no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// The run is ending or has ended: nobody reads the request any more.
+    RunOver(String),
+    /// The engine refused, or kept silent.
+    Failed(String),
+}
+
+impl From<Unanswered> for String {
+    fn from(reason: Unanswered) -> Self {
+        match reason {
+            Unanswered::RunOver(error) | Unanswered::Failed(error) => error,
+        }
+    }
+}
+
+const TURN_ENDED: &str = "Codex turn ended before the answer was acknowledged";
 
 pub(crate) struct ToolPermissionDecision {
     pub(crate) request_id: String,
@@ -195,6 +239,33 @@ impl ProcessRegistry {
         }
     }
 
+    /// Send the engine of a live run one request and wait for the reply its
+    /// reader hands over.
+    pub(crate) async fn ask(
+        &self,
+        run_id: &str,
+        request_id: &str,
+        frame: Value,
+        limit: std::time::Duration,
+    ) -> Result<Value, Unanswered> {
+        let reply = self
+            .register_pending_rpc_reply(run_id, request_id)
+            .map_err(Unanswered::Failed)?;
+        let answer = match self.write_line(run_id, frame.to_string()).await {
+            Err(error) => Err(Unanswered::RunOver(error)),
+            Ok(()) => match tokio::time::timeout(limit, reply).await {
+                Ok(Ok(Ok(value))) => Ok(value),
+                Ok(Ok(Err(error))) if error != TURN_ENDED => Err(Unanswered::Failed(error)),
+                Ok(_) => Err(Unanswered::RunOver(TURN_ENDED.to_string())),
+                Err(_) => Err(Unanswered::Failed(
+                    "the engine did not answer in time".to_string(),
+                )),
+            },
+        };
+        self.remove_pending_rpc_reply(run_id, request_id);
+        answer
+    }
+
     /// 移除写入失败或等待超时的答题请求。
     pub(crate) fn remove_pending_rpc_reply(&self, run_id: &str, request_id: &str) {
         if let Ok(mut pending) = self.1.lock() {
@@ -218,10 +289,58 @@ impl ProcessRegistry {
             Err(_) => return,
         };
         for sender in pending {
-            let _ = sender.send(Err(
-                "Codex turn ended before the answer was acknowledged".to_string(),
-            ));
+            let _ = sender.send(Err(TURN_ENDED.to_string()));
         }
+    }
+
+    /// Replace a run's background list. False when it did not change, so the
+    /// caller does not repeat itself to the UI.
+    pub(crate) fn set_background(&self, work: BackgroundWork) -> bool {
+        let mut map = self.6.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = map.get(&work.run_id);
+        if known.is_some_and(|known| known.tasks == work.tasks && known.stopper == work.stopper)
+            || (known.is_none() && work.tasks.is_empty())
+        {
+            return false;
+        }
+        map.insert(work.run_id.clone(), work);
+        true
+    }
+
+    /// How to stop a task the run currently lists; None when it lists none.
+    pub(crate) fn background_stopper(&self, run_id: &str, task_id: &str) -> Option<Stopper> {
+        let map = self.6.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let work = map.get(run_id)?;
+        work.tasks.iter().any(|task| task.id == task_id).then(|| work.stopper.clone())
+    }
+
+    /// Every run that still has background work.
+    pub(crate) fn background_work(&self) -> Vec<BackgroundWork> {
+        let map = self.6.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.values().filter(|work| !work.tasks.is_empty()).cloned().collect()
+    }
+
+    /// The run is over and its background work with it: forget the list and
+    /// tell the UI. Safe to call more than once, from every way a run ends.
+    pub(crate) fn release_background(&self, run_id: &str) {
+        let work = self
+            .6
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(run_id);
+        if let Some(work) = work {
+            work.publish_ended();
+        }
+    }
+
+    pub fn unfinished(&self) -> &Arc<Journal> {
+        &self.7
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_rpc_ids(&self, run_id: &str) -> Vec<String> {
+        let pending = self.1.lock().unwrap();
+        pending.keys().filter(|(run, _)| run == run_id).map(|(_, id)| id.clone()).collect()
     }
 
     /// Clone the entry registered under `key` (run id or session id).
@@ -231,29 +350,37 @@ impl ProcessRegistry {
 
     /// Number of in-flight runs, ignoring the run-id/session-id alias
     /// duplication. The macOS quit guard asks this before letting Cmd+Q /
-    /// AppleScript `quit` take the app down mid-turn.
+    /// AppleScript `quit` take the app down mid-turn. A guess at the next prompt
+    /// is no reason to hold a quit back.
     pub fn active_run_count(&self) -> usize {
-        match self.0.lock() {
-            Ok(map) => active_run_count(&map),
-            Err(poisoned) => active_run_count(&poisoned.into_inner()),
-        }
+        let guessing = self.guessing();
+        let map = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ending = map
+            .values()
+            .map(|entry| entry.run_id.as_str())
+            .filter(|run_id| guessing.contains(*run_id))
+            .collect::<HashSet<_>>()
+            .len();
+        active_run_count(&map) - ending
     }
 
     /// The subset of `run_ids` still mid-turn. Matched on the entry's run
     /// id, not the map key: after a rekey a run may be keyed only by its
     /// session id, while the frontend still routes it by run id. A run parked
     /// for a background follow-up keeps its process but already sent done,
-    /// so it is not live; its follow-up arrives as `turn_resumed`.
+    /// so it is not live; its follow-up arrives as `turn_resumed`. The same
+    /// goes for one that only stays for its guess at the next prompt.
     pub fn live_run_ids(&self, run_ids: &[String]) -> Vec<String> {
         // One lock at a time: the parked set is read and released before the
         // process map, so no lock order is introduced between the two.
-        let parked: HashSet<String> = self
+        let mut parked: HashSet<String> = self
             .2
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .values()
             .map(|waiting| waiting.run_id.clone())
             .collect();
+        parked.extend(self.guessing());
         let map = self
             .0
             .lock()
@@ -415,6 +542,74 @@ impl ProcessRegistry {
         self.2.lock().ok().and_then(|mut map| map.remove(session_id))
     }
 
+    fn guessing(&self) -> HashSet<String> {
+        let guesses = self.8.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guesses.values().map(|guess| guess.run_id.clone()).collect()
+    }
+
+    /// The run is settled, and its process stays only for a guess at the next
+    /// prompt of `session_id`.
+    pub(crate) fn start_guess(&self, session_id: &str, run_id: &str, stop: Option<&'static str>) {
+        if let Ok(mut guesses) = self.8.lock() {
+            let run_id = run_id.to_string();
+            guesses.insert(session_id.to_string(), Guess { run_id, stop, over: false });
+        }
+    }
+
+    /// The guess is there, or not worth waiting for any longer: the caller lets
+    /// the process go. False when the wait was over already.
+    pub(crate) fn finish_guess(&self, run_id: &str) -> bool {
+        let Ok(mut guesses) = self.8.lock() else {
+            return false;
+        };
+        let waiting = guesses.values_mut().find(|guess| guess.run_id == run_id && !guess.over);
+        waiting.map(|guess| guess.over = true).is_some()
+    }
+
+    /// The run is gone, and with it what is known of its guess.
+    pub(crate) fn release_guess(&self, run_id: &str) {
+        if let Ok(mut guesses) = self.8.lock() {
+            guesses.retain(|_, guess| guess.run_id != run_id);
+        }
+    }
+
+    /// Something else needs the session: a process that only stays for its guess,
+    /// or is just leaving after it, goes first. Returns once it is gone (or will
+    /// not go).
+    pub(crate) async fn end_guess(self: &Arc<Self>, session_id: &str) {
+        let guess = self.8.lock().ok().and_then(|mut guesses| {
+            let guess = guesses.get_mut(session_id)?;
+            let leaving = std::mem::replace(&mut guess.over, true);
+            Some((guess.run_id.clone(), guess.stop, leaving))
+        });
+        let Some((run_id, stop, leaving)) = guess else {
+            return;
+        };
+        if let Some(stop) = stop.filter(|_| !leaving) {
+            let _ = self.write_line(&run_id, stop.to_string()).await;
+            self.close_stdin(&run_id);
+        }
+        if (leaving || stop.is_some()) && self.gone_within(&run_id, GUESS_LEAVE).await {
+            return;
+        }
+        let (registry, run) = (Arc::clone(self), run_id.clone());
+        let _ = tauri::async_runtime::spawn_blocking(move || registry.kill(&run)).await;
+        self.gone_within(&run_id, GUESS_KILL).await;
+    }
+
+    async fn gone_within(&self, run_id: &str, patience: std::time::Duration) -> bool {
+        let end = tokio::time::Instant::now() + patience;
+        loop {
+            let released = self.session_released();
+            if self.get(run_id).is_none() {
+                return true;
+            }
+            if tokio::time::timeout_at(end, released).await.is_err() {
+                return false;
+            }
+        }
+    }
+
     pub(crate) fn insert(&self, key: String, entry: ChildEntry) {
         if let Ok(mut map) = self.0.lock() {
             for reserved in map.values_mut().filter(|reserved| reserved.pid == 0 && reserved.run_id == entry.run_id) {
@@ -538,6 +733,7 @@ impl ProcessRegistry {
     /// several parallel runs must all die on a single stop, or the survivors
     /// keep streaming and fight the next run over the session file.
     pub fn kill(self: &Arc<Self>, key: &str) -> bool {
+        self.7.stopped(key);
         let mut entries: Vec<(
             u32,
             String,
@@ -602,6 +798,9 @@ impl ProcessRegistry {
     }
 
     pub fn kill_all(&self) {
+        // First of all: the ends these kills cause are the app's doing, and the
+        // turns behind them are what the next start offers to continue.
+        self.7.close();
         // Blocking lock on the teardown path: skipping children because the
         // lock was briefly contended would leak engine processes.
         let mut entries: Vec<ChildEntry> = match self.0.lock() {

@@ -16,6 +16,7 @@ import {
 import { errorText } from "@/lib/errors";
 import { cx } from "@/utils/cx";
 import type { DiffTarget } from "./store";
+import { reviewScopeLabel } from "./review-scope-label";
 
 /* -------------------------------------------------------------------------- */
 
@@ -41,6 +42,7 @@ export function DiffView({
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const isImage = IMAGE_FILE_RE.test(target.file);
+  const { scope } = target;
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -60,7 +62,7 @@ export function DiffView({
   const commentPath = repoRoot ? workspacePathOf(repoRoot, workspacePath, target.file) : null;
   /** [anchor, focus] row indexes of the lines picked for a new comment. */
   const [picked, setPicked] = useState<[number, number] | null>(null);
-  useEffect(() => setPicked(null), [target.file, target.staged]);
+  useEffect(() => setPicked(null), [target.file, target.staged, scope]);
 
   // Reload when the target changes or when THIS file's status row changes
   // (stage/unstage flips its list membership, edits move add/del counts).
@@ -77,8 +79,10 @@ export function DiffView({
     // "Binary files … differ" — so fetch both revisions as data URLs.
     if (isImage) {
       setImageDiff(null);
-      ipc
-        .gitDiffImages(workspacePath, target.file, target.staged)
+      (scope
+        ? ipc.gitScopeImages(workspacePath, scope, target.file)
+        : ipc.gitDiffImages(workspacePath, target.file, target.staged)
+      )
         .then((sides) => {
           if (!cancelled) setImageDiff(sides);
         })
@@ -86,8 +90,10 @@ export function DiffView({
           if (!cancelled) setError(errorText(err));
         });
     } else {
-      ipc
-        .gitDiff(workspacePath, target.file, target.staged)
+      (scope
+        ? ipc.gitScopeDiff(workspacePath, scope, target.file)
+        : ipc.gitDiff(workspacePath, target.file, target.staged)
+      )
         .then((text) => {
           if (!cancelled) setDiffText(text);
         })
@@ -98,7 +104,7 @@ export function DiffView({
     return () => {
       cancelled = true;
     };
-  }, [workspacePath, target.file, target.staged, entrySig, isImage]);
+  }, [workspacePath, target.file, target.staged, scope, entrySig, isImage]);
 
   const { lines, truncated } = useMemo<{ lines: AnnotatedLine[] | null; truncated: boolean }>(() => {
     if (diffText === null) return { lines: null, truncated: false };
@@ -118,7 +124,7 @@ export function DiffView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <DiffViewHeader file={target.file} staged={target.staged} onBack={onBack} />
+      <DiffViewHeader target={target} onBack={onBack} />
       {isImage ? (
         <ImageDiffBody file={target.file} sides={imageDiff} error={error} />
       ) : (
@@ -155,17 +161,10 @@ export function DiffView({
   );
 }
 
-/** Back button + file path + staged/unstaged label above the diff. */
-function DiffViewHeader({
-  file,
-  staged,
-  onBack,
-}: {
-  file: string;
-  staged: boolean;
-  onBack: () => void;
-}) {
+/** Back button + file path + what the diff compares, above the diff. */
+function DiffViewHeader({ target, onBack }: { target: DiffTarget; onBack: () => void }) {
   const { t } = useTranslation();
+  const { file, staged, scope } = target;
   return (
     <div className="flex items-center gap-1 border-b border-separator-border px-2 py-1.5">
       <IconButton
@@ -181,7 +180,7 @@ function DiffViewHeader({
         {file}
       </span>
       <span className="shrink-0 text-xs text-text-tertiary">
-        {staged ? t("git.staged") : t("git.unstaged")}
+        {scope ? reviewScopeLabel(t, scope) : staged ? t("git.staged") : t("git.unstaged")}
       </span>
     </div>
   );

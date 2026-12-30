@@ -181,6 +181,7 @@ export default function ChatPage() {
     handleWorkspaceAlias,
     handleSetWorkspaceArchived,
     handleSetWorkspacePinned,
+    handleNextAttention,
     handleNewSession,
     handleNewSessionInWorkspace,
     handleNewBrowser,
@@ -235,6 +236,7 @@ export default function ChatPage() {
     active?.workspacePath,
     toggleTerminal,
     handleNewSession,
+    handleNextAttention,
     closeActiveTab,
   );
 
@@ -278,6 +280,7 @@ export default function ChatPage() {
         recents={recents}
         onNewSessionInWorkspace={handleNewSessionInWorkspace}
         onNewSession={handleNewSession}
+        onNextAttention={handleNextAttention}
         onNewBrowser={!isWeb && betaNewBrowser ? handleNewBrowser : undefined}
         onOpenPlugins={handleOpenPlugins}
         onOpenMission={betaMissionWorkbench ? handleOpenMission : undefined}

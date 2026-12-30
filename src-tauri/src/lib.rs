@@ -6,6 +6,7 @@ pub mod bots;
 pub mod baidu_tongji;
 pub mod browser;
 pub mod browser_agent;
+pub mod browser_notes;
 pub mod ccpl_account;
 pub mod channel_quota;
 pub mod cli_download;
@@ -26,8 +27,10 @@ pub mod first_write_backup;
 pub mod fonts;
 pub mod git;
 pub mod git_ignore;
+pub mod git_review;
 pub mod git_worktree;
 pub mod history;
+pub mod keep_awake;
 pub mod mcp;
 pub mod memory;
 pub mod memory_files;
@@ -145,6 +148,8 @@ pub fn run() {
             eprintln!("[proxy] failed to apply persisted proxy settings: {error}");
         }
         settings::apply_codex_home(&settings);
+        keep_awake::set_enabled(settings.keep_awake_while_running == Some(true));
+        engine::next_prompt::set_enabled(settings.guess_next_prompt == Some(true));
     }
 
     plugins::asset_protocol::register(preview_protocol::register(scoped_asset::register(deep_link::register(
@@ -217,9 +222,16 @@ pub fn run() {
             // confinement, so the Arc itself must be managed alongside.
             app.manage(Arc::clone(&db));
             let emitters = event_sink::BroadcastEmit::new(Arc::new(app.handle().clone()));
+            let processes = Arc::new(engine::ProcessRegistry::default());
+            // The turns the last quit or crash cut off; from here on it follows
+            // the ones of this run through the chat's own event stream.
+            processes.unfinished().open(paths::unfinished_turns_path());
+            let journal = Arc::clone(processes.unfinished());
             let state = AppState {
                 db,
-                sink: event_sink::EventSink::new(emitters.clone()),
+                sink: event_sink::EventSink::observed(emitters.clone(), move |event| {
+                    journal.observe(event)
+                }),
                 terminal_sink: event_sink::EventSink::with_name(
                     emitters.clone(),
                     terminal::TERMINAL_OUTPUT_EVENT,
@@ -234,7 +246,7 @@ pub fn run() {
                 ),
                 emitters,
                 terminals: terminal::TerminalRegistry::default(),
-                processes: Arc::new(engine::ProcessRegistry::default()),
+                processes,
                 web: web::WebAccessState::default(),
                 relay: relay::RelayState::default(),
                 dsh_host: std::sync::Arc::new(dsh_host::DshHostState::default()),
@@ -466,6 +478,7 @@ pub fn run() {
             browser::browser_go_forward,
             browser::browser_reload,
             browser::browser_current_url,
+            browser_notes::browser_notes,
             browser_agent::browser_agent_set_user_control,
             browser_agent::browser_agent_revoke,
             browser_agent::browser_agent_resolve_gate,
@@ -563,6 +576,13 @@ pub fn run() {
             engine::send_message,
             engine::interrupt_session,
             engine::live_runs,
+            engine::background_tasks::background_tasks,
+            engine::background_tasks::stop_background_task,
+            engine::codex_goal::codex_goals,
+            engine::codex_goal::change_codex_goal,
+            engine::codex_goal::tell_codex_goal,
+            engine::unfinished::unfinished_turns,
+            engine::unfinished::dismiss_unfinished_turn,
             engine::answer_question,
             engine::respond_plan_review,
             engine::list_plan_reviews,
@@ -704,6 +724,11 @@ pub fn run() {
             git::git_tree_status,
             git::git_diff,
             git::git_diff_images,
+            git_review::git_scope_changes,
+            git_review::git_scope_diff,
+            git_review::git_scope_images,
+            git_review::git_review_base,
+            git_review::git_commits,
             git::git_stage,
             git::git_unstage,
             git::git_discard,

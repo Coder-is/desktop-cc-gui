@@ -10,6 +10,8 @@ import {
   COMPUTER_USE_SETTINGS_HASH,
   computerUseRefusalKey,
 } from "../computer-use";
+import { parseGoalCommand } from "../codex-goal";
+import { runGoalCommand } from "../goal-actions";
 import { useMcpPanel } from "@/features/mcp/panel";
 import { recordPrompt } from "../prompt-history";
 import { IMAGE_EXTENSIONS } from "./use-composer-images";
@@ -62,6 +64,14 @@ export function useComposerActions({
   const submit = useCallback(
     (value: string) => {
       if (!active || (!value.trim() && images.length === 0)) return;
+      const goalCommand = parseGoalCommand(value, active);
+      if (goalCommand) {
+        // A refused one stays in the composer, to be fixed there.
+        if (!runGoalCommand(goalCommand, active, images.length)) return;
+        recordPrompt(value);
+        setDraft(sessionKey, "");
+        return;
+      }
       // App commands resolve BEFORE the draft is cleared: a computer-use
       // send this session cannot honor leaves the user's text and
       // attachments in place to fix.

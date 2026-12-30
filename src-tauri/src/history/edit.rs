@@ -936,6 +936,7 @@ pub async fn open_session_file_in_default_editor(state: tauri::State<'_, crate::
     engine: String, session_id: String) -> Result<(), String> {
     let db = Arc::clone(&state.db);
     let processes = Arc::clone(&state.processes);
+    processes.end_guess(&session_id).await;
     tauri::async_runtime::spawn_blocking(move || {
         let _edit = processes.begin_session_edit(&session_id)?;
         // Resolve the current registered source again. Never launch a stale UI
@@ -953,6 +954,7 @@ pub async fn write_session_file(state: tauri::State<'_, crate::AppState>, engine
     validate_session_id(&session_id)?;
     check_document_size(content.len() as u64)?;
     check_version(&expected_version, &expected_version)?;
+    state.processes.end_guess(&session_id).await;
     if let Some(remote_path) = remote_path {
         let transport = remote_transport(&state.db, workspace_path.as_deref(), &engine, &session_id, &remote_path)?;
         let _edit = state.processes.begin_session_edit(&session_id)?;

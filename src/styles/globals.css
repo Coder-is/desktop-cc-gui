@@ -85,6 +85,19 @@
   color: var(--color-text-tertiary);
   pointer-events: none;
 }
+/* A guess at the next message in the placeholder's place. Out of the flow and
+ * two lines at most: it arrives by itself and must not move the timeline. */
+.composer-editable[data-suggested] {
+  position: relative;
+}
+.composer-editable[data-suggested]:empty::before {
+  position: absolute;
+  inset: 4px 6px auto;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 /* Ghost-text history completion: painted after the caret; pseudo-element,
  * so it never enters the DOM/extractText and stays non-editable. */
 .composer-editable[data-completion-suffix]::after {
@@ -139,6 +152,15 @@
   transition: color 150ms;
 }
 .composer-file-tag-close:hover {
+  color: var(--color-text-primary);
+}
+/* A long paste shown as a card: the same chip, but its body is clickable
+ * (puts the text into the field). */
+.composer-paste-tag {
+  cursor: pointer;
+  transition: color 150ms;
+}
+.composer-paste-tag:hover {
   color: var(--color-text-primary);
 }
 

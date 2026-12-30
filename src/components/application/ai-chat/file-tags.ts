@@ -1,6 +1,16 @@
 import DOMPurify from "dompurify";
 import { getFileTreeIconSvg } from "@/features/files/fileIcons";
 import i18n from "@/lib/i18n";
+import {
+  decodePaste,
+  encodePaste,
+  forgetPaste,
+  isLongPaste,
+  lineCount,
+  rememberPaste,
+  splitPastes,
+} from "@/components/application/ai-chat/pasted-text";
+
 /** An active `@` autocomplete trigger at the caret: `start` is the offset
  * of the `@` itself, `query` is the text typed after it. */
 export interface MentionTrigger {
@@ -44,6 +54,16 @@ export function findMentionTrigger(text: string, caret: number): MentionTrigger 
  */
 
 export const FILE_TAG_CLASS = "composer-file-tag";
+
+/** A long paste shown as a card: a chip whose text is the whole paste. */
+export const PASTE_TAG_CLASS = "composer-paste-tag";
+const PASTE_ATTR = "data-paste";
+
+/** The text a chip stands for: its `@path` mention, or a whole paste. */
+function chipText(chip: Element): string {
+  const paste = chip.getAttribute(PASTE_ATTR);
+  return paste !== null ? decodePaste(paste) : (chip.getAttribute("data-mention") ?? "");
+}
 
 /**
  * Set on the editable while `insertTextAtCaret` is applying an editing
@@ -108,7 +128,7 @@ function flatten(root: Node): string {
     if (element.classList.contains(FILE_TAG_CLASS)) {
       // Round-trip the original token so quoted (spaced) paths survive
       // chip → text → chip cycles intact.
-      out += element.getAttribute("data-mention") ?? "";
+      out += chipText(element);
       return;
     }
     if (element.tagName === "BR") {
@@ -193,10 +213,20 @@ export function setCaretOffset(el: HTMLElement, target: number) {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const element = node as HTMLElement;
     if (element.classList.contains(FILE_TAG_CLASS)) {
-      offset += (element.getAttribute("data-mention") ?? "").length;
+      // In front of the chip: nothing but the chip starts at this offset.
+      if (offset >= target && element.parentNode) {
+        place(element.parentNode, [...element.parentNode.childNodes].indexOf(element));
+        return;
+      }
+      offset += chipText(element).length;
       return;
     }
     if (element.tagName === "BR") {
+      // An empty line, or the break right behind a chip: no text node there.
+      if (offset >= target && element.parentNode) {
+        place(element.parentNode, [...element.parentNode.childNodes].indexOf(element));
+        return;
+      }
       offset += 1;
       return;
     }
@@ -239,8 +269,50 @@ function chipHtml(path: string): string {
   );
 }
 
-/** Build the editable's innerHTML from plain text (mentions → chips). */
+/** First lines of a paste for its tooltip. */
+function pastePreview(text: string): string {
+  const start = text.slice(0, 400);
+  const lines = start.split("\n");
+  const shown = lines.slice(0, 8).join("\n");
+  return shown.length < text.length ? `${shown}…` : shown;
+}
+
+/** Every line of it is quoted, empty ones included (see insertQuote). */
+function isQuote(text: string): boolean {
+  return !/(?:^|\n)(?!>)/.test(text);
+}
+
+function pasteChipHtml(text: string): string {
+  const lines = lineCount(text);
+  const quote = isQuote(text);
+  const name = i18n.t(quote ? "chat.quotedText" : "chat.pastedText");
+  const size =
+    lines > 1
+      ? i18n.t("chat.pastedLines", { lines: lines.toLocaleString() })
+      : i18n.t("chat.pastedChars", { chars: text.length.toLocaleString() });
+  const label = `${name} · ${size}`;
+  const hints = [i18n.t("chat.pastedExpandHint")];
+  // WKWebView has its own gesture for a plain paste.
+  if (!quote && !navigator.platform.includes("Mac")) hints.push(i18n.t("chat.pastedAsIsHint"));
+  const title = `${pastePreview(text)}\n\n${hints.join("\n")}`;
+  return (
+    `<span class="${FILE_TAG_CLASS} ${PASTE_TAG_CLASS}" contenteditable="false" ${PASTE_ATTR}="${escapeHtmlText(encodePaste(text))}" title="${escapeHtmlText(title)}">` +
+    `<span class="${FILE_TAG_CLASS}-icon">${getFileTreeIconSvg("paste.txt", false)}</span>` +
+    `<span class="${FILE_TAG_CLASS}-text" role="button">${escapeHtmlText(label)}</span>` +
+    `<span class="${FILE_TAG_CLASS}-close" role="button" aria-label="${escapeHtmlText(i18n.t("chat.removeTag", { name: label }))}">&times;</span>` +
+    `</span>`
+  );
+}
+
+/** Build the editable's innerHTML from plain text (mentions and remembered
+ *  long pastes → chips). */
 export function htmlFromText(text: string): string {
+  return splitPastes(text)
+    .map((part) => (part.pasted ? pasteChipHtml(part.text) : mentionHtml(part.text)))
+    .join("");
+}
+
+function mentionHtml(text: string): string {
   const parts: string[] = [];
   let lastIndex = 0;
   MENTION_RE.lastIndex = 0;
@@ -304,18 +376,25 @@ export function renderFileTags(el: HTMLElement): void {
  */
 function ensureCaretIn(el: HTMLElement) {
   const selection = window.getSelection();
-  const alreadyInside =
-    !!selection &&
+  const inside =
+    selection &&
     selection.rangeCount > 0 &&
-    el.contains(selection.getRangeAt(0).startContainer);
-  if (document.activeElement !== el) el.focus({ preventScroll: true });
-  if (alreadyInside) return;
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false);
-  const sel = window.getSelection();
-  sel?.removeAllRanges();
-  sel?.addRange(range);
+    el.contains(selection.getRangeAt(0).startContainer)
+      ? selection.getRangeAt(0)
+      : null;
+  const focused = document.activeElement === el;
+  if (inside && focused) return;
+  let range: Range;
+  if (inside) {
+    range = inside.cloneRange();
+  } else {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  if (!focused) el.focus({ preventScroll: true });
+  selection?.removeAllRanges();
+  selection?.addRange(range);
 }
 
 /**
@@ -342,18 +421,131 @@ function textToInsertHtml(text: string): string {
  * unavailable (jsdom).
  */
 export function insertTextAtCaret(el: HTMLElement, text: string) {
+  if (runEditingCommand(el, "insertHTML", textToInsertHtml(text))) return;
+  const lines = text.split("\n");
+  const fragment = document.createDocumentFragment();
+  lines.forEach((line, i) => {
+    if (i > 0) fragment.appendChild(document.createElement("br"));
+    if (line) fragment.appendChild(document.createTextNode(line));
+  });
+  insertFragmentAtCaret(el, fragment);
+}
+
+/**
+ * Insert clipboard text: a long one becomes a card, unless `asIs`. The card
+ * is followed by a space, like a mention, so that what is typed after it
+ * never joins the paste's last word into an `@` or `/` trigger.
+ */
+export function insertPastedText(el: HTMLElement, pasted: string, asIs = false) {
+  // The shape the field would give the text anyway: one kind of line break,
+  // and none of the characters that emitChange removes from the whole field.
+  const text = withoutMacFunctionKeys(pasted.replace(/\r\n|\r/g, "\n").replaceAll("\0", ""));
+  if (asIs || !isLongPaste(text)) {
+    insertTextAtCaret(el, pasted);
+    return;
+  }
+  rememberPaste(text);
+  ensureCaretIn(el);
+  const start = getCaretOffset(el);
+  const before = el.querySelectorAll(`.${PASTE_TAG_CLASS}`).length;
+  const html = sanitizeEditableHtml(`${pasteChipHtml(text)} `);
+  if (!runEditingCommand(el, "insertHTML", html)) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    insertFragmentAtCaret(el, template.content);
+  }
+  if (el.querySelectorAll(`.${PASTE_TAG_CLASS}`).length > before) {
+    // Chromium leaves the caret in front of a non-editable insert.
+    setCaretOffset(el, start + text.length + 1);
+  } else {
+    // An editing host that will not keep the card must not cost the user the
+    // paste.
+    insertTextAtCaret(el, text);
+  }
+}
+
+/** What follows a quote: one empty line, because text directly below it would
+ *  still belong to the quote in Markdown. The third break is the line the caret
+ *  is on; the engine drops it with the first character typed there. */
+const AFTER_QUOTE = "\n\n\n";
+
+/**
+ * Put a quote behind what the field already holds, as a paragraph of its own,
+ * with the caret below it. A long one becomes a card, like a long paste. One
+ * undo step, so Ctrl+Z takes back exactly the quote.
+ */
+export function insertQuote(el: HTMLElement, quote: string) {
+  const text = extractText(el);
+  // Line breaks at the end (a previous quote's, or those of a field that was
+  // emptied by hand) make room for this one's own.
+  const kept = text.trim() === "" ? "" : text.replace(/\n+$/, "");
+  const gap = kept ? "\n\n" : "";
+  el.focus({ preventScroll: true });
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const selection = window.getSelection();
+  if (kept) {
+    setCaretOffset(el, kept.length);
+    const end = selection?.getRangeAt(0);
+    if (end) range.setStart(end.startContainer, end.startOffset);
+  }
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  if (!isLongPaste(quote)) {
+    insertTextAtCaret(el, `${gap}${quote}${AFTER_QUOTE}`);
+    return;
+  }
+  rememberPaste(quote);
+  const html = sanitizeEditableHtml(
+    `${textToInsertHtml(gap)}${pasteChipHtml(quote)}${textToInsertHtml(AFTER_QUOTE)}`,
+  );
+  if (!runEditingCommand(el, "insertHTML", html)) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    insertFragmentAtCaret(el, template.content);
+  }
+  setCaretOffset(el, extractText(el).length);
+}
+
+/** Replace a card by its text, as one undo step. */
+export function expandPasteChip(el: HTMLElement, chip: Element) {
+  const text = chipText(chip);
+  forgetPaste(text);
+  selectNode(chip);
+  insertTextAtCaret(el, text);
+}
+
+/** Remove a chip, as one undo step: a card can hold the only copy of what was
+ *  pasted. */
+export function removeChip(el: HTMLElement, chip: Element) {
+  selectNode(chip);
+  if (!runEditingCommand(el, "delete") || el.contains(chip)) chip.remove();
+}
+
+function selectNode(node: Node) {
+  const range = document.createRange();
+  range.selectNode(node);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+/** Run an editing command at the caret (see COMPOSER_INSERTING_ATTR). False
+ *  where the engine does not support it. */
+function runEditingCommand(el: HTMLElement, command: "insertHTML" | "delete", value?: string) {
   ensureCaretIn(el);
   el.setAttribute(COMPOSER_INSERTING_ATTR, "");
-  let inserted = false;
   try {
-    inserted = document.execCommand("insertHTML", false, textToInsertHtml(text));
+    return document.execCommand(command, false, value);
   } catch {
-    // Unsupported or rejected — fall through to the DOM insert.
-    inserted = false;
+    // Unsupported or rejected — the caller edits the DOM itself.
+    return false;
   } finally {
     el.removeAttribute(COMPOSER_INSERTING_ATTR);
   }
-  if (inserted) return;
+}
+
+function insertFragmentAtCaret(el: HTMLElement, fragment: DocumentFragment) {
   const selection = window.getSelection();
   let range: Range;
   if (selection && selection.rangeCount > 0 && el.contains(selection.getRangeAt(0).startContainer)) {
@@ -365,21 +557,7 @@ export function insertTextAtCaret(el: HTMLElement, text: string) {
   }
   range.deleteContents();
 
-  const lines = text.split("\n");
-  const fragment = document.createDocumentFragment();
-  let lastNode: Node | null = null;
-  lines.forEach((line, i) => {
-    if (i > 0) {
-      const br = document.createElement("br");
-      fragment.appendChild(br);
-      lastNode = br;
-    }
-    if (line) {
-      const node = document.createTextNode(line);
-      fragment.appendChild(node);
-      lastNode = node;
-    }
-  });
+  const lastNode = fragment.lastChild;
   range.insertNode(fragment);
   if (lastNode) {
     const caretRange = document.createRange();

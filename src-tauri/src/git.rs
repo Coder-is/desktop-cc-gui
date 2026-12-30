@@ -721,10 +721,10 @@ pub async fn git_repo_root(path: String) -> Result<String, String> {
 /// included, an arbitrarily large new file (build artifact, log) would
 /// otherwise be expanded into a full-content patch crossing IPC, while the
 /// frontend only ever renders the first DIFF_TRUNCATE_LINES lines.
-const MAX_DIFF_PATCH_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_DIFF_PATCH_BYTES: usize = 2 * 1024 * 1024;
 /// Appended when MAX_DIFF_PATCH_BYTES cuts the patch short, so the preview
 /// shows an explicit boundary instead of silently ending mid-file.
-const DIFF_TRUNCATED_MARKER: &str = "[... diff truncated: file too large to preview ...]\n";
+pub(crate) const DIFF_TRUNCATED_MARKER: &str = "[... diff truncated: file too large to preview ...]\n";
 
 /// Sync body of `git_diff` — with untracked content included, a large new
 /// file turns into a full-content patch; far too heavy for the IPC main
@@ -795,7 +795,7 @@ pub struct GitImageDiff {
     pub new: Option<String>,
 }
 
-fn image_data_url(file: &str, bytes: &[u8]) -> String {
+pub(crate) fn image_data_url(file: &str, bytes: &[u8]) -> String {
     format!(
         "data:{};base64,{}",
         crate::files::image_mime(Path::new(file)),
@@ -819,6 +819,15 @@ fn head_blob_bytes(repo: &Repository, file: &str) -> Result<Option<Vec<u8>>, Str
         return Ok(None);
     };
     let tree = head.peel_to_tree().map_err(|e| e.to_string())?;
+    tree_blob_bytes(repo, &tree, file)
+}
+
+/// `file` in `tree`; `None` for a path absent from that revision.
+pub(crate) fn tree_blob_bytes(
+    repo: &Repository,
+    tree: &git2::Tree<'_>,
+    file: &str,
+) -> Result<Option<Vec<u8>>, String> {
     let Ok(entry) = tree.get_path(Path::new(file)) else {
         return Ok(None);
     };
@@ -845,7 +854,7 @@ fn index_blob_bytes(repo: &Repository, file: &str) -> Result<Option<Vec<u8>>, St
 /// Current worktree bytes, confined to the repository directory so a crafted
 /// path (`../…` or a symlink pointing outside) cannot turn this into an
 /// arbitrary file read.
-fn worktree_image_bytes(repo: &Repository, file: &str) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn worktree_image_bytes(repo: &Repository, file: &str) -> Result<Option<Vec<u8>>, String> {
     let Some(workdir) = repo.workdir() else {
         return Ok(None);
     };
@@ -1279,7 +1288,7 @@ fn pull_request_url(web: &str, base: &str, branch: &str) -> String {
 
 /// The base branch a PR should target: origin's default (`origin/HEAD`), else
 /// `main` / `master` when they exist on origin.
-fn default_base_branch(repo: &Repository) -> Option<String> {
+pub(crate) fn default_base_branch(repo: &Repository) -> Option<String> {
     if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD") {
         if let Some(target) = reference.symbolic_target() {
             if let Some(name) = target.strip_prefix("refs/remotes/origin/") {
@@ -1466,7 +1475,7 @@ pub async fn git_pull(path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
-fn current_branch_name(repo: &Repository) -> Result<String, String> {
+pub(crate) fn current_branch_name(repo: &Repository) -> Result<String, String> {
     repo.head()
         .ok()
         .filter(|h| h.is_branch())

@@ -6,7 +6,7 @@ import { CenteredSpinner } from "@/components/base/empty-state";
 import { BrowserPane, useBrowserNavSync } from "@/features/browser/BrowserPane";
 import type { BrowserTab } from "@/features/browser/store";
 import { DiffView } from "@/features/git/DiffView";
-import type { DiffTarget } from "@/features/git/store";
+import { useGitStore, type DiffTarget } from "@/features/git/store";
 import type { EngineInfo, GitStatus, Workspace } from "@/lib/ipc";
 import { cx } from "@/utils/cx";
 import { creatorChatWorkspace, startCreatorChat } from "@/features/plugins/hub/creator-chat";
@@ -330,7 +330,11 @@ export function ChatCenterPane({
               workspacePath={diffView.workspacePath}
               target={diffView.target}
               status={diffStatus}
-              onBack={closeDiff}
+              onBack={
+                diffView.target.fromReview
+                  ? () => useGitStore.getState().openDiff(diffView.workspacePath, { file: "", staged: false, review: true })
+                  : closeDiff
+              }
             />
           )}
         </div>

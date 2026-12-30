@@ -31,6 +31,7 @@ import { requestCliLifecycle } from "@/features/settings/CliLifecycleDialogHost"
 import type { EngineId } from "@/features/settings/providers";
 import { isWeb } from "@/lib/platform";
 import { CliOnboardingBanner } from "./CliOnboardingBanner";
+import { QuoteSelection } from "./QuoteSelection";
 import { SessionErrorBanner } from "./SessionErrorBanner";
 import { PinnedChannelNotice } from "./PinnedChannelNotice";
 import { ContinuedElsewhereNotice, LinkedSourcePrelude } from "./LinkedSourcePrelude";
@@ -227,6 +228,7 @@ function ConversationBody({
   engineModelIds,
   onDismissError,
   onLoadEarlier,
+  composerInputRef,
 }: {
   active: ActiveSession | null;
   hasSession: boolean;
@@ -236,8 +238,10 @@ function ConversationBody({
   engineModelIds: readonly string[];
   onDismissError: () => void;
   onLoadEarlier: (sessionKey: string) => void;
+  composerInputRef: React.RefObject<ComposerInputHandle | null>;
 }) {
   const { t } = useTranslation();
+  const timelineBoxRef = useRef<HTMLDivElement | null>(null);
   // 空态的前提有两种，文案不能混：一条工作区都还没有时，「新建会话」会先
   // 弹目录选择器（use-chat-sidebar 的 handleNewSession），所以这里缺的不是
   // 「选一个会话」而是「先有一个可归属的目录」——先说来缺什么。
@@ -265,7 +269,7 @@ function ConversationBody({
           onDismiss={onDismissError}
         />
       )}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={timelineBoxRef} className="relative flex min-h-0 flex-1 flex-col">
         {!showTimeline && (
           <EmptyState className="text-body-medium">
             <div className="flex flex-col gap-1">
@@ -283,6 +287,9 @@ function ConversationBody({
           activeKey={showTimeline ? key : ""}
           onLoadEarlier={onLoadEarlier}
         />
+        {showTimeline && (
+          <QuoteSelection key={key} rootRef={timelineBoxRef} composerInputRef={composerInputRef} />
+        )}
       </div>
     </>
   );
@@ -733,6 +740,7 @@ export const ChatConversation = memo(function ChatConversation({
         engineModelIds={engineModelIds}
         onDismissError={handleDismissSessionError}
         onLoadEarlier={handleLoadEarlier}
+        composerInputRef={composerInputRef}
       />
 
       <ConversationFooter

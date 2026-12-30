@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -24,6 +25,7 @@ import {
   type ContextSegment,
   type UsageLimit,
 } from "@/components/application/agent-limits/agent-limits-card";
+import { Kbd } from "@/components/base/kbd";
 import { Tooltip, TooltipContent } from "@/components/base/tooltip/tooltip";
 import { ProjectFolderMenu } from "@/components/application/ai-chat/project-folder-menu";
 import {
@@ -41,8 +43,11 @@ import { useResizableComposer } from "@/components/application/ai-chat/use-resiz
 import { getProxyQuickToggleAction, type ProxyQuickToggleState } from "@/components/application/ai-chat/proxy-toggle";
 import {
   FILE_TAG_CLASS,
+  PASTE_TAG_CLASS,
+  expandPasteChip,
   extractText,
   htmlFromText,
+  removeChip,
   renderFileTags,
   sanitizeEditableHtml,
   setCaretOffset,
@@ -81,6 +86,8 @@ export interface ComposerInputHandle {
   focus: () => void;
   /** Insert plain text at the caret; `@/abs/path` mentions render as chips. */
   insertText: (text: string) => void;
+  /** Append a Markdown quote as its own paragraph and put the caret below it. */
+  insertQuote: (quote: string) => void;
   /** Focus the field and open the `/` picker, appending a line-start `/`
    *  when the caret is not already inside a slash trigger. */
   openSlashPicker: () => void;
@@ -132,6 +139,11 @@ export interface ComposerProps {
    *  a missing prerequisite, so the field stops advertising an Enter that is
    *  swallowed in that state. */
   placeholder?: string;
+  /** A guess at the next message, shown greyed out in place of the placeholder
+   *  while the field is empty. Tab or its button puts it into the field. */
+  suggestion?: string;
+  /** Escape in the empty field: the user does not want the suggestion. */
+  onDismissSuggestion?: () => void;
 }
 
 export function Composer({
@@ -154,7 +166,10 @@ export function Composer({
   workspacePath,
   engine,
   placeholder,
+  suggestion,
+  onDismissSuggestion,
 }: ComposerProps = {}) {
+  const { t } = useTranslation();
   const editableRef = useRef<HTMLDivElement>(null);
   // Track active IME composition synchronously; ComposerEditable also checks
   // keyCode 229 for WebKit's candidate-confirming Enter after compositionend.
@@ -178,8 +193,10 @@ export function Composer({
     // shows (browsers like to leave a stray <br> behind).
     // Never pass on macOS function-key characters some IMEs insert for arrow
     // presses (see composer-editable); the DOM is cleaned once composition ends.
-    const text = withoutMacFunctionKeys(extractText(el));
-    if (text === "" && el.innerHTML !== "") el.innerHTML = "";
+    // A lone <br> is no line: Chromium leaves it when the last text is deleted.
+    const emptied = el.childNodes.length === 1 && el.firstChild?.nodeName === "BR";
+    const text = emptied ? "" : withoutMacFunctionKeys(extractText(el));
+    if (text === "" && el.innerHTML !== "" && !isComposingRef.current) el.innerHTML = "";
     lastEmittedRef.current = text;
     onValueChange?.(text);
   }, [onValueChange]);
@@ -242,6 +259,14 @@ export function Composer({
     [replaceEditableText, emitChange, syncTags],
   );
 
+  const shownSuggestion = !value && !isComposing ? suggestion : undefined;
+  const suggestionId = useId();
+  const acceptSuggestion = () => {
+    if (!shownSuggestion) return;
+    editableRef.current?.focus();
+    setEditableText(shownSuggestion);
+  };
+
   // ArrowUp/ArrowDown recall of previously submitted prompts.
   const {
     handleKeyDown: handleHistoryKeyDown,
@@ -276,21 +301,27 @@ export function Composer({
     updateSlashTrigger,
   });
 
-  // Chip × removal via delegation (chips are raw DOM, not React).
+  // Chip clicks via delegation (chips are raw DOM, not React): × removes the
+  // chip, anywhere else on a pasted-text card puts its text into the field.
   useEffect(() => {
     const el = editableRef.current;
     if (!el) return;
     const onClick = (event: MouseEvent) => {
-      const close = (event.target as HTMLElement).closest?.(`.${FILE_TAG_CLASS}-close`);
-      if (!close) return;
+      const target = event.target as HTMLElement;
+      const chip = target.closest?.(`.${FILE_TAG_CLASS}`);
+      if (!chip) return;
+      const remove = target.closest(`.${FILE_TAG_CLASS}-close`) !== null;
+      if (!remove && !chip.classList.contains(PASTE_TAG_CLASS)) return;
       event.preventDefault();
       event.stopPropagation();
-      close.closest(`.${FILE_TAG_CLASS}`)?.remove();
+      if (remove) removeChip(el, chip);
+      else expandPasteChip(el, chip);
       emitChange();
+      syncTags();
     };
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);
-  }, [emitChange]);
+  }, [emitChange, syncTags]);
 
   return (
     <div
@@ -323,34 +354,66 @@ export function Composer({
       )}
 
       {!isCollapsed && (
-        <ComposerEditable
-          editableRef={editableRef}
-          sendShortcut={sendShortcut}
-          mentionOpen={mention != null}
-          slashOpen={slash != null}
-          botOpen={bot != null}
-          promptOpen={prompt != null}
-          completionSuffix={completion.suffix}
-          acceptCompletion={completion.accept}
-          setEditableText={setEditableText}
-          handleHistoryKeyDown={handleHistoryKeyDown}
-          resetHistoryNavigation={resetHistoryNavigation}
-          mentionMenuRef={mentionMenuRef}
-          slashMenuRef={slashMenuRef}
-          botMenuRef={botMenuRef}
-          promptMenuRef={promptMenuRef}
-          isComposingRef={isComposingRef}
-          setIsComposing={setIsComposing}
-          emitChange={emitChange}
-          syncTags={syncTags}
-          updateTriggers={updateTriggers}
-          disabled={disabled}
-          onSubmit={onSubmit}
-          onPasteImages={onPasteImages}
-          onPastePaths={onPastePaths}
-          manualHeightPx={manualHeightPx}
-          placeholder={placeholder}
-        />
+        <div className="flex items-start gap-1">
+          <ComposerEditable
+            editableRef={editableRef}
+            sendShortcut={sendShortcut}
+            mentionOpen={mention != null}
+            slashOpen={slash != null}
+            botOpen={bot != null}
+            promptOpen={prompt != null}
+            completionSuffix={completion.suffix}
+            acceptCompletion={completion.accept}
+            setEditableText={setEditableText}
+            handleHistoryKeyDown={handleHistoryKeyDown}
+            resetHistoryNavigation={resetHistoryNavigation}
+            mentionMenuRef={mentionMenuRef}
+            slashMenuRef={slashMenuRef}
+            botMenuRef={botMenuRef}
+            promptMenuRef={promptMenuRef}
+            isComposingRef={isComposingRef}
+            setIsComposing={setIsComposing}
+            emitChange={emitChange}
+            syncTags={syncTags}
+            updateTriggers={updateTriggers}
+            disabled={disabled}
+            onSubmit={onSubmit}
+            onPasteImages={onPasteImages}
+            onPastePaths={onPastePaths}
+            manualHeightPx={manualHeightPx}
+            placeholder={placeholder}
+            suggestion={
+              shownSuggestion
+                ? {
+                    text: shownSuggestion,
+                    buttonId: suggestionId,
+                    accept: acceptSuggestion,
+                    dismiss: onDismissSuggestion,
+                  }
+                : undefined
+            }
+          />
+          {shownSuggestion && (
+            <button
+              id={suggestionId}
+              type="button"
+              aria-label={t("chat.nextPromptLabel", { text: shownSuggestion })}
+              // The field keeps the caret (and a phone its keyboard state).
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={acceptSuggestion}
+              className={cx(
+                "mt-0.5 flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 select-none",
+                "text-caption-1-regular text-text-tertiary transition-colors duration-150 ease hover:text-text-primary",
+                "outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                // Without the key cap it has to look like a button by itself.
+                "pointer-coarse:h-8 pointer-coarse:bg-background-tertiary-default pointer-coarse:px-2.5 pointer-coarse:text-text-secondary",
+              )}
+            >
+              <Kbd className="pointer-coarse:hidden">Tab</Kbd>
+              {t("chat.nextPromptFill")}
+            </button>
+          )}
+        </div>
       )}
 
       {!isCollapsed && (

@@ -354,6 +354,10 @@ export function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 }
 
+export function isLinuxPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Linux/.test(navigator.platform);
+}
+
 export function getDefaultInterruptShortcut(): string {
   return isMacPlatform() ? "ctrl+c" : "ctrl+shift+c";
 }

@@ -1000,6 +1000,15 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             updated_at INTEGER NOT NULL,
             PRIMARY KEY(engine, session_id)
         );
+        -- The goal a Codex conversation has, as its last run left it: Codex
+        -- only tells it while a process runs (engine::codex_goal).
+        CREATE TABLE IF NOT EXISTS session_goals(
+            engine TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            goal TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(engine, session_id)
+        );
         -- Message bodies for full-text search. The transcript files stay
         -- the source of truth; this table is a derived index rebuilt by
         -- history::search::index_pending whenever a file's stat moves.

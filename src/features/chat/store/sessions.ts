@@ -44,6 +44,9 @@ import {
   upsertSessionMetaInto,
 } from "./engine-events";
 import { mergePlanReviewHistory } from "./plan-review";
+import { loadBackgroundTasks } from "../background-tasks";
+import { loadCodexGoals } from "../codex-goal";
+import { loadUnfinishedTurns } from "../unfinished-turns";
 import { withoutComposerAttachments } from "./attachments";
 import { persistSessionLinks, withSessionLink } from "./session-links";
 import i18n from "@/lib/i18n";
@@ -468,6 +471,7 @@ export interface SessionDeps {
   ) => void;
   forgetClosedTab: (key: string) => void;
   drainQueue: (key: string) => void;
+  deliverToGoal: (key: string) => void;
   markUnseenIfBackground: (key: string) => void;
   /** 一轮结束后的复盘计数钩子（store.ts 接记忆模块）。 */
   turnSettled: (key: string) => void;
@@ -501,6 +505,7 @@ export function createSessionActions(
     removeTab,
     forgetClosedTab,
     drainQueue,
+    deliverToGoal,
     markUnseenIfBackground,
     turnSettled,
   } = deps;
@@ -813,6 +818,7 @@ export function createSessionActions(
               set,
               get,
               drainQueue,
+              deliverToGoal,
               markUnseenIfBackground,
               upsertSessionMeta: (meta) => upsertSessionMetaInto(set, meta),
               refreshSessionUsage: (k) => get().refreshSessionUsage(k),
@@ -832,6 +838,9 @@ export function createSessionActions(
           listenComputerUseEscape(() => void get().interrupt()),
         ),
       );
+      void loadBackgroundTasks();
+      void loadUnfinishedTurns();
+      void loadCodexGoals();
       // Settings' CLI enable switch / channel edits: re-filter history and
       // picker options without a restart.
       const onCliConfigChanged = () => void get().refreshEngines();

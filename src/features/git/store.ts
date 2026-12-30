@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ipc, type BranchInfo, type GitStatus } from "@/lib/ipc";
+import { ipc, type BranchInfo, type GitReviewScope, type GitStatus } from "@/lib/ipc";
 import { errorText } from "@/lib/errors";
 import i18n from "@/lib/i18n";
 import { openExternal } from "@/lib/platform";
@@ -13,6 +13,10 @@ export interface DiffTarget {
   /** The slot shows the workspace's multi-model review instead of a file
    *  diff (features/review); `file` is unused then. */
   review?: boolean;
+  /** The file's change within a branch or one commit; `staged` is unused then. */
+  scope?: GitReviewScope;
+  /** Opened from a review's finding: going back returns to the review. */
+  fromReview?: boolean;
 }
 
 function isNotARepo(err: unknown): boolean {

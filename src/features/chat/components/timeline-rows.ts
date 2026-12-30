@@ -1,5 +1,10 @@
 import { AGENT_STATUS_ROLE, type Message } from "@/lib/ipc";
-import { isCompactCommandRow, isCompactSummaryRow, isResumeNudgeRow } from "../internal-rows";
+import {
+  isCompactCommandRow,
+  isCompactSummaryRow,
+  isGoalResumeRow,
+  isResumeNudgeRow,
+} from "../internal-rows";
 
 export type ProcessItem = {
   type: "tool" | "thinking";
@@ -24,8 +29,9 @@ export type TimelineRow =
   /** Host-sent compaction (/compact): renders as one grey line in place of the
    *  bubble and stays there, so the compaction is still traceable later.
    *  `done` switches the line to the past-tense text a reloaded transcript's
-   *  compaction summary (issue #1603) needs — that compaction already ended. */
-  | { kind: "curtain"; seq: number; done?: boolean };
+   *  compaction summary (issue #1603) needs — that compaction already ended.
+   *  `goal` is the line for sending a goal on its way again. */
+  | { kind: "curtain"; seq: number; done?: boolean; goal?: boolean };
 
 /** Letters, digits, or emoji make a segment real content. Harnesses emit
  * bare placeholder segments ("·", ".") between tool batches; rendered as a
@@ -66,11 +72,11 @@ function getMsgRow(message: Message, turnFinal: boolean): MsgRow {
 
 function getCurtainRow(
   message: Message,
-  done = false,
+  line: { done?: true; goal?: true } = {},
 ): Extract<TimelineRow, { kind: "curtain" }> {
   let row = curtainRowCache.get(message);
   if (!row) {
-    row = { kind: "curtain", seq: message.seq, ...(done ? { done: true } : {}) };
+    row = { kind: "curtain", seq: message.seq, ...line };
     curtainRowCache.set(message, row);
   }
   return row;
@@ -133,7 +139,12 @@ export function buildRows(messages: Message[]): TimelineRow[] {
     // A reloaded transcript's compaction summary is the same grey line, in
     // past tense: what is left of a compaction that already finished.
     if (isCompactSummaryRow(message)) {
-      rows.push(getCurtainRow(message, true));
+      rows.push(getCurtainRow(message, { done: true }));
+      i++;
+      continue;
+    }
+    if (isGoalResumeRow(message)) {
+      rows.push(getCurtainRow(message, { goal: true }));
       i++;
       continue;
     }

@@ -13,7 +13,7 @@ import { useSlashCommandStore } from "./slash-commands";
  * defined that command for the CLI, and the CLI expands it — the app
  * shortcut is only the fallback when no such command exists.
  */
-export type AppCommand = "new" | "compact" | "mcp" | "cua";
+export type AppCommand = "new" | "compact" | "mcp" | "cua" | "goal";
 
 /** Bare input → catalog key. `/clear` is an alias of `/new`: in-place
  *  clearing is a TUI feature no headless/protocol launch honors, and a new
@@ -23,20 +23,35 @@ export type AppCommand = "new" | "compact" | "mcp" | "cua";
  *
  *  `/ccgui-cua <task>` is the one app command that takes an argument (see
  *  ARG_COMMANDS): the line after the name is the task, and the app mounts
- *  its computer-use driver on that single send. */
+ *  its computer-use driver on that single send.
+ *
+ *  `/goal <objective>` is Codex's own: its app-server takes a goal as a
+ *  request, not as text, so the app has to make it. */
 const APP_COMMAND_NAMES: Record<string, AppCommand> = {
   "/new": "new",
   "/clear": "new",
   "/compact": "compact",
   "/mcp": "mcp",
   "/ccgui-cua": "cua",
+  "/goal": "goal",
 };
+
+/** Commands that exist in one engine's conversations only. Elsewhere the text
+ *  is the CLI's business: Claude Code has a `/goal` of its own. */
+const ENGINE_OF: Partial<Record<AppCommand, string>> = { goal: "codex" };
+
+function commandNamed(name: string, engine: string | undefined): AppCommand | null {
+  const command = APP_COMMAND_NAMES[name];
+  if (!command) return null;
+  const owner = ENGINE_OF[command];
+  return owner === undefined || owner === engine ? command : null;
+}
 
 /** Commands whose trailing text is a task argument rather than part of the
  *  command name. Every other app command matches the whole input —
  *  `/compact 聚焦改动` is the CLI's own command with an argument and must
  *  keep travelling to the engine verbatim. */
-const ARG_COMMANDS: ReadonlySet<AppCommand> = new Set<AppCommand>(["cua"]);
+const ARG_COMMANDS: ReadonlySet<AppCommand> = new Set<AppCommand>(["cua", "goal"]);
 
 /** One parsed app command: the command plus its task text (`""` for the
  *  argument-less forms). */
@@ -67,9 +82,10 @@ function shadowedByCatalog(
 export function matchAppCommand(
   value: string,
   workspacePath: string | null,
+  engine?: string,
 ): AppCommand | null {
   const name = value.trim();
-  const command = APP_COMMAND_NAMES[name];
+  const command = commandNamed(name, engine);
   if (!command) return null;
   if (shadowedByCatalog(name.slice(1), workspacePath)) return null;
   return command;
@@ -83,14 +99,15 @@ export function matchAppCommand(
 export function parseAppCommand(
   value: string,
   workspacePath: string | null,
+  engine?: string,
 ): AppCommandInput | null {
-  const exact = matchAppCommand(value, workspacePath);
+  const exact = matchAppCommand(value, workspacePath, engine);
   if (exact) return { command: exact, arg: "" };
   const trimmed = value.trim();
   const space = trimmed.search(/\s/);
   if (space < 0) return null;
   const head = trimmed.slice(0, space);
-  const command = APP_COMMAND_NAMES[head];
+  const command = commandNamed(head, engine);
   if (!command || !ARG_COMMANDS.has(command)) return null;
   if (shadowedByCatalog(head.slice(1), workspacePath)) return null;
   const arg = trimmed.slice(space).trim();
@@ -103,15 +120,15 @@ export function parseAppCommand(
  *  app handler owns the behavior, so showing both would offer two different
  *  `/clear`s. User-defined disk commands still shadow the app row through
  *  `matchAppCommands`, as before. */
-export function isAppCommandName(name: string): boolean {
+export function isAppCommandName(name: string, engine?: string): boolean {
   const normalized = name.trim().replace(/^\//, "").toLowerCase();
-  return Boolean(APP_COMMAND_NAMES[`/${normalized}`]);
+  return commandNamed(`/${normalized}`, engine) !== null;
 }
 
 /** The `/` picker's built-in group: one row per app-level command. Rows are
  *  frontend-injected (the backend catalog never emits kind "app"). */
-export function appCommandEntries(): SlashCommandEntry[] {
-  return [
+export function appCommandEntries(engine?: string): SlashCommandEntry[] {
+  const entries: SlashCommandEntry[] = [
     {
       name: "new",
       description: i18n.t("chat.slashAppNew"),
@@ -136,6 +153,12 @@ export function appCommandEntries(): SlashCommandEntry[] {
       source: "app",
       kind: "app",
     },
+    {
+      name: "goal",
+      description: i18n.t("chat.slashAppGoal"),
+      source: "app",
+      kind: "app",
+    },
     // 电脑操控入口：暂时隐藏（输入框仍可手动输入 /ccgui-cua），恢复时取消注释。
     // {
     //   name: "ccgui-cua",
@@ -144,6 +167,7 @@ export function appCommandEntries(): SlashCommandEntry[] {
     //   kind: "app",
     // },
   ];
+  return entries.filter((entry) => commandNamed(`/${entry.name}`, engine) !== null);
 }
 
 /** App rows for a picker query: same contains-filter as the catalog, minus
@@ -152,9 +176,10 @@ export function appCommandEntries(): SlashCommandEntry[] {
 export function matchAppCommands(
   entries: SlashCommandEntry[] | undefined,
   query: string,
+  engine?: string,
 ): SlashCommandEntry[] {
   const q = query.trim().toLowerCase();
-  return appCommandEntries().filter((entry) => {
+  return appCommandEntries(engine).filter((entry) => {
     if (
       q &&
       !entry.name.toLowerCase().includes(q) &&

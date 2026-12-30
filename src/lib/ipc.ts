@@ -454,6 +454,69 @@ export interface SendResult {
   sessionId: string | null;
 }
 
+/** One command or agent an engine runs beside the conversation. */
+export interface BackgroundTask {
+  /** The engine's own handle; unique within its run. */
+  id: string;
+  kind: "command" | "agent" | "other";
+  /** The model's description; empty when the engine reported none. */
+  title: string;
+  command?: string;
+  /** Unix ms. */
+  startedAt: number;
+}
+
+/** One run's background work, always the complete list. */
+export interface BackgroundWork {
+  runId: string;
+  engine: string;
+  sessionId: string | null;
+  tasks: BackgroundTask[];
+}
+
+/** A conversation whose turn was cut off when the app last went away. */
+export interface UnfinishedTurn {
+  engine: string;
+  sessionId: string;
+  /** Unix ms of that turn's start. */
+  startedAt: number;
+}
+
+/** A Codex goal: what a conversation keeps working on, turn after turn. */
+export interface CodexGoal {
+  objective: string;
+  /** Codex's own word: active, paused, blocked, usageLimited, budgetLimited or
+   *  complete. */
+  status: string;
+  /** Null = no limit. */
+  tokenBudget: number | null;
+  tokensUsed: number;
+  timeUsedSeconds: number;
+  /** Turns spent on it so far. */
+  rounds: number;
+  /** Why the app paused a goal nobody asked it to pause. */
+  pausedBy?: "message" | "idle" | "failed";
+  /** Tells a new goal of the same conversation from the one before. */
+  createdAt: number;
+}
+
+export interface SessionCodexGoal extends CodexGoal {
+  sessionId: string;
+  /** The run that has the conversation open right now. */
+  runId?: string;
+}
+
+/** What a send does with the conversation's goal, instead of saying something. */
+export type CodexGoalRun =
+  | { action: "start"; objective: string; tokenBudget?: number | null }
+  | { action: "resume" };
+
+/** A change that needs no run of its own. An objective of null stays as it is;
+ *  a tokenBudget of null lifts the limit. */
+export type CodexGoalChange =
+  | { action: "pause" | "resume" | "clear" }
+  | { action: "edit"; objective: string | null; tokenBudget: number | null };
+
 /** 会话分叉：`fork_session` 的返回。命令返回时分叉会话**已经落盘**（前缀转录本
  *  写好 + `sessions` 行登记完成），前端直接按 `targetSessionId` 打开即可。 */
 export interface ForkPlan {
@@ -623,6 +686,7 @@ export interface AppSettings {
    *  null = unbound. Defaults live in src/features/shortcuts/actions.ts;
    *  interruptShortcut null = platform default (mac ctrl+c, win ctrl+shift+c). */
   newSessionShortcut?: string | null;
+  nextAttentionShortcut?: string | null;
   interruptShortcut?: string | null;
   commandPaletteShortcut?: string | null;
   sidebarSearchShortcut?: string | null;
@@ -669,6 +733,12 @@ export interface AppSettings {
   /** File tree entries Git ignores (设置 → 通用 → 行为): absent/false = listed
    *  and drawn faded, true = hidden from the tree. */
   fileTreeHideIgnored?: boolean | null;
+  /** Hold off idle sleep while a conversation runs (设置 → 通用 → 行为):
+   *  absent/false = the computer sleeps as usual. */
+  keepAwakeWhileRunning?: boolean | null;
+  /** Guess the next prompt after a turn (设置 → 通用 → 行为): absent/false =
+   *  no; it costs one more request per turn. Claude Code and Codex only. */
+  guessNextPrompt?: boolean | null;
   /** Beta entry points (设置 → 其他 → 内测功能): feature id -> enabled.
    *  Missing/false = the entry stays hidden (default off). */
   betaFeatures?: Record<string, boolean> | null;
@@ -1231,6 +1301,29 @@ export interface GitStatus {
 export interface GitImageDiff {
   old: string | null;
   new: string | null;
+}
+
+/** What a review covers besides the uncommitted changes: everything since the
+ *  checkout left `base`, or one commit. The subject is only for labels. */
+export type GitReviewScope =
+  | { kind: "branch"; base: string }
+  | { kind: "commit"; sha: string; subject: string };
+
+/** One file a review scope changed. */
+export interface GitScopeFile {
+  /** Repository-relative; the new name of a renamed file. */
+  path: string;
+  changedLines: number;
+  /** Null when it is too large to pass on. */
+  patch: string | null;
+}
+
+export interface GitCommitInfo {
+  sha: string;
+  subject: string;
+  author: string;
+  /** Epoch milliseconds. */
+  time: number;
 }
 
 /** Compact status for a directory that is itself a Git worktree root. */
@@ -1812,6 +1905,8 @@ export const ipc = {
      *  原生 compact RPC 命令。用户自定义的同名目录命令不会带这个标记，
      *  仍然作为普通提示词发给 CLI。 */
     nativeCompact?: boolean;
+    /** Work on a Codex goal: the prompt text then only names it. */
+    goal?: CodexGoalRun | null;
     imagePaths: string[] | null;
     model: string | null;
     effort: string | null;
@@ -1831,6 +1926,30 @@ export const ipc = {
   /** Which of these run ids the host still runs: the orphan sweep asks
    *  before settling a run that has gone silent. */
   liveRuns: (runIds: string[]) => invoke<string[]>("live_runs", { runIds }),
+  /** Everything the engines still run in the background, for a UI that
+   *  starts while it runs; changes arrive as `background_tasks` events. */
+  backgroundTasks: () => invoke<BackgroundWork[]>("background_tasks"),
+  /** Stop one listed task; the conversation and its other tasks go on.
+   *  False when it had already ended. */
+  stopBackgroundTask: (runId: string, taskId: string) =>
+    invoke<boolean>("stop_background_task", { runId, taskId }),
+  /** Turns the previous run of the app left unfinished, newest first. */
+  unfinishedTurns: () => invoke<UnfinishedTurn[]>("unfinished_turns"),
+  /** Do not offer to continue this one again. */
+  dismissUnfinishedTurn: (engine: string, sessionId: string) =>
+    invoke<void>("dismiss_unfinished_turn", { engine, sessionId }),
+  /** Every conversation with a Codex goal; changes arrive as `goal` events. */
+  codexGoals: () => invoke<SessionCodexGoal[]>("codex_goals"),
+  /** Pause, change or drop a goal, whether or not it is being worked on. */
+  changeCodexGoal: (sessionId: string, change: CodexGoalChange) =>
+    invoke<void>("change_codex_goal", { sessionId, change }),
+  /** Say something to a goal in progress; the goal goes on. */
+  tellCodexGoal: (
+    sessionId: string,
+    workspacePath: string,
+    prompt: string,
+    imagePaths: string[] | null,
+  ) => invoke<void>("tell_codex_goal", { sessionId, workspacePath, prompt, imagePaths }),
   // 电脑操控 (computer use)
   /** macOS TCC probe. `osPermissionsRequired` is false on Windows/Linux,
    *  where the driver needs no OS grant. */
@@ -2331,6 +2450,18 @@ export const ipc = {
   /** Image files diff as bytes, not patch text. */
   gitDiffImages: (path: string, file: string, staged: boolean) =>
     invoke<GitImageDiff>("git_diff_images", { path, file, staged }),
+  /** Every file a branch or one commit changed, with its patch. */
+  gitScopeChanges: (path: string, scope: GitReviewScope) =>
+    invoke<GitScopeFile[]>("git_scope_changes", { path, scope }),
+  /** One file's patch within the scope; empty when the scope left it alone. */
+  gitScopeDiff: (path: string, scope: GitReviewScope, file: string) =>
+    invoke<string>("git_scope_diff", { path, scope, file }),
+  gitScopeImages: (path: string, scope: GitReviewScope, file: string) =>
+    invoke<GitImageDiff>("git_scope_images", { path, scope, file }),
+  /** The branch a review compares with until the user picks another. */
+  gitReviewBase: (path: string) => invoke<string | null>("git_review_base", { path }),
+  /** Newest commits of the checkout, or those matching the query. */
+  gitCommits: (path: string, query: string) => invoke<GitCommitInfo[]>("git_commits", { path, query }),
   gitStage: (path: string, files: string[]) => invoke<void>("git_stage", { path, files }),
   gitUnstage: (path: string, files: string[]) =>
     invoke<void>("git_unstage", { path, files }),

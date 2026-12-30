@@ -112,27 +112,47 @@ pub struct EventSink {
     name: &'static str,
     inner: Mutex<Pending>,
     flush_interval: Duration,
+    /// Sees every event of this sink on its way out.
+    observer: Option<Observer>,
 }
+
+type Observer = Box<dyn Fn(&Value) + Send + Sync>;
 
 impl EventSink {
     pub fn new(emitter: Arc<dyn Emit>) -> Arc<Self> {
-        Self::with_interval(emitter, ENGINE_EVENT_NAME, CHAT_FLUSH_INTERVAL)
+        Self::with_interval(emitter, ENGINE_EVENT_NAME, CHAT_FLUSH_INTERVAL, None)
+    }
+
+    /// The chat sink with someone reading along. `observer` runs on the engine
+    /// readers for every event, so it has to be quick.
+    pub fn observed(
+        emitter: Arc<dyn Emit>,
+        observer: impl Fn(&Value) + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Self::with_interval(
+            emitter,
+            ENGINE_EVENT_NAME,
+            CHAT_FLUSH_INTERVAL,
+            Some(Box::new(observer)),
+        )
     }
 
     /// Batched sink emitting under a custom event name (e.g. terminal output).
     pub fn with_name(emitter: Arc<dyn Emit>, name: &'static str) -> Arc<Self> {
-        Self::with_interval(emitter, name, FLUSH_INTERVAL)
+        Self::with_interval(emitter, name, FLUSH_INTERVAL, None)
     }
 
     fn with_interval(
         emitter: Arc<dyn Emit>,
         name: &'static str,
         flush_interval: Duration,
+        observer: Option<Observer>,
     ) -> Arc<Self> {
         Arc::new(Self {
             emitter,
             name,
             flush_interval,
+            observer,
             inner: Mutex::new(Pending {
                 events: Vec::new(),
                 bytes: 0,
@@ -146,6 +166,9 @@ impl EventSink {
     }
 
     pub fn push(self: &Arc<Self>, event: Value) {
+        if let Some(observer) = &self.observer {
+            observer(&event);
+        }
         let Ok(json) = serde_json::to_string(&event) else {
             return;
         };

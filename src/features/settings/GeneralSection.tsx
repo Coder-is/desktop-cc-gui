@@ -16,6 +16,7 @@ import {
 } from "@/components/application/settings/settings-rows";
 import { ipc, type AppSettings } from "@/lib/ipc";
 import { IS_WINDOWS, isWeb, pickFile } from "@/lib/platform";
+import { CAN_KEEP_AWAKE } from "./keep-awake";
 import { applyTheme } from "./theme";
 import ChevronDown from "lucide-react/dist/esm/icons/chevron-down";
 import { Collapsible } from "@/components/application/collapsible/collapsible";
@@ -43,6 +44,7 @@ import { changeZoom, onZoomChange, readZoomPct, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } 
 import { PromptHistoryManager, PromptHistoryToggleRow } from "./PromptHistorySettings";
 import { FileTreeHideIgnoredRow } from "./FileTreeHideIgnoredRow";
 import { useChatStore } from "@/features/chat/store";
+import { useNextPrompts } from "@/features/chat/next-prompt";
 import { setChatViewMode, useChatViewMode, type ChatViewMode } from "@/features/chat/view-mode";
 import { applyChatColumnWidth, useChatColumnWidth } from "@/features/chat/chat-column";
 import {
@@ -235,6 +237,25 @@ function useGeneralSettingsState() {
     useChatStore.getState().setAlwaysShowReplyDetails(alwaysShow);
     void save({ alwaysShowReplyDetails: alwaysShow });
   };
+  // The host acts on this one by itself, so the switch must not claim more
+  // than what was saved.
+  const onKeepAwakeChange = async (keepAwake: boolean) => {
+    if (!settings) return;
+    const before = settings.keepAwakeWhileRunning;
+    setSettings({ ...settings, keepAwakeWhileRunning: keepAwake });
+    if (!(await save({ keepAwakeWhileRunning: keepAwake }))) {
+      setSettings((current) => current && { ...current, keepAwakeWhileRunning: before });
+    }
+  };
+  const onGuessNextPromptChange = async (guessNextPrompt: boolean) => {
+    if (!settings) return;
+    const before = settings.guessNextPrompt;
+    setSettings({ ...settings, guessNextPrompt });
+    if (!guessNextPrompt) useNextPrompts.setState({ byKey: {} });
+    if (!(await save({ guessNextPrompt }))) {
+      setSettings((current) => current && { ...current, guessNextPrompt: before });
+    }
+  };
   const onWideLayoutChange = (wide: boolean) => {
     if (!settings) return;
     setSettings({ ...settings, chatWideLayout: wide });
@@ -348,6 +369,8 @@ function useGeneralSettingsState() {
     onThinkingAutoCollapseChange,
     onStallAutoStopChange,
     onAlwaysShowReplyDetailsChange,
+    onKeepAwakeChange,
+    onGuessNextPromptChange,
     typographyBusy,
     onTypographyChange,
     onWideLayoutChange,
@@ -832,13 +855,15 @@ function fileName(path: string): string {
 }
 
 /** Behavior card: composer send shortcut, thinking auto-collapse, stalled
- *  turn auto-stop, notifications, prompt history, hiding Git-ignored files in
- *  the file tree. */
+ *  turn auto-stop, keeping the computer awake, guessing the next message,
+ *  notifications, prompt history, hiding Git-ignored files in the file tree. */
 function BehaviorCard({
   settings,
   onSendShortcutChange,
   onThinkingAutoCollapseChange,
   onStallAutoStopChange,
+  onKeepAwakeChange,
+  onGuessNextPromptChange,
   onAlwaysShowReplyDetailsChange,
   onNotificationPrefChange,
 }: {
@@ -846,6 +871,8 @@ function BehaviorCard({
   onSendShortcutChange: (key: Key | null) => void;
   onThinkingAutoCollapseChange: (autoCollapse: boolean) => void;
   onStallAutoStopChange: (minutes: number) => void;
+  onKeepAwakeChange: (keepAwake: boolean) => void;
+  onGuessNextPromptChange: (guess: boolean) => void;
   onAlwaysShowReplyDetailsChange: (alwaysShow: boolean) => void;
   onNotificationPrefChange: (patch: Partial<AppSettings>) => void;
 }) {
@@ -903,6 +930,32 @@ function BehaviorCard({
             ))}
             <SelectItem id="0">{t("settings.stallAutoStopOff")}</SelectItem>
           </Select>
+        </SettingsRow>
+        {CAN_KEEP_AWAKE && (
+          <SettingsRow
+            anchor="keepAwakeWhileRunning"
+            label={t("settings.keepAwakeWhileRunning")}
+            description={t("settings.keepAwakeWhileRunningDesc")}
+          >
+            <Switch
+              size="sm"
+              aria-label={t("settings.keepAwakeWhileRunning")}
+              isSelected={settings.keepAwakeWhileRunning === true}
+              onChange={onKeepAwakeChange}
+            />
+          </SettingsRow>
+        )}
+        <SettingsRow
+          anchor="guessNextPrompt"
+          label={t("settings.guessNextPrompt")}
+          description={t("settings.guessNextPromptDesc")}
+        >
+          <Switch
+            size="sm"
+            aria-label={t("settings.guessNextPrompt")}
+            isSelected={settings.guessNextPrompt === true}
+            onChange={onGuessNextPromptChange}
+          />
         </SettingsRow>
         <SettingsRow
           anchor="alwaysShowReplyDetails"
@@ -1071,6 +1124,8 @@ export function GeneralSection() {
     onSendShortcutChange,
     onThinkingAutoCollapseChange,
     onStallAutoStopChange,
+    onKeepAwakeChange,
+    onGuessNextPromptChange,
     onAlwaysShowReplyDetailsChange,
     onWideLayoutChange,
     fontBusy,
@@ -1116,6 +1171,8 @@ export function GeneralSection() {
           onSendShortcutChange={onSendShortcutChange}
           onThinkingAutoCollapseChange={onThinkingAutoCollapseChange}
           onStallAutoStopChange={onStallAutoStopChange}
+          onKeepAwakeChange={onKeepAwakeChange}
+          onGuessNextPromptChange={onGuessNextPromptChange}
           onAlwaysShowReplyDetailsChange={onAlwaysShowReplyDetailsChange}
           onNotificationPrefChange={onNotificationPrefChange}
         />

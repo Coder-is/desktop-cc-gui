@@ -147,6 +147,11 @@ pub struct AppSettings {
     /// None = unbound. Defaults mirror src/features/shortcuts/actions.ts.
     #[serde(default = "default_new_session_shortcut")]
     pub new_session_shortcut: Option<String>,
+    /// Jump to the next chat that waits for the user.
+    /// None = the platform's own default, chosen by the frontend: Linux input
+    /// methods keep the key the others use.
+    #[serde(default)]
+    pub next_attention_shortcut: Option<String>,
     /// None = platform default (mac ctrl+c, win ctrl+shift+c), resolved
     /// frontend-side via getDefaultInterruptShortcut().
     #[serde(default)]
@@ -221,6 +226,14 @@ pub struct AppSettings {
     /// listed, drawn faded; Some(true) = hidden from the tree.
     #[serde(default)]
     pub file_tree_hide_ignored: Option<bool>,
+    /// Hold off idle sleep while a conversation runs (设置 → 通用 → 行为,
+    /// keep_awake.rs): None/Some(false) = the computer sleeps as usual.
+    #[serde(default)]
+    pub keep_awake_while_running: Option<bool>,
+    /// Guess the next prompt after a chat turn (设置 → 通用 → 行为,
+    /// engine/next_prompt.rs): None/Some(false) = no; it costs a request.
+    #[serde(default)]
+    pub guess_next_prompt: Option<bool>,
     /// Beta entry points (设置 → 其他 → 内测功能): feature id -> enabled.
     /// Empty/missing = the entry stays hidden; every id is off by default.
     #[serde(default)]
@@ -464,6 +477,7 @@ impl Default for AppSettings {
             code_font_file: String::new(),
             composer_send_shortcut: default_composer_send_shortcut(),
             new_session_shortcut: default_new_session_shortcut(),
+            next_attention_shortcut: None,
             interrupt_shortcut: None,
             command_palette_shortcut: default_command_palette_shortcut(),
             sidebar_search_shortcut: default_sidebar_search_shortcut(),
@@ -490,6 +504,8 @@ impl Default for AppSettings {
             notify_when_unfocused_only: None,
             chat_wide_layout: None,
             file_tree_hide_ignored: None,
+            keep_awake_while_running: None,
+            guess_next_prompt: None,
             beta_features: HashMap::new(),
             mcp_launch_modes: HashMap::new(),
             terminal_shell_path: None,
@@ -1087,7 +1103,11 @@ pub(crate) fn persist_settings_committed(
     settings: &mut AppSettings,
 ) -> Result<Option<String>, String> {
     let path = crate::paths::settings_path();
-    persist_settings_to(settings, &path)
+    let warning = persist_settings_to(settings, &path)?;
+    // Only what is really on disk: a rejected write leaves the old choice on.
+    crate::keep_awake::set_enabled(settings.keep_awake_while_running == Some(true));
+    crate::engine::next_prompt::set_enabled(settings.guess_next_prompt == Some(true));
+    Ok(warning)
 }
 
 fn persist_settings_to(

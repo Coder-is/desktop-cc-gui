@@ -19,6 +19,8 @@ mod codex_approval;
 mod codex_provider_env;
 mod codex_read_only;
 mod codex_usage;
+pub mod background_tasks;
+pub mod codex_goal;
 pub mod dsh;
 mod dsh_images;
 mod dsh_session;
@@ -36,6 +38,7 @@ mod kimi_acp;
 pub mod minimax;
 mod minimax_acp;
 pub mod models;
+pub mod next_prompt;
 pub mod opencode;
 pub mod opencode_server;
 mod opencode_session;
@@ -49,6 +52,7 @@ mod reader;
 mod registry;
 pub mod resolve;
 mod shell_env;
+pub mod unfinished;
 pub mod wsl_transport;
 
 pub(crate) use resolve::command_for_binary;
@@ -141,6 +145,9 @@ pub struct SendRequest {
     /// True only for ccgui's intercepted `/compact`; a user-defined catalog
     /// command with the same text remains an ordinary CLI prompt.
     pub native_compact: bool,
+    /// Work on the conversation's goal instead of answering a message (Codex
+    /// only); `prompt` then holds nothing but the contributions.
+    pub goal: Option<codex_goal::GoalRun>,
     pub images: Vec<String>,
     pub model: Option<String>,
     /// Reasoning effort ("low" | "medium" | "high" | "xhigh" | "max" | "ultra"); engines without an
@@ -594,6 +601,7 @@ fn prepare_launch(
     prompt: String,
     prompt_contributions: Vec<PromptContribution>,
     native_compact: Option<bool>,
+    goal: Option<codex_goal::GoalRun>,
     image_paths: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
@@ -612,6 +620,23 @@ fn prepare_launch(
     // native CLI files remain the official configuration.
     crate::config::ensure_engine_enabled(engine)?;
     ensure_plan_approval(engine, engine_impl.as_ref(), permission.as_deref())?;
+    if let Some(goal) = &goal {
+        // The UI refuses these before the draft is gone; a goal that silently
+        // dropped an image or sat in plan mode would only look like it runs.
+        if engine != "codex" || wsl {
+            return Err(format!("{}: engine {engine}", codex_goal::UNSUPPORTED));
+        }
+        if permission.as_deref() == Some("plan") {
+            return Err("a goal does not run in plan mode".into());
+        }
+        if image_paths.as_ref().is_some_and(|images| !images.is_empty()) {
+            return Err("a goal cannot carry images".into());
+        }
+        if let codex_goal::GoalRun::Start { objective, token_budget } = goal {
+            codex_goal::check_objective(objective)?;
+            codex_goal::check_budget(*token_budget)?;
+        }
+    }
     // 记忆工具注入的是本机 exe + 本机数据库,远端(WSL)CLI 拉不起来。
     // 发送时提示词快照已经冻结(里面写着「用 memory 工具」),所以这里显式
     // 拒绝,而不是挂一个起不来的服务器让模型自己发现工具不存在。
@@ -690,9 +715,10 @@ fn prepare_launch(
     let req = SendRequest {
         session_id: session_id.filter(|s| !s.trim().is_empty()),
         workspace: PathBuf::from(workspace_path),
-        prompt: effective_prompt(&prompt, prompt_contributions),
+        prompt: effective_prompt(if goal.is_some() { "" } else { &prompt }, prompt_contributions),
         prompt_contributions: Vec::new(),
         native_compact: native_compact.unwrap_or(false) && honors_native_compact(engine),
+        goal,
         images: image_paths.unwrap_or_default(),
         model,
         effort,
@@ -848,6 +874,7 @@ pub async fn send_message(
     prompt: String,
     prompt_contributions: Vec<PromptContribution>,
     native_compact: Option<bool>,
+    goal: Option<codex_goal::GoalRun>,
     image_paths: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
@@ -866,6 +893,7 @@ pub async fn send_message(
         prompt,
         prompt_contributions,
         native_compact,
+        goal,
         image_paths,
         model,
         effort,
@@ -911,6 +939,7 @@ pub(crate) async fn plugin_agent_send(
         session_id,
         prompt,
         Vec::new(),
+        None,
         None,
         None,
         model,
@@ -977,6 +1006,7 @@ pub(crate) async fn mission_agent_send(
         Vec::new(),
         None,
         None,
+        None,
         model,
         effort,
         None,
@@ -1028,6 +1058,7 @@ pub(crate) async fn bot_team_agent_send(
         Vec::new(),
         None,
         None,
+        None,
         model,
         None,
         permission,
@@ -1067,6 +1098,7 @@ pub(crate) async fn translate_text_send(
         Vec::new(),
         None,
         None,
+        None,
         model,
         effort,
         None,
@@ -1090,6 +1122,7 @@ pub async fn send_message_inner(
     prompt: String,
     prompt_contributions: Vec<PromptContribution>,
     native_compact: Option<bool>,
+    goal: Option<codex_goal::GoalRun>,
     image_paths: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
@@ -1109,6 +1142,7 @@ pub async fn send_message_inner(
         prompt,
         prompt_contributions,
         native_compact,
+        goal,
         image_paths,
         model,
         effort,
@@ -1134,6 +1168,7 @@ async fn send_message_inner_with_sink(
     prompt: String,
     prompt_contributions: Vec<PromptContribution>,
     native_compact: Option<bool>,
+    goal: Option<codex_goal::GoalRun>,
     image_paths: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
@@ -1146,6 +1181,17 @@ async fn send_message_inner_with_sink(
     allowed_tools: Option<Vec<String>>,
     no_tools: bool,
 ) -> Result<SendResult, String> {
+    // Written down while it runs, so that a turn the app takes down with it can
+    // be offered again after the next start. Compaction is housekeeping: there
+    // would be nothing to continue.
+    let journal = (sink.is_chat()
+        && native_compact != Some(true)
+        && !prompt.trim_start().starts_with("/compact"))
+    .then(|| Arc::clone(state.processes.unfinished()));
+    // This is the prompt the last turn's process may still be guessing at.
+    if let Some(session_id) = session_id.as_deref() {
+        state.processes.end_guess(session_id).await;
+    }
     // A claude process may still be alive for a background task's follow-up
     // turn on this very session. A new process would stop that task, so the
     // prompt goes into the live one instead and its events keep their run id.
@@ -1179,6 +1225,10 @@ async fn send_message_inner_with_sink(
         )
         .await?
         {
+            if let Some(journal) = &journal {
+                journal.started(&live_run, &engine, session_id.as_deref());
+                journal.launched(&live_run, &engine, session_id.as_deref());
+            }
             return Ok(SendResult {
                 run_id: live_run,
                 session_id,
@@ -1231,6 +1281,11 @@ async fn send_message_inner_with_sink(
         map.insert(run_id.clone(), entry);
     }
     let reserved = run_id.clone();
+    // Before the launch: a quick turn may be over by the time it returns.
+    if let Some(journal) = &journal {
+        journal.started(&reserved, &engine, session_id.as_deref());
+    }
+    let (launched_engine, known_session) = (engine.clone(), session_id.clone());
     let result = send_reserved(
         state,
         sink,
@@ -1240,6 +1295,7 @@ async fn send_message_inner_with_sink(
         prompt,
         prompt_contributions,
         native_compact,
+        goal,
         image_paths,
         model,
         effort,
@@ -1257,6 +1313,16 @@ async fn send_message_inner_with_sink(
     .await;
     if result.is_err() {
         state.processes.remove_reservation(&reserved);
+    }
+    if let Some(journal) = &journal {
+        match &result {
+            Ok(sent) => journal.launched(
+                &reserved,
+                &launched_engine,
+                sent.session_id.as_deref().or(known_session.as_deref()),
+            ),
+            Err(_) => journal.ended(&reserved),
+        }
     }
     result
 }
@@ -1308,6 +1374,7 @@ async fn send_reserved(
     prompt: String,
     prompt_contributions: Vec<PromptContribution>,
     native_compact: Option<bool>,
+    goal: Option<codex_goal::GoalRun>,
     image_paths: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
@@ -1359,6 +1426,7 @@ async fn send_reserved(
                 prompt,
                 prompt_contributions,
                 native_compact,
+                goal,
                 image_paths,
                 model,
                 effort,
@@ -1385,6 +1453,11 @@ async fn send_reserved(
         })
         .await
         .map_err(|e| format!("prepare launch task failed: {e}"))??;
+    let guess_next = next_prompt::wanted(&engine, sink.is_chat(), wsl_tp.is_some(), &launch.req)
+        && (engine != "claude" || next_prompt::claude_offers_it(&launch.bin).await);
+    if guess_next && engine == "claude" {
+        launch.built.command.arg(next_prompt::CLAUDE_FLAG);
+    }
     if wsl_tp.is_none() && matches!(engine.as_str(), "pi" | "omp") {
         // 只向登录 shell 查询当前引擎配置中的变量：PI 用 $VAR，OMP 用裸名字。
         // 只注入这次子进程；WSL 不带本机 env，跳过。
@@ -1423,7 +1496,7 @@ async fn send_reserved(
         if engine == "codex" && !codex_read_only::requested(&launch.req) {
             codex_provider_env::apply(&mut launch.built.command).await;
         }
-        return send_host_stream(state, launch, engine, run_id, killed, reader_abort).await;
+        return send_host_stream(state, launch, engine, run_id, killed, reader_abort, guess_next).await;
     }
     let (mut command, extra_cleanup, skip_local_cwd) = match &wsl_tp {
         Some(tp) => {
@@ -1632,6 +1705,7 @@ async fn send_reserved(
         #[cfg(windows)]
         new_agy_workspace: agy::creation_workspace(&engine, &launch.req, wsl_tp.is_some()),
         slash_catalog,
+        guess_next,
     };
     let reader = tokio::spawn(run_reader(stdout, ctx));
     // Registration order is unchanged (entries land before the task can
@@ -1656,6 +1730,7 @@ async fn send_host_stream(
     run_id: String,
     killed: Arc<std::sync::atomic::AtomicBool>,
     reader_abort: Arc<std::sync::OnceLock<tokio::task::AbortHandle>>,
+    guess_next: bool,
 ) -> Result<SendResult, String> {
     let pid = next_virtual_pid();
     let entry = ChildEntry {
@@ -1724,6 +1799,7 @@ async fn send_host_stream(
             launch.built,
             killed,
             pid,
+            guess_next,
         )),
         "omp" => tokio::spawn(pi_family::omp_acp::run_acp_turn(
             core,
@@ -1870,7 +1946,8 @@ pub async fn answer_question(
                 "Codex did not acknowledge the question answer; it is still available to retry"
                     .to_string()
             })?
-            .map_err(|_| "Codex app-server stopped before acknowledging the answer".to_string())??;
+            .map_err(|_| "Codex app-server stopped before acknowledging the answer".to_string())?
+            .map_err(|error| format!("Codex did not accept the question answer: {error}"))?;
         if reply.get("turnId").and_then(Value::as_str).is_none() {
             return Err("Codex returned an invalid turn/steer response".to_string());
         }
@@ -2359,6 +2436,7 @@ mod codebuddy_launch_tests {
             None,
             None,
             None,
+            None,
             Vec::new(),
             None,
             None,
@@ -2402,6 +2480,7 @@ mod codebuddy_launch_tests {
             None,
             None,
             None,
+            None,
             Vec::new(),
             None,
             None,
@@ -2412,6 +2491,59 @@ mod codebuddy_launch_tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_goal_is_only_launched_where_it_can_run() {
+        use codex_goal::GoalRun;
+        let home = ScratchHome::new();
+        crate::paths::ensure_dirs().unwrap();
+        let launch = |engine: &str, goal: GoalRun, images: Option<Vec<String>>, permission: &str, wsl: bool| {
+            prepare_launch(
+                engine,
+                home.dir.join("workspace").to_str().unwrap(),
+                None,
+                "/goal ship it".into(),
+                vec![PromptContribution {
+                    id: "tone".into(),
+                    content: "mind the tone".into(),
+                    placement: PromptPlacement::RequestTail,
+                    visibility: "internal".into(),
+                    persistence: "ephemeral".into(),
+                }],
+                None,
+                Some(goal),
+                images,
+                None,
+                None,
+                Some(permission.into()),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                wsl,
+            )
+        };
+        let goal = |objective: &str, token_budget| GoalRun::Start { objective: objective.into(), token_budget };
+        let start = || goal("ship it", None);
+        // The objective travels as a goal, so the prompt is what plugins add.
+        let request = launch("codex", start(), None, "auto", false).unwrap().req;
+        assert_eq!(request.goal, Some(start()));
+        assert_eq!(request.prompt, "\n\n[CCGUI internal request-tail]\nmind the tone");
+        for (refused, why) in [
+            (launch("claude", start(), None, "auto", false), codex_goal::UNSUPPORTED),
+            (launch("codex", start(), None, "auto", true), codex_goal::UNSUPPORTED),
+            (launch("codex", start(), None, "plan", false), "plan mode"),
+            (launch("codex", start(), Some(vec!["a.png".into()]), "auto", false), "images"),
+            (launch("codex", goal(" ", None), None, "auto", false), "empty"),
+            (launch("codex", goal("ship it", Some(0)), None, "auto", false), "positive"),
+        ] {
+            let error = refused.err().expect(why);
+            assert!(error.contains(why), "{error}");
+        }
     }
 
     fn settings_value(launch: &Launch) -> Option<Value> {
@@ -2521,6 +2653,7 @@ mod permission_tests {
             prompt: "hi".to_string(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: None,
             effort: None,
@@ -3302,6 +3435,22 @@ mod retry_lifecycle_tests {
         }
     }
 
+    fn background(ids: &[&str], followup_due: bool) -> EngineEvent {
+        EngineEvent::BackgroundTasks {
+            tasks: ids
+                .iter()
+                .map(|id| background_tasks::BackgroundTask {
+                    id: id.to_string(),
+                    kind: background_tasks::BackgroundTaskKind::Command,
+                    title: "sleeper".to_string(),
+                    command: None,
+                    started_at: 1,
+                })
+                .collect(),
+            followup_due,
+        }
+    }
+
     /// Done with a background task pending settles the turn but parks the run
     /// as idle-for-follow-up; the follow-up's first content reopens it, and a
     /// done with nothing pending closes it for good.
@@ -3323,7 +3472,7 @@ mod retry_lifecycle_tests {
             usage: None,
         };
 
-        core.dispatch_event(&mut state, EngineEvent::BackgroundTasks { pending: 1 });
+        core.dispatch_event(&mut state, background(&["bg1"], false));
         core.dispatch_event(&mut state, done());
         assert!(!state.saw_done, "the run must stay open for the follow-up turn");
         assert_eq!(
@@ -3332,7 +3481,7 @@ mod retry_lifecycle_tests {
         );
         registry.set_awaiting_followup("s-1", "bg-run", test_followup_prefs());
 
-        core.dispatch_event(&mut state, EngineEvent::BackgroundTasks { pending: 0 });
+        core.dispatch_event(&mut state, background(&[], true));
         core.dispatch_event(&mut state, EngineEvent::Delta("later".to_string()));
         assert!(registry.take_awaiting_followup("s-1").is_none(), "resumed run is no longer idle");
 
@@ -3346,7 +3495,69 @@ mod retry_lifecycle_tests {
             .iter()
             .map(|event| event["kind"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(kinds, ["done", "turn_resumed", "delta", "done"]);
+        assert_eq!(
+            kinds,
+            ["background_tasks", "done", "background_tasks", "turn_resumed", "delta", "done"]
+        );
+    }
+
+    /// The user stopped the last task of a parked run. The CLI then opens no
+    /// follow-up turn and waits on its stdin (measured on 2.1.358), so the
+    /// host has to close it or the process idles until the app quits. A task
+    /// that finished by itself does bring a turn: that one is waited for.
+    #[tokio::test]
+    async fn stopping_the_last_background_task_ends_the_parked_run() {
+        for (followup_due, ends) in [(true, false), (false, true)] {
+            let registry = Arc::new(ProcessRegistry::default());
+            let mut child = idle_followup_child(&registry, "bg-run", "unrelated").await;
+            registry.clear_awaiting_followup("bg-run");
+            let core = TurnCore {
+                sink: event_sink::EventSink::new(Arc::new(CollectingEmitter::default())),
+                registry: Arc::clone(&registry),
+                engine_id: "claude".to_string(),
+                run_id: "bg-run".to_string(),
+                db: None,
+                followup: Some(test_followup_prefs()),
+            };
+            let mut state = TurnState::new(Some("s-1".to_string()));
+            core.dispatch_event(&mut state, background(&["bg1", "bg2"], false));
+            core.dispatch_event(&mut state, EngineEvent::Done { session_id: None, usage: None });
+            // One of two: the run still waits for the other.
+            core.dispatch_event(&mut state, background(&["bg2"], false));
+            assert!(registry.live_run_ids(&["bg-run".to_string()]).is_empty(), "still parked");
+
+            core.dispatch_event(&mut state, background(&[], followup_due));
+            let exited = tokio::time::timeout(
+                std::time::Duration::from_secs(if ends { 20 } else { 1 }),
+                child.wait(),
+            )
+            .await
+            .is_ok();
+            assert_eq!(exited, ends, "followup_due={followup_due}");
+            assert_eq!(registry.take_awaiting_followup("s-1").is_none(), ends);
+            assert!(!state.saw_done, "a turn that did start is still reported");
+            let _ = child.kill().await;
+        }
+    }
+
+    /// CodeBuddy shares Claude's parser, but its background work is not
+    /// offered in the UI: stopping it was never verified.
+    #[tokio::test]
+    async fn only_claude_lists_its_background_tasks() {
+        for (engine, listed) in [("claude", 1), ("codebuddy", 0)] {
+            let registry = Arc::new(ProcessRegistry::default());
+            let core = TurnCore {
+                sink: event_sink::EventSink::new(Arc::new(CollectingEmitter::default())),
+                registry: Arc::clone(&registry),
+                engine_id: engine.to_string(),
+                run_id: "bg-run".to_string(),
+                db: None,
+                followup: None,
+            };
+            let mut state = TurnState::new(Some("s-1".to_string()));
+            core.dispatch_event(&mut state, background(&["bg1"], false));
+            assert_eq!(registry.background_work().len(), listed, "{engine}");
+        }
     }
 
     #[tokio::test]
@@ -3443,6 +3654,7 @@ mod retry_lifecycle_tests {
             #[cfg(windows)]
             new_agy_workspace: None,
             slash_catalog: None,
+            guess_next: false,
         };
         run_reader(stdout, ctx).await;
         let events = std::mem::take(&mut *emitter.0.lock().unwrap());
@@ -3496,6 +3708,7 @@ mod retry_lifecycle_tests {
             #[cfg(windows)]
             new_agy_workspace: None,
             slash_catalog: None,
+            guess_next: false,
         };
         run_reader(stdout, ctx).await;
         let events = std::mem::take(&mut *emitter.0.lock().unwrap());
@@ -3553,10 +3766,21 @@ mod retry_lifecycle_tests {
             .collect();
         assert_eq!(
             kinds,
-            ["delta", "done", "turn_resumed", "delta", "done"],
+            [
+                "background_tasks",
+                "delta",
+                "done",
+                "background_tasks",
+                "turn_resumed",
+                "delta",
+                "done"
+            ],
             "{events:?}"
         );
-        assert_eq!(events[3]["data"], "background task finished");
+        assert_eq!(events[0]["data"]["tasks"][0]["id"], "bg1");
+        assert_eq!(events[0]["sessionId"], "session");
+        assert_eq!(events[3]["data"], serde_json::json!({ "tasks": [] }));
+        assert_eq!(events[5]["data"], "background task finished");
     }
 
     /// A background subagent's lines (`parent_tool_use_id` set) that arrive
@@ -3651,7 +3875,15 @@ mod retry_lifecycle_tests {
             .collect();
         assert_eq!(
             kinds,
-            ["delta", "done", "turn_resumed", "delta", "done"],
+            [
+                "background_tasks",
+                "delta",
+                "done",
+                "background_tasks",
+                "turn_resumed",
+                "delta",
+                "done"
+            ],
             "{events:?}"
         );
         let text: String = events
@@ -4025,7 +4257,13 @@ mod retry_lifecycle_tests {
             .iter()
             .map(|event| event["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, ["delta", "done"], "{events:?}");
+        // The process took the task with it, so the list empties.
+        assert_eq!(
+            kinds,
+            ["background_tasks", "delta", "done", "background_tasks"],
+            "{events:?}"
+        );
+        assert_eq!(events[3]["data"], serde_json::json!({ "tasks": [] }));
     }
 
     /// No background task: the first result is the end of the turn, exactly
@@ -4161,6 +4399,7 @@ mod retry_lifecycle_tests {
             #[cfg(windows)]
             new_agy_workspace: None,
             slash_catalog: None,
+            guess_next: false,
         };
         // Unbounded on the old EOF-only reader: the sleep holds the pipe
         // for 600s. POST_EXIT_DRAIN settles this in well under a second.

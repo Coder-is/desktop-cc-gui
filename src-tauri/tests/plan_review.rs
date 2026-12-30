@@ -137,6 +137,7 @@ async fn plan_requests_fail_closed_for_unproven_engines() {
             None,
             None,
             None,
+            None,
             Some("plan".to_string()),
             None,
             None,

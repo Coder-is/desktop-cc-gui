@@ -239,7 +239,9 @@ export const TimelineRowView = memo(function TimelineRowView({
   // The compaction command renders in place, not as a bubble: one grey line
   // that stays after the compaction ends. A reloaded transcript's compaction
   // summary takes the same line in past tense.
-  if (row.kind === "curtain") return <CompactionCurtain done={row.done} />;
+  if (row.kind === "curtain") {
+    return row.goal ? <GoalResumedLine /> : <CompactionCurtain done={row.done} />;
+  }
   // Every process run — thinking, tools, or both — folds into the same
   // collapsed summary line ("思考 N 次 工具调用 M 次 >"); expanding shows
   // the per-step details.
@@ -298,6 +300,18 @@ export function CompactionCurtain({ done }: { done?: boolean } = {}) {
     <div className="flex justify-end py-2 pr-1" data-testid="compaction-curtain">
       <span className="text-caption-1-medium text-text-tertiary">
         {`< ${t(done ? "chat.compactedContext" : "chat.compactingContext")} >`}
+      </span>
+    </div>
+  );
+}
+
+/** The same grey line where a goal was sent on its way again. */
+function GoalResumedLine() {
+  const { t } = useTranslation();
+  return (
+    <div className="flex justify-end py-2 pr-1">
+      <span className="text-caption-1-medium text-text-tertiary">
+        {`< ${t("chat.goal.resumed")} >`}
       </span>
     </div>
   );

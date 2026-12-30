@@ -1256,6 +1256,7 @@ pub(super) fn delete_session_blocking(
         "session_models",
         "session_efforts",
         "session_providers",
+        "session_goals",
         "session_workspaces",
         "session_archives",
     ] {
@@ -1278,6 +1279,7 @@ pub async fn delete_session(
     let db = Arc::clone(&state.db);
     let sink = Arc::clone(&state.sink);
     let processes = Arc::clone(&state.processes);
+    processes.end_guess(&session_id).await;
     tauri::async_runtime::spawn_blocking(move || {
         with_native_session_mutation(&processes, &engine, &session_id, || {
             delete_session_blocking(&db, &engine, &session_id)?;

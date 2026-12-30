@@ -173,6 +173,7 @@ async fn send(
         None,
         None,
         None,
+        None,
         (engine_id == "kimi").then(|| "medium".to_string()),
         Some(
             if engine_id == "kimi" {
@@ -429,6 +430,7 @@ async fn send_with_images(
         prompt.to_string(),
         Vec::new(),
         None,
+        None,
         Some(images),
         None,
         None,
@@ -512,6 +514,7 @@ async fn kimi_explicit_k3_256k_medium_official_channel() {
         None,
         PROMPT.into(),
         Vec::new(),
+        None,
         None,
         None,
         Some("kimi-code/k3-256k".into()),
@@ -619,6 +622,7 @@ async fn kimi_invalid_model_exposes_the_setup_error() {
         None,
         "do not run".into(),
         Vec::new(),
+        None,
         None,
         None,
         Some("ccgui-nonexistent-model".into()),

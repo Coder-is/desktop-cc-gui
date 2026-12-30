@@ -17,6 +17,10 @@ import { RunStatusStrip } from "./RunStatusStrip";
 import { QuestionDock, usePendingQuestion } from "./QuestionDock";
 import { PlanReviewDock, usePendingPlanReview } from "./PlanReviewDock";
 import { ErrorBanner } from "./ErrorBanner";
+import { UnfinishedTurnNotice } from "./UnfinishedTurnNotice";
+import { GoalStrip } from "./GoalStrip";
+import { goalDecidesNext } from "../codex-goal";
+import { forgetNextPrompt, useNextPrompts } from "../next-prompt";
 import { sessionKey } from "../store";
 import { centerColumnClass } from "../chat-column";
 import { ComposerSlotExtras } from "@/features/plugins/boundary/composer-slot-extras";
@@ -193,6 +197,8 @@ function FooterComposer({
       : undefined;
   // 占位提示用输入框口吻的那句「再在这里输入」；其余情形沿用发送键的原因。
   const blockedPlaceholder = !active ? t("chat.inputBlockedNoSession") : blockedReason;
+  const key = active ? sessionKey(active.engine, active.sessionId, active.workspacePath) : "";
+  const guess = useNextPrompts((s) => s.byKey[key]?.text);
   return (
     <Composer
       className={centerColumnClass(wide)}
@@ -206,6 +212,8 @@ function FooterComposer({
       disabled={!active || noEnabledEngines || (!draft.trim() && images.length === 0)}
       disabledReason={blockedReason}
       placeholder={blockedPlaceholder}
+      suggestion={streaming || images.length > 0 || blockedReason ? undefined : guess}
+      onDismissSuggestion={() => forgetNextPrompt(key)}
       inputRef={composerInputRef}
       addMenu={<>{addMenu}<ComposerSlotExtras slot="addMenu" /></>}
       cliMenu={<>{cliMenu}<ComposerSlotExtras slot="cliMenu" /></>}
@@ -335,10 +343,12 @@ function FooterStatusBar({
     async (trigger: "manual" | "threshold") => {
       const key = sessionKeyValue;
       if (!key || streaming || compacting) return;
+      // Asked first: the compaction is a run of its own.
+      const goal = goalDecidesNext(key, useChatStore.getState().bySession[key]?.settledRunIds);
       setCompactingKeys((prev) => new Set(prev).add(key));
       try {
         await compactContext(key, { trigger });
-        if (trigger === "threshold") {
+        if (trigger === "threshold" && !goal) {
           resumeAfterAutoCompact(key);
         }
       } finally {
@@ -620,6 +630,17 @@ export function ConversationFooter({
         <MessageQueue queue={queue} onRemove={onRemoveQueued} onMove={onMoveQueued} onSendNow={onSendQueuedNow} onClear={onClearQueued} className={centerColumnClass(wideLayout)} />
         <ErrorBanner message={imageError} onDismiss={onDismissImageError} />
         <ErrorBanner message={branchError} onDismiss={onDismissBranchError} />
+        <UnfinishedTurnNotice
+          active={active}
+          noEnabledEngines={noEnabledEngines}
+          className={centerColumnClass(wideLayout)}
+        />
+        <GoalStrip
+          active={active}
+          noEnabledEngines={noEnabledEngines}
+          onFormClosed={() => composerInputRef.current?.focus()}
+          className={centerColumnClass(wideLayout)}
+        />
         <AttachmentChips
           images={images}
           previews={previews}

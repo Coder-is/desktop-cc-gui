@@ -232,6 +232,21 @@ describe("buildSessionMarkdown", () => {
     expect(md).toContain("  ````text\n  ```js\n  code\n  ```\n  ````");
   });
 
+  it("keeps a goal that goes on as a line of its own", () => {
+    const messages = [
+      msg("user", "/goal 跑通测试"),
+      msg("assistant", "先看看"),
+      msg("user", "/goal resume"),
+      msg("assistant", "都过了"),
+    ];
+    const md = full(messages);
+    const order = ["/goal 跑通测试", "先看看", "*继续目标*", "**助手**\n\n都过了"];
+    const positions = order.map((part) => md.indexOf(part));
+    expect(positions.every((position, i) => position > (positions[i - 1] ?? -1))).toBe(true);
+    expect(md).not.toContain("/goal resume");
+    expect(qa(messages)).not.toContain("继续目标");
+  });
+
   it("notes a history cut at the loader's cap", () => {
     const md = buildSessionMarkdown(source([msg("user", "q")]), { process: true, truncated: true }, t);
     expect(md).toContain("*会话太长，只导出了最近的部分，更早的内容没有包含在内*");

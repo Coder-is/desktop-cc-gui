@@ -1,5 +1,5 @@
 import type { AppSettings } from "@/lib/ipc";
-import { isMacPlatform } from "./shortcuts";
+import { isLinuxPlatform, isMacPlatform } from "./shortcuts";
 
 /**
  * 快捷键元数据单一事实源：动作 id ↔ 设置字段 ↔ 默认键位 ↔ i18n 标签 ↔ 分组。
@@ -16,6 +16,7 @@ import { isMacPlatform } from "./shortcuts";
 export type ShortcutSettingKey = keyof Pick<
   AppSettings,
   | "newSessionShortcut"
+  | "nextAttentionShortcut"
   | "interruptShortcut"
   | "commandPaletteShortcut"
   | "sidebarSearchShortcut"
@@ -45,6 +46,8 @@ export interface ShortcutAction {
   defaultMac: string | null;
   /** 非 macOS 默认键位；缺省 = 与 defaultMac 相同 */
   defaultOther?: string | null;
+  /** Linux 默认键位；缺省 = 与其他非 macOS 平台相同 */
+  defaultLinux?: string;
   /** 无组件 handler 时 dispatcher 运行的 commandRegistry 命令 id */
   commandId?: string;
   /** 焦点在编辑区时不触发（如 interrupt 默认 ctrl+c 与复制冲突） */
@@ -61,6 +64,15 @@ export const shortcutActions: ShortcutAction[] = [
     category: "sessions",
     labelKey: "shortcuts.actions.newSession",
     defaultMac: "cmd+n",
+  },
+  {
+    id: "nextAttention",
+    setting: "nextAttentionShortcut",
+    category: "sessions",
+    labelKey: "shortcuts.actions.nextAttention",
+    defaultMac: "cmd+shift+u",
+    // Linux 的输入法用 Ctrl+Shift+U 按编码输入字符，焦点在输入框里时页面收不到。
+    defaultLinux: "ctrl+alt+u",
   },
   {
     id: "interrupt",
@@ -183,6 +195,7 @@ export const shortcutActions: ShortcutAction[] = [
 
 export function defaultShortcutFor(action: ShortcutAction): string | null {
   if (isMacPlatform()) return action.defaultMac;
+  if (action.defaultLinux !== undefined && isLinuxPlatform()) return action.defaultLinux;
   return action.defaultOther !== undefined
     ? action.defaultOther
     : action.defaultMac;

@@ -16,6 +16,9 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     if (method === 'initialize') {
         assert.equal(params.capabilities.experimentalApi, true);
         send({id, result:{}});
+    } else if (method === 'thread/goal/get') {
+        assert.equal(mode, 'resume');
+        send({id, result:{goal:null}});
     } else if (method === 'thread/start' || method === 'thread/resume') {
         assert.equal(method, mode === 'resume' ? 'thread/resume' : 'thread/start');
         assert.equal(params.sandbox, 'read-only');
@@ -82,6 +85,7 @@ async fn manual_run(mode: &str) {
         built,
         entry.killed.clone(),
         entry.pid,
+        false,
     ));
     let events = || {
         sink.flush();

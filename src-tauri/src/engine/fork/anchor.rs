@@ -253,6 +253,8 @@ pub(super) fn fork_keep_count(
 ///    `turn_aborted`。只看 `task_complete` 会让被中断的轮一直往后找到下一轮的
 ///    标记，分支多带一轮（回归用例
 ///    `an_aborted_anchor_turn_must_not_pull_in_the_next_turn`）。
+///    设了目标的对话里，Codex 会自己接着开轮次，这些轮次没有用户消息，界面上都在
+///    锚点那一条下面，所以一起带上，直到用户的下一条消息，或一轮不是目标开的轮次。
 pub(super) fn fork_keep_count_codex(
     path: &Path,
     anchor: &ForkAnchor,
@@ -276,29 +278,46 @@ pub(super) fn fork_keep_count_codex(
     // 第二轮只找轮次结束标记：从锚点那行开始扫（锚点之前的标记属于更早的轮）。
     let file = std::fs::File::open(path).ok()?;
     use std::io::BufRead;
+    let mut last_end = None;
     for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
         if index < anchor_line {
             continue;
+        }
+        if last_end.is_some() && user_lines.contains(&index) {
+            break;
         }
         let Ok(line) = line else { continue };
         let Some(value) = parse_json_line(&line) else {
             continue;
         };
         if codex_line_ends_turn(&value) {
-            let cut = index + 1;
-            // 锚点就是最后一轮时整份文件都会被搬过去——与 Claude 那侧对齐成
-            // `usize::MAX`（即 `at_tip`）。否则同一个"从最后一轮分叉"在不同引擎上
-            // 返回不同的 plan：文件一字不差，`at_tip` 却是 false、还多带一个
-            // `keepRecords`，任何后续消费者都会得出互相矛盾的结论。
-            let has_later_user = user_lines
-                .iter()
-                .any(|line| *line != usize::MAX && *line > index);
-            return Some(if has_later_user { cut } else { usize::MAX });
+            last_end = Some(index);
+        } else if last_end.is_some() && codex_turn_trigger(&value).is_some_and(|by| by != "goal") {
+            break;
         }
     }
     // 锚点轮还没有结束标记（仍在跑），或转录本被截过：不猜，报定位失败。
     // 界面只在已定稿的行上给分叉入口，所以正常情况下不会走到这里。
-    None
+    let index = last_end?;
+    // 锚点就是最后一轮时整份文件都会被搬过去——与 Claude 那侧对齐成
+    // `usize::MAX`（即 `at_tip`）。否则同一个"从最后一轮分叉"在不同引擎上
+    // 返回不同的 plan：文件一字不差，`at_tip` 却是 false、还多带一个
+    // `keepRecords`，任何后续消费者都会得出互相矛盾的结论。
+    let has_later_user = user_lines
+        .iter()
+        .any(|line| *line != usize::MAX && *line > index);
+    Some(if has_later_user { index + 1 } else { usize::MAX })
+}
+
+/// 这一行开始一轮时，这一轮是谁开的（`task_started` 的 `turn_trigger`）；旧版本
+/// 不写来源，按空串算。不是轮次开头返回 None。
+fn codex_turn_trigger(value: &serde_json::Value) -> Option<&str> {
+    let payload = value.get("payload")?;
+    if payload.get("type").and_then(serde_json::Value::as_str) != Some("task_started") {
+        return None;
+    }
+    let trigger = payload.pointer("/turn_attribution/turn_trigger");
+    Some(trigger.and_then(serde_json::Value::as_str).unwrap_or(""))
 }
 
 
@@ -394,6 +413,28 @@ mod codex_cut_tests {
             branch_messages(&lines, "Q2"),
             ["user:Q1", "assistant:A1", "user:Q2", "assistant:A2"]
         );
+    }
+
+    /// 目标让 Codex 自己开的轮次没有用户消息，界面上都在设目标那一条下面：从那里
+    /// 分叉要整段带上，后面的压缩、用户的下一句都不带。
+    #[test]
+    fn a_goal_is_cut_after_the_last_turn_it_started() {
+        const GOAL: &str = r#"{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"goal"}}}"#;
+        let own = msg("user", "input_text", r#"<codex_internal_context source=\"goal\">\nContinue working.\n</codex_internal_context>"#);
+        let set = msg("user", "input_text", r#"<codex_internal_context source=\"user_goal\">\nUser set the goal: \"ship\"\nUser set goal status: \"active\".\n</codex_internal_context>"#);
+        let resumed = msg("user", "input_text", r#"<codex_internal_context source=\"user_goal\">\nUser set goal status: \"active\".\n</codex_internal_context>"#);
+        let a = |n: u32| msg("assistant", "output_text", &format!("A{n}"));
+        let (a1, a2, a3, a4) = (a(1), a(2), a(3), a(4));
+        let (blue, next) = (msg("user", "input_text", "use blue"), msg("user", "input_text", "Q"));
+        let lines = [
+            META, &set, GOAL, &own, &a1, DONE, GOAL, &own, &a2, DONE, START, DONE, &resumed, GOAL,
+            &own, &blue, &a3, DONE, GOAL, &own, &a4, DONE, START, &next, DONE,
+        ];
+        let first = ["user:/goal ship", "assistant:A1", "assistant:A2"];
+        assert_eq!(branch_messages(&lines, "/goal ship"), first);
+        // 目标跑着时说的那句在一轮中间：从它分叉，带上它之后目标开的轮次。
+        let rest = [&first[..], &["user:/goal resume", "user:use blue", "assistant:A3", "assistant:A4"]].concat();
+        assert_eq!(branch_messages(&lines, "use blue"), rest);
     }
 
     /// 被中断的轮是完整轮次：切点必须停在它的 `turn_aborted` 上，不能越过它。

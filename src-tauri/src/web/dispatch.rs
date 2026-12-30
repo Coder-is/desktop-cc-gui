@@ -142,6 +142,8 @@ struct SendMessageArgs {
     /// ccgui 内置 `/compact`：OMP 走原生 compact RPC 命令。默认值让旧客户端保持可用。
     #[serde(default)]
     native_compact: Option<bool>,
+    #[serde(default)]
+    goal: Option<crate::engine::codex_goal::GoalRun>,
     image_paths: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
@@ -163,6 +165,32 @@ struct SessionIdArgs {
 #[serde(rename_all = "camelCase")]
 struct RunIdsArgs {
     run_ids: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackgroundTaskArgs {
+    run_id: String,
+    task_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeCodexGoalArgs {
+    session_id: String,
+    change: crate::engine::codex_goal::GoalChange,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TellCodexGoalArgs {
+    session_id: String,
+    workspace_path: String,
+    prompt: String,
+    image_paths: Option<Vec<String>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnfinishedTurnArgs {
+    engine: String,
+    session_id: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -824,6 +852,7 @@ pub(super) async fn dispatch(
                 a.prompt,
                 a.prompt_contributions,
                 a.native_compact,
+                a.goal,
                 a.image_paths,
                 a.model,
                 a.effort,
@@ -847,6 +876,61 @@ pub(super) async fn dispatch(
         "live_runs" => {
             let a: RunIdsArgs = parse_args(&raw)?;
             ser(crate::engine::live_runs(app.state(), a.run_ids).await)
+        }
+        // The remote UI shows the same list of background tasks and may stop
+        // one: less than `interrupt_session`, which stops the whole run.
+        "background_tasks" => {
+            ser(crate::engine::background_tasks::background_tasks(app.state()).await)
+        }
+        "stop_background_task" => {
+            let a: BackgroundTaskArgs = parse_args(&raw)?;
+            ser(
+                crate::engine::background_tasks::stop_background_task(
+                    app.state(),
+                    a.run_id,
+                    a.task_id,
+                )
+                .await,
+            )
+        }
+        // The remote UI shows the same goal as the desktop. Starting one is an
+        // ordinary `send_message`; these only steer or end it.
+        "codex_goals" => ser(crate::engine::codex_goal::codex_goals(app.state()).await),
+        "change_codex_goal" => {
+            let a: ChangeCodexGoalArgs = parse_args(&raw)?;
+            ser(
+                crate::engine::codex_goal::change_codex_goal(app.state(), a.session_id, a.change)
+                    .await,
+            )
+        }
+        "tell_codex_goal" => {
+            let a: TellCodexGoalArgs = parse_args(&raw)?;
+            ser(
+                crate::engine::codex_goal::tell_codex_goal(
+                    app.state(),
+                    a.session_id,
+                    a.workspace_path,
+                    a.prompt,
+                    a.image_paths,
+                )
+                .await,
+            )
+        }
+        // Conversations the last quit cut off: the remote UI offers to continue
+        // them with an ordinary message, like the desktop.
+        "unfinished_turns" => {
+            ser(crate::engine::unfinished::unfinished_turns(app.state()).await)
+        }
+        "dismiss_unfinished_turn" => {
+            let a: UnfinishedTurnArgs = parse_args(&raw)?;
+            ser(
+                crate::engine::unfinished::dismiss_unfinished_turn(
+                    app.state(),
+                    a.engine,
+                    a.session_id,
+                )
+                .await,
+            )
         }
         // The remote UI renders the same AskUserQuestion card as the desktop
         // (events already reach it); without this case its 提交/忽略 buttons

@@ -7,6 +7,10 @@ import type { Message } from "@/lib/ipc";
  *  it into the grey curtain line instead of a bubble. */
 export const COMPACT_COMMAND_TEXT = "/compact";
 
+/** How "go on with the goal" reads in a conversation, live and reloaded: as the
+ *  Codex command that does it. */
+export const GOAL_RESUME_TEXT = "/goal resume";
+
 /** Role tag on Claude Code's compaction summary row (the transcript line the
  *  CLI stamps with `isCompactSummary`). Mirrors `COMPACT_SUMMARY_ROLE` in
  *  `src-tauri/src/history/extract.rs`; the two strings must stay identical. */
@@ -28,6 +32,14 @@ export function isCompactCommandRow(
   message: Pick<Message, "role" | "text">,
 ): boolean {
   return message.role === "user" && message.text.trim() === COMPACT_COMMAND_TEXT;
+}
+
+/** True for the row that sends a goal on its way again. The user pressed a
+ *  button and said nothing, so it is a grey line too. */
+export function isGoalResumeRow(
+  message: Pick<Message, "role" | "text">,
+): boolean {
+  return message.role === "user" && message.text.trim() === GOAL_RESUME_TEXT;
 }
 
 /** True for the summary Claude Code writes after compacting, which a history

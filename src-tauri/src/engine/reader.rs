@@ -1,6 +1,7 @@
 //! Stdout reader and per-turn streaming state: the capped line reader,
 //! event dispatch core, and settle/cleanup path for engine process runs.
 
+use super::background_tasks::{BackgroundTask, BackgroundWork, Stopper};
 use super::claude::ToolDenial;
 use super::codex_usage;
 use super::events::EngineEvent;
@@ -8,6 +9,7 @@ use super::events::EngineEvent;
 use super::grok;
 #[cfg(windows)]
 use super::job;
+use super::next_prompt;
 use super::plan_review;
 use super::registry::{kill_process_group, FollowupPrefs, ProcessRegistry};
 use super::Engine;
@@ -167,6 +169,8 @@ pub(crate) struct TurnState {
     /// `done` went out while a background task was still running and the CLI
     /// is kept alive: its self-started follow-up turn is still to come.
     awaiting_followup: bool,
+    /// The process stays after `done` until it has guessed the next prompt.
+    pub(super) guess_next: bool,
 }
 impl TurnState {
     pub(crate) fn new(preassigned: Option<String>) -> Self {
@@ -189,6 +193,7 @@ impl TurnState {
             gen_ms: 0,
             pending_background_tasks: 0,
             awaiting_followup: false,
+            guess_next: false,
         }
     }
 
@@ -494,13 +499,47 @@ impl TurnCore {
         }
     }
 
+    /// Report the run's background work: remembered in the registry (the stop
+    /// command acts on nothing else) and shown above the chat composer. A full
+    /// snapshot each time; whoever ends the run empties it
+    /// (`release_background`).
+    pub(super) fn publish_background(
+        &self,
+        state: &mut TurnState,
+        stopper: Stopper,
+        tasks: Vec<BackgroundTask>,
+    ) {
+        if !self.sink.is_chat() {
+            return;
+        }
+        let data = serde_json::json!({ "tasks": tasks });
+        let changed = self.registry.set_background(BackgroundWork {
+            run_id: self.run_id.clone(),
+            engine: self.engine_id.clone(),
+            session_id: state.native_session_id.clone(),
+            tasks,
+            stopper,
+            sink: Arc::clone(&self.sink),
+        });
+        if changed {
+            state.push(&self.sink, &self.run_id, &self.engine_id, "background_tasks", data);
+        }
+    }
+
     pub(crate) fn dispatch_event(&self, state: &mut TurnState, event: EngineEvent) {
         // Terminal state is monotonic, even if a CLI or its usage tail emits
         // more data before exiting: no late retry/content/warn event may
-        // revive a settled run. The one exception is SessionId — a done that
+        // revive a settled run. The exceptions are SessionId — a done that
         // raced the CLI's session announcement must still rekey/announce, or
-        // the conversation strands under its provisional key.
-        if (state.saw_done || state.saw_error) && !matches!(event, EngineEvent::SessionId(_)) {
+        // the conversation strands under its provisional key — Goal, which
+        // belongs to the conversation: a failed turn leaves it changed — and
+        // NextPrompt, which is about what comes after the turn.
+        if (state.saw_done || state.saw_error)
+            && !matches!(
+                event,
+                EngineEvent::SessionId(_) | EngineEvent::Goal(_) | EngineEvent::NextPrompt(_)
+            )
+        {
             return;
         }
         if matches!(event, EngineEvent::Done { .. } | EngineEvent::Error(_)) {
@@ -1085,8 +1124,63 @@ impl TurnCore {
                     }
                 }
             }
-            EngineEvent::BackgroundTasks { pending } => {
-                state.pending_background_tasks = pending;
+            EngineEvent::BackgroundTasks { tasks, followup_due } => {
+                state.pending_background_tasks = tasks.len();
+                let nothing_to_wait_for = tasks.is_empty() && !followup_due;
+                // CodeBuddy speaks the same protocol, but stopping a task has
+                // only been verified against Claude Code.
+                if self.engine_id == "claude" {
+                    self.publish_background(state, Stopper::Claude, tasks);
+                }
+                // Parked for a follow-up turn that will not come: the user
+                // stopped the last task, and the CLI stays silent until its
+                // stdin closes (measured on 2.1.358). Without this the process
+                // and its concurrency slot would idle until the app quits. EOF
+                // is safe even if a turn did just start: the CLI ends that
+                // turn first, and `turn_resumed` still reports it.
+                if nothing_to_wait_for && state.awaiting_followup {
+                    self.registry.clear_awaiting_followup(&self.run_id);
+                    self.registry.close_stdin(&self.run_id);
+                }
+            }
+            EngineEvent::Goal(goal) => {
+                // Codex tells it only while a process runs: remembered for the
+                // next start of the app.
+                if let (Some(db), Some(session_id)) = (&self.db, &state.native_session_id) {
+                    if let Err(error) = super::codex_goal::store(db, session_id, goal.as_ref()) {
+                        eprintln!("[codex] remembering the goal of {session_id}: {error}");
+                    }
+                }
+                state.push(
+                    &self.sink,
+                    &self.run_id,
+                    &self.engine_id,
+                    "goal",
+                    serde_json::json!({ "goal": goal }),
+                );
+            }
+            EngineEvent::NextPrompt(text) => {
+                // Too late once the session is needed for something else. A run
+                // parked for its background tasks was not waiting for this.
+                let waited = self.registry.finish_guess(&self.run_id);
+                if waited || state.awaiting_followup {
+                    if let Some(text) = next_prompt::clean(&text) {
+                        state.push(
+                            &self.sink,
+                            &self.run_id,
+                            &self.engine_id,
+                            "next_prompt",
+                            serde_json::json!({ "text": text }),
+                        );
+                    }
+                }
+                if waited {
+                    self.registry.close_stdin(&self.run_id);
+                }
+            }
+            EngineEvent::ControlResponse { request_id, result } => {
+                self.registry
+                    .resolve_pending_rpc_reply(&self.run_id, &request_id, result);
             }
             EngineEvent::Done { session_id, usage } => {
                 let gen_ms = state.take_gen_ms();
@@ -1115,8 +1209,17 @@ impl TurnCore {
                     self.registry.clear_awaiting_followup(&self.run_id);
                     crate::mcp::mark_run_ended(&self.run_id);
                     // The turn is over: EOF the interactive stdin so the CLI
-                    // exits instead of waiting for a next message forever.
-                    self.registry.close_stdin(&self.run_id);
+                    // exits instead of waiting for a next message forever —
+                    // unless it is still to guess at that message.
+                    match state.native_session_id.as_deref().filter(|_| state.guess_next) {
+                        Some(id) => next_prompt::wait_for_it(
+                            &self.registry,
+                            &self.engine_id,
+                            id,
+                            &self.run_id,
+                        ),
+                        None => self.registry.close_stdin(&self.run_id),
+                    }
                 }
                 state.push_with_gen_ms(
                     &self.sink,
@@ -1164,10 +1267,13 @@ pub(crate) struct RunContext {
     pub(crate) new_agy_workspace: Option<String>,
     /// Local Claude runs only: where `system/init` records the `/` names.
     pub(crate) slash_catalog: Option<Arc<crate::slash_commands::snapshot::Catalog>>,
+    /// The CLI was asked to guess the next prompt when the turn is over.
+    pub(crate) guess_next: bool,
 }
 impl Drop for RunContext {
     fn drop(&mut self) {
         // Also runs when the reader is aborted during interrupt or shutdown.
+        self.core.registry.release_background(&self.core.run_id);
         if self.core.engine_id == "claude" && self.core.sink.is_chat() {
             if let Ok(mut senders) = self.core.registry.4.lock() {
                 senders.remove(&self.core.run_id);
@@ -1188,6 +1294,8 @@ impl Drop for RunContext {
         self.core
             .registry
             .remove_run_if_pid(&self.core.run_id, self.pid);
+        // Last: whoever needs the session waits for the keys above to go.
+        self.core.registry.release_guess(&self.core.run_id);
     }
 }
 impl RunContext {
@@ -1204,6 +1312,7 @@ pub(crate) struct VirtualRunGuard {
     registry: Arc<ProcessRegistry>,
     run_id: String,
     virtual_pid: u32,
+    _awake: crate::keep_awake::Running,
 }
 
 impl VirtualRunGuard {
@@ -1212,14 +1321,17 @@ impl VirtualRunGuard {
             registry,
             run_id,
             virtual_pid,
+            _awake: crate::keep_awake::Running::start(),
         }
     }
 }
 
 impl Drop for VirtualRunGuard {
     fn drop(&mut self) {
+        self.registry.release_background(&self.run_id);
         self.registry
             .remove_run_if_pid(&self.run_id, self.virtual_pid);
+        self.registry.release_guess(&self.run_id);
     }
 }
 
@@ -1331,8 +1443,11 @@ fn selection_payload(model: Option<String>, effort: Option<String>) -> Value {
 /// Read NDJSON stdout until EOF, dispatch events, then settle the turn:
 /// registry cleanup, temp-file cleanup, and the terminal done/error event.
 pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
+    // Lives exactly as long as this task, also when it is aborted.
+    let _awake = crate::keep_awake::Running::start();
     let mut state = TurnState::new(ctx.preassigned_session_id.clone());
     state.slash_catalog = ctx.slash_catalog.clone();
+    state.guess_next = ctx.guess_next;
     #[cfg(windows)]
     {
         state.new_agy_workspace = ctx.new_agy_workspace.clone();
@@ -1557,6 +1672,11 @@ pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
     if state.awaiting_followup {
         crate::mcp::mark_run_ended(&ctx.core.run_id);
     }
+    // The process is gone, and its background tasks with it (its process group
+    // was just swept / its job closes with this context). List first, so a stop
+    // request still waiting for its answer reads the task as over.
+    ctx.core.registry.release_background(&ctx.core.run_id);
+    ctx.core.registry.settle_pending_rpc_replies(&ctx.core.run_id);
     // The provider-model sidecar belongs to this run only.
     let _ = std::fs::remove_file(crate::engine::pi_family::served_models_path(
         &ctx.core.run_id,
@@ -1599,7 +1719,11 @@ pub(crate) async fn run_reader(stdout: ChildStdout, ctx: RunContext) {
         .map(|g| redact_secrets(g.trim()))
         .unwrap_or_default();
     let failed = status.map(|s| !s.success()).unwrap_or(true);
-    if failed && !state.saw_error && !stderr_tail.is_empty() {
+    // Killed while it only stayed for its guess: the turn itself went fine.
+    let guess_cut_short = state.guess_next
+        && state.saw_done
+        && ctx.killed.load(std::sync::atomic::Ordering::SeqCst);
+    if failed && !state.saw_error && !guess_cut_short && !stderr_tail.is_empty() {
         state.push(
             &ctx.core.sink,
             &ctx.core.run_id,
@@ -1927,6 +2051,7 @@ mod staging_tests {
                 #[cfg(windows)]
                 new_agy_workspace: None,
                 slash_catalog: None,
+                guess_next: false,
             };
             let task = tokio::spawn(async move {
                 if abort {
@@ -1997,6 +2122,7 @@ mod staging_tests {
             #[cfg(windows)]
             new_agy_workspace: None,
             slash_catalog: None,
+            guess_next: false,
         };
         let task = tokio::spawn(async move {
             let _held = ctx;
@@ -2365,6 +2491,7 @@ mod terminal_event_tests {
                 stderr_buf: Arc::new(Mutex::new(String::new())),
                 stdout_plain_buf: Arc::new(Mutex::new(String::new())),
                 slash_catalog: None,
+                guess_next: false,
             };
             let reader = tokio::spawn(run_reader(stdout, context));
             tokio::time::timeout(std::time::Duration::from_secs(3), async {

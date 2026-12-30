@@ -127,15 +127,15 @@ export function SlashCommandMenu({
     () =>
       matchSlashCommands(entries ?? [], query).filter((entry) => {
         if (entry.kind !== "cli") return true;
-        return showCliRows && !isAppCommandName(entry.name);
+        return showCliRows && !isAppCommandName(entry.name, engine);
       }),
-    [entries, query, showCliRows],
+    [entries, query, showCliRows, engine],
   );
   const items = useMemo(
     // Built-in app commands lead the list; a catalog command of the same
     // name shadows its app row (precedence parity with submit interception).
-    () => [...matchAppCommands(entries, query), ...catalogItems],
-    [entries, query, catalogItems],
+    () => [...matchAppCommands(entries, query, engine), ...catalogItems],
+    [entries, query, engine, catalogItems],
   );
 
   return (

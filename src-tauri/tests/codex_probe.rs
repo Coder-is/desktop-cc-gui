@@ -176,6 +176,7 @@ async fn send_codex_and_wait(
         None,
         None,
         None,
+        None,
         Some("run-client-probe".into()),
         None,
         None,

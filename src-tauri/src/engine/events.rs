@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use super::background_tasks::BackgroundTask;
+use super::codex_goal::Goal;
 use super::plan_review::PlanReview;
 
 #[derive(Debug)]
@@ -201,10 +203,27 @@ pub enum EngineEvent {
     /// streamed to the chat UI; the catalog merges the snapshot on its next
     /// `list_slash_commands` call.
     SlashCommands(Vec<String>),
-    /// Number of background tasks (`run_in_background` Bash/agents) the CLI
-    /// still has running. While non-zero, a `Done` is deferred: the CLI starts
-    /// a follow-up turn on its own when the task finishes. Not streamed.
-    BackgroundTasks { pending: usize },
+    /// Background tasks (`run_in_background` Bash/agents) the CLI still has
+    /// running, as a full snapshot. While there are any, a `Done` is deferred:
+    /// the CLI starts a follow-up turn on its own when one finishes.
+    BackgroundTasks {
+        tasks: Vec<BackgroundTask>,
+        /// A task finished by itself and the turn it triggers has not ended
+        /// yet. A task the user stopped triggers none: nothing would ever end
+        /// a run that waits for it.
+        followup_due: bool,
+    },
+    /// The conversation's goal as it stands now; None = it has none (any
+    /// more).
+    Goal(Option<Goal>),
+    /// What the user may type next (next_prompt.rs), as the CLI put it. Comes
+    /// after the turn's Done, if at all.
+    NextPrompt(String),
+    /// The CLI answered a control request of ours (stopping a task).
+    ControlResponse {
+        request_id: String,
+        result: Result<Value, String>,
+    },
 }
 /// One todo entry carried to the frontend.
 #[derive(Debug, Clone, Serialize)]

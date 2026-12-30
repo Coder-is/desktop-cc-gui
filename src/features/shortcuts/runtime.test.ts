@@ -8,6 +8,7 @@ vi.mock("@/lib/events", () => ({
 }));
 
 import { defaultShortcutFor, resolveShortcut, shortcutActions } from "./actions";
+import { ipc, type AppSettings } from "@/lib/ipc";
 import { registerShortcutHandler, startShortcutRuntime } from "./runtime";
 import { useShortcutsStore } from "./store";
 
@@ -60,6 +61,40 @@ describe("resolveShortcut", () => {
 
   it("resolves the platform interrupt default", () => {
     expect(defaultShortcutFor(action("interrupt"))).toMatch(/^ctrl\+(shift\+)?c$/);
+  });
+});
+
+describe("saved shortcuts", () => {
+  // Three actions were once missing here: rebinding them in the settings had
+  // no effect.
+  it("take effect for every action of the table", async () => {
+    const saved = Object.fromEntries(
+      shortcutActions.map(({ setting }, i) => [setting, `cmd+alt+f${i + 1}`]),
+    );
+    vi.mocked(ipc.getAppSettings).mockResolvedValueOnce(saved as unknown as AppSettings);
+    await useShortcutsStore.getState().reload();
+    const { values } = useShortcutsStore.getState();
+    expect(shortcutActions.map((a) => resolveShortcut(a, values))).toEqual(
+      shortcutActions.map(({ setting }) => saved[setting]),
+    );
+  });
+
+  const on = (platform: string) =>
+    Object.defineProperty(window.navigator, "platform", { value: platform, configurable: true });
+
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("never share a default key between two actions on %s", (platform) => {
+    on(platform);
+    const keys = shortcutActions.map(defaultShortcutFor);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  // GTK and IBus read Ctrl+Shift+U as "type a character by its code": with the
+  // caret in a text field the page never sees the key.
+  it("leaves Ctrl+Shift+U alone on Linux", () => {
+    on("Linux x86_64");
+    expect(defaultShortcutFor(action("nextAttention"))).toBe("ctrl+alt+u");
+    on("Win32");
+    expect(defaultShortcutFor(action("nextAttention"))).toBe("cmd+shift+u");
   });
 });
 

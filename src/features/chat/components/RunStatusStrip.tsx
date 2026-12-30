@@ -15,6 +15,13 @@ import {
 import { createEditLineStatsBuilder, type EditLineStat } from "./edit-line-stats";
 import { RollingStat } from "./RollingStat";
 import { useCoalescedValue } from "@/hooks/use-throttled";
+import SquareTerminal from "lucide-react/dist/esm/icons/square-terminal";
+import {
+  backgroundTasksOf,
+  useBackgroundTasks,
+  type ListedBackgroundTask,
+} from "../background-tasks";
+import { BackgroundTaskRows } from "./BackgroundTaskRows";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -26,7 +33,7 @@ const STRIP_REFRESH_MS = 250;
  * Run-status strip above the composer, ported from the reference app's
  * Composer run-status interaction contract:
  *
- * - Data surfaces as dashed pills (子代理 / 已编辑) on a toolbar row, not
+ * - Data surfaces as dashed pills (后台任务 / 子代理 / 已编辑) on a toolbar row, not
  *   stacked cards; the right edge holds a chrome toggle that hides the whole
  *   pill row (persisted in localStorage).
  * - Clicking a pill floats its panel ABOVE the strip (absolute, never pushes
@@ -34,7 +41,9 @@ const STRIP_REFRESH_MS = 250;
  *   the same pill or pressing Esc collapses.
  * - Pills never auto-hide after a turn completes — counts freeze until a
  *   newer turn contributes fresh data. A panel auto-collapses when its
- *   section's data disappears.
+ *   section's data disappears. 后台任务 is the exception: it is live state, not
+ *   a summary, so its pill exists exactly while something still runs — also
+ *   after the turn that started it has ended.
  * - The 已编辑 pill carries line stats (+/−) aggregated over the files this
  *   session edited, counted from the session's own edit tool payloads with
  *   workspace git status as a fallback. Each number rolls like an odometer as
@@ -59,7 +68,7 @@ function writeChromeOpen(open: boolean) {
   }
 }
 
-type SectionId = "todo" | "subagent" | "files";
+type SectionId = "background" | "todo" | "subagent" | "files";
 
 function baseName(path: string): string {
   const trimmed = path.replace(/[/\\]+$/, "");
@@ -669,6 +678,7 @@ function FileRows({
  * list instead of pushing it; collapses via grid-rows animation. */
 function RunStatusPanel({
   section,
+  background,
   steps,
   todos,
   files,
@@ -677,6 +687,7 @@ function RunStatusPanel({
   live,
 }: {
   section: SectionId | null;
+  background: ListedBackgroundTask[];
   steps: AgentTaskStep[];
   todos: TodoItem[];
   files: string[];
@@ -696,6 +707,7 @@ function RunStatusPanel({
           role="tabpanel"
           className="mb-1.5 max-h-[min(40vh,280px)] overflow-y-auto rounded-md border border-dashed border-border-button-default bg-background-primary-default shadow-[0_8px_24px_rgba(0,0,0,0.08)]"
         >
+          {section === "background" && <BackgroundTaskRows tasks={background} />}
           {section === "subagent" && <SubagentRows steps={steps} />}
           {section === "todo" && <TodoRows items={todos} live={live} />}
           {section === "files" && (
@@ -711,6 +723,7 @@ function RunStatusPanel({
  * section has no data. Counts freeze after a turn completes. */
 function RunStatusPills({
   section,
+  background,
   steps,
   todos,
   files,
@@ -719,6 +732,7 @@ function RunStatusPills({
   onToggle,
 }: {
   section: SectionId | null;
+  background: ListedBackgroundTask[];
   steps: AgentTaskStep[];
   todos: TodoItem[];
   files: string[];
@@ -733,6 +747,16 @@ function RunStatusPills({
   const todosRunning = streaming && todos.some((item) => item.status === "active");
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" role="tablist">
+      {background.length > 0 && (
+        <Pill
+          selected={section === "background"}
+          running
+          label={t("chat.backgroundPill")}
+          count={String(background.length)}
+          icon={<SquareTerminal aria-hidden className="size-3.5 shrink-0" />}
+          onClick={() => onToggle("background")}
+        />
+      )}
       {todos.length > 0 && (
         <Pill
           selected={section === "todo"}
@@ -852,6 +876,9 @@ export const RunStatusStrip = memo(function RunStatusStrip({
     [files, sessionStats, gitStatus, workspacePath],
   );
 
+  const byRun = useBackgroundTasks((s) => s.byRun);
+  const background = useMemo(() => backgroundTasksOf(byRun, sessionKey), [byRun, sessionKey]);
+
   const [chromeOpen, setChromeOpen] = useState(readChromeOpen);
   const [section, setSection] = useState<SectionId | null>(null);
 
@@ -859,6 +886,7 @@ export const RunStatusStrip = memo(function RunStatusStrip({
   // Render-time adjustment (React re-renders before paint): an effect would
   // flash the stale panel for a frame first.
   const sectionData: Record<SectionId, number> = {
+    background: background.length,
     todo: todos.length,
     subagent: steps.length,
     files: files.length,
@@ -875,7 +903,7 @@ export const RunStatusStrip = memo(function RunStatusStrip({
     return () => window.removeEventListener("keydown", onKey);
   }, [section]);
 
-  if (steps.length === 0 && files.length === 0 && todos.length === 0) return null;
+  if (Object.values(sectionData).every((count) => count === 0)) return null;
 
   const toggleSection = (id: SectionId) =>
     setSection((current) => (current === id ? null : id));
@@ -890,6 +918,7 @@ export const RunStatusStrip = memo(function RunStatusStrip({
     <div className="relative" data-testid="run-status-strip">
       <RunStatusPanel
         section={section}
+        background={background}
         steps={steps}
         todos={todos}
         files={files}
@@ -901,6 +930,7 @@ export const RunStatusStrip = memo(function RunStatusStrip({
         {chromeOpen ? (
           <RunStatusPills
             section={section}
+            background={background}
             steps={steps}
             todos={todos}
             files={files}

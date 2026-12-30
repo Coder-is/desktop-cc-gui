@@ -19,13 +19,15 @@ import { parseNativeKey } from "./store/session-links";
 import { engineName } from "./store/engine-handoff";
 import { resumeCommand } from "./session-kit/resume-command";
 import { copySessionTranscript, exportSessionMarkdown } from "./session-kit/session-export";
-import { captureCenterSelection, dismissCenterSurfaces } from "./center-surfaces";
+import { captureCenterSelection, conversationInView, dismissCenterSurfaces } from "./center-surfaces";
+import { nextThreadNeedingYou } from "@/components/application/ai-chat/sidebar-timeline";
 import { focusComposerWhenVisible } from "./focus-composer";
 import { useWorkspaceUIHooks, workspaceLabelSuffix } from "./workspace-ui-bridge";
 import type { ChatPageDialog } from "./ChatPageDialogs";
 import type { Message } from "@/lib/ipc";
 import type { SessionState } from "./store/stream";
 import { turnAwaitsUser } from "./store/turn-notice";
+import { useUnfinishedTurns } from "./unfinished-turns";
 
 /** turnAwaitsUser per message array: a session's array is replaced on every
  *  change, so an unchanged session costs one lookup per store update. */
@@ -95,6 +97,7 @@ export function useChatSidebar({
   // 换引擎接着聊：原来的对话在侧栏行尾标出它在哪个引擎接着聊（同一个对话有多次接续时取最近的）。
   const awaitingKey = useChatStore((s) => awaitingUserKeys(s.bySession));
   const awaiting = useMemo(() => new Set(awaitingKey ? awaitingKey.split("|") : []), [awaitingKey]);
+  const unfinished = useUnfinishedTurns((s) => s.byKey);
   const continuedById = useMemo(() => {
     const latest = new Map<string, { engine: string; cutAt: number }>();
     for (const [key, link] of Object.entries(sessionLinks)) {
@@ -232,6 +235,8 @@ export function useChatSidebar({
           }),
           ...sorted.flatMap((s) => {
             if (s.workspacePath !== w.path) return [];
+            const streaming = streamingById.get(`${s.engine}/${s.sessionId}`) ?? false;
+            const cutOff = !streaming && `${s.engine}/${s.sessionId}` in unfinished;
             return [
               {
                 id: `${s.engine}/${s.sessionId}`,
@@ -239,10 +244,11 @@ export function useChatSidebar({
                 engine: s.engine,
                 time: s.updatedAt,
                 pinned: s.pinned,
-                streaming: streamingById.get(`${s.engine}/${s.sessionId}`) ?? false,
+                streaming,
                 retrying: retryingById.get(`${s.engine}/${s.sessionId}`) ?? false,
                 unseen: unseen[`${s.engine}/${s.sessionId}`] ?? false,
-                awaitingUser: awaiting.has(`${s.engine}/${s.sessionId}`),
+                awaitingUser: cutOff || awaiting.has(`${s.engine}/${s.sessionId}`),
+                cutOff,
                 continuedIn: continuedById.get(`${s.engine}/${s.sessionId}`),
               },
             ];
@@ -251,7 +257,7 @@ export function useChatSidebar({
       };
     };
     return parentWorkspaces.map((w) => buildRepo(w, w.id === firstWorkspace?.id));
-  }, [parentWorkspaces, childrenByParent, workspaceGroups, workspaceAliases, sessions, draftTabs, threadLimit, threadStreaming, threadRetrying, unseen, awaiting, continuedById, i18n.language, uiHooks, t]);
+  }, [parentWorkspaces, childrenByParent, workspaceGroups, workspaceAliases, sessions, draftTabs, threadLimit, threadStreaming, threadRetrying, unseen, awaiting, unfinished, continuedById, i18n.language, uiHooks, t]);
   // 工作区二级分类: bucket repos by their workspace's group assignment.
   // Ungrouped repos come first (no header), then groups in settings order.
   // Empty groups stay in the tree — the sidebar renders them like populated
@@ -317,6 +323,8 @@ export function useChatSidebar({
       const workspaceLabel = labelByPath.get(s.workspacePath);
       if (workspaceLabel === undefined) return;
       const id = `${s.engine}/${s.sessionId}`;
+      const streaming = threadStreaming[i] ?? false;
+      const cutOff = !streaming && id in unfinished;
       rows.push({
         updatedAt: s.updatedAt ?? 0,
         thread: {
@@ -326,10 +334,11 @@ export function useChatSidebar({
           time: s.updatedAt,
           updatedAt: s.updatedAt ?? 0,
           pinned: s.pinned,
-          streaming: threadStreaming[i] ?? false,
+          streaming,
           retrying: threadRetrying[i] ?? false,
           unseen: unseen[id] ?? false,
-          awaitingUser: awaiting.has(id),
+          awaitingUser: cutOff || awaiting.has(id),
+          cutOff,
           workspaceLabel,
           continuedIn: continuedById.get(id),
         },
@@ -337,7 +346,7 @@ export function useChatSidebar({
     });
     rows.sort((a, b) => b.updatedAt - a.updatedAt);
     return rows.map((row) => row.thread);
-  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, awaiting, continuedById, i18n.language]);
+  }, [visibleWorkspaces, workspaceAliases, sessions, threadStreaming, threadRetrying, unseen, awaiting, unfinished, continuedById, i18n.language]);
 
   /** 「添加工作区」：选目录并登记（对话框支持一次多选多个文件夹，逐个登记，
    *  单个失败不影响其余）。返回首个登记成功的路径（取消 / web 模式 / 全部失败
@@ -389,6 +398,20 @@ export function useChatSidebar({
     },
     [sessionById, selectSession, focusTab, collapseSidebarOnMobile],
   );
+
+  // 「下一个等你处理的会话」: one step through 优先事项 per press.
+  const shownWaiting = useRef(new Map<string, number>());
+  const handleNextAttention = useCallback(() => {
+    const { active } = useChatStore.getState();
+    const inView =
+      active && conversationInView()
+        ? sessionKey(active.engine, active.sessionId, active.workspacePath)
+        : null;
+    const next = nextThreadNeedingYou(recents, inView, shownWaiting.current);
+    if (!next) return;
+    window.location.hash = "#/";
+    handleThreadSelect(next);
+  }, [recents, handleThreadSelect]);
 
   const handleThreadAction = useCallback(
     (id: string, action: ThreadAction) => {
@@ -662,6 +685,7 @@ export function useChatSidebar({
     handleAddWorkspace,
     handleOpenAddWorkspace,
     handleThreadSelect,
+    handleNextAttention,
     handleThreadAction,
     handleCopyThreadId,
     handleRemoveWorkspace,

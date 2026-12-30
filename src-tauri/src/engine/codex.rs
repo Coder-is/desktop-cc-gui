@@ -713,7 +713,7 @@ pub(crate) async fn check_exec_support(bin: &str, resuming: bool) -> Result<(), 
             return Ok(());
         }
     }
-    let result = match run_help_probe(bin).await {
+    let result = match help_text(bin, &["exec", "--help"]).await {
         Some(help) if !exec_help_supported(&help, resuming) => {
             Err(UNSUPPORTED_EXEC_MESSAGE.to_string())
         }
@@ -727,12 +727,12 @@ pub(crate) async fn check_exec_support(bin: &str, resuming: bool) -> Result<(), 
     result
 }
 
-/// `exec --help` output (stdout+stderr), or None on spawn failure/timeout/
-/// non-zero exit. Verified live: current CLIs render `--json` under Options
-/// and `resume` under Commands.
-async fn run_help_probe(bin: &str) -> Option<String> {
+/// What a CLI prints for `--help` (stdout+stderr), or None on spawn
+/// failure/timeout/non-zero exit. Verified live: current Codex CLIs render
+/// `--json` under Options and `resume` under Commands of `exec --help`.
+pub(super) async fn help_text(bin: &str, args: &[&str]) -> Option<String> {
     let mut cmd = command_for_binary(bin);
-    cmd.args(["exec", "--help"]);
+    cmd.args(args);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -780,6 +780,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: Vec::new(),
             model: Some("gpt-6-astra".into()),
             effort: None,

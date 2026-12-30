@@ -1,3 +1,4 @@
+use super::background_tasks::{display_command, now_ms, BackgroundTask, BackgroundTaskKind};
 use super::{
     command_for_binary, images, output_progress, push_session_id, tool_call_message_with_id,
     tool_call_patch_with_id, BuiltCommand, Engine, EngineEvent, SendRequest,
@@ -79,6 +80,82 @@ pub struct ClaudeEngine {
     /// empty zero-turn `result` before it answers the new message. That result
     /// ends nothing the user asked for.
     stopped_task_result_pending: Mutex<bool>,
+    background: Mutex<BackgroundTracker>,
+}
+
+/// The CLI's background tasks as its `system/*` lines report them.
+#[derive(Default)]
+struct BackgroundTracker {
+    tasks: Vec<BackgroundTask>,
+    /// Shell command of this turn's calls, by tool_use id and, once its task
+    /// started, by task id: the task lines carry only the model's description.
+    /// Dropped when the turn ends.
+    commands: HashMap<String, String>,
+    /// See [`EngineEvent::BackgroundTasks`].
+    followup_due: bool,
+}
+
+impl BackgroundTracker {
+    fn snapshot(&self) -> EngineEvent {
+        EngineEvent::BackgroundTasks {
+            tasks: self.tasks.clone(),
+            followup_due: self.followup_due,
+        }
+    }
+
+    /// `background_tasks_changed`: the full list, minus the commands.
+    fn replace(&mut self, reported: &[Value]) {
+        let known = std::mem::take(&mut self.tasks);
+        self.tasks = reported
+            .iter()
+            .enumerate()
+            .map(|(index, task)| {
+                let text = |key: &str| {
+                    task.get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                };
+                // A task without an id cannot be stopped, but it still runs.
+                let id = text("task_id").map_or_else(|| format!("#{index}"), str::to_string);
+                let before = known.iter().find(|task| task.id == id);
+                BackgroundTask {
+                    kind: match text("task_type") {
+                        Some("local_bash") => BackgroundTaskKind::Command,
+                        Some(kind) if kind.contains("agent") => BackgroundTaskKind::Agent,
+                        _ => BackgroundTaskKind::Other,
+                    },
+                    title: text("description").unwrap_or_default().to_string(),
+                    command: before
+                        .and_then(|task| task.command.clone())
+                        .or_else(|| self.commands.get(&id).cloned()),
+                    // Reported since 2.1.35x; older CLIs leave it to us.
+                    started_at: task
+                        .get("start_time")
+                        .and_then(Value::as_i64)
+                        .filter(|at| *at > 0)
+                        .or_else(|| before.map(|task| task.started_at))
+                        .unwrap_or_else(now_ms),
+                    id,
+                }
+            })
+            .collect();
+    }
+
+    /// `task_started` is the only line that ties a task to its call. It comes
+    /// after the list that added the task, or before it when a foreground call
+    /// is moved to the background later. True when the list changed.
+    fn identify(&mut self, task_id: &str, tool_use_id: &str) -> bool {
+        let Some(command) = self.commands.remove(tool_use_id) else {
+            return false;
+        };
+        self.commands.insert(task_id.to_string(), command.clone());
+        let Some(task) = self.tasks.iter_mut().find(|task| task.id == task_id) else {
+            return false;
+        };
+        task.command = Some(command);
+        true
+    }
 }
 
 struct PendingTool {
@@ -259,6 +336,7 @@ impl ClaudeEngine {
             tool_paths: Mutex::new(HashMap::new()),
             compact_post_tokens: Mutex::new(None),
             stopped_task_result_pending: Mutex::new(false),
+            background: Mutex::new(BackgroundTracker::default()),
         }
     }
 }
@@ -631,13 +709,34 @@ impl ClaudeEngine {
                         if let Ok(mut lock) = self.stopped_task_result_pending.lock() {
                             *lock = true;
                         }
+                    } else if let Ok(mut background) = self.background.lock() {
+                        // Foreground calls report their end here too; only a
+                        // background task's end makes the CLI speak up again.
+                        let id = value.get("task_id").and_then(Value::as_str);
+                        if background.tasks.iter().any(|task| Some(task.id.as_str()) == id) {
+                            background.followup_due = true;
+                        }
+                    }
+                } else if subtype == Some("task_started") {
+                    if let (Some(task_id), Some(tool_use_id), Ok(mut background)) = (
+                        value.get("task_id").and_then(Value::as_str),
+                        value.get("tool_use_id").and_then(Value::as_str),
+                        self.background.lock(),
+                    ) {
+                        if background.identify(task_id, tool_use_id) {
+                            out.push(background.snapshot());
+                        }
                     }
                 } else if subtype == Some("background_tasks_changed") {
-                    let pending = value
-                        .get("tasks")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    out.push(EngineEvent::BackgroundTasks { pending });
+                    if let Ok(mut background) = self.background.lock() {
+                        background.replace(
+                            value
+                                .get("tasks")
+                                .and_then(Value::as_array)
+                                .map_or(&[][..], Vec::as_slice),
+                        );
+                        out.push(background.snapshot());
+                    }
                 } else if subtype == Some("compact_boundary") {
                     if let Some(post_tokens) = value
                         .get("compactMetadata")
@@ -655,13 +754,17 @@ impl ClaudeEngine {
                     }
                 }
             }
-            "stream_event" => parse_stream_event(
-                &self.pending_tool_json,
-                &self.tool_names,
-                &self.tool_paths,
-                &value,
-                out,
-            ),
+            "stream_event" => {
+                let first = out.len();
+                parse_stream_event(
+                    &self.pending_tool_json,
+                    &self.tool_names,
+                    &self.tool_paths,
+                    &value,
+                    out,
+                );
+                self.note_shell_commands(&out[first..]);
+            }
             "assistant" => {
                 // Full message snapshot; used as session-id and actual model source.
                 push_session_id(&value, "session_id", out);
@@ -801,6 +904,11 @@ impl ClaudeEngine {
                     }
                 }
             }
+            "prompt_suggestion" => {
+                if let Some(text) = value.get("suggestion").and_then(Value::as_str) {
+                    out.push(EngineEvent::NextPrompt(text.to_string()));
+                }
+            }
             "result" => {
                 let stopped_task_result = self
                     .stopped_task_result_pending
@@ -818,6 +926,12 @@ impl ClaudeEngine {
                         .map_or(true, |text| text.trim().is_empty())
                 {
                     return;
+                }
+                if let Ok(mut background) = self.background.lock() {
+                    // This turn's calls are over, and so is the follow-up turn
+                    // if this was one.
+                    background.commands.clear();
+                    background.followup_due = false;
                 }
                 // Structured fallback: the final result lists every denial
                 // of the turn. The frontend dedupes against the tool_result
@@ -971,6 +1085,33 @@ impl ClaudeEngine {
                     });
                 }
             }
+            // The answer to a request of ours (see background_tasks::stop).
+            "control_response" => {
+                let response = value.get("response");
+                let text = |key: &str| {
+                    response
+                        .and_then(|response| response.get(key))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                };
+                let Some(request_id) = text("request_id") else {
+                    return;
+                };
+                out.push(EngineEvent::ControlResponse {
+                    request_id: request_id.to_string(),
+                    result: if text("subtype") == Some("success") {
+                        Ok(response
+                            .and_then(|response| response.get("response"))
+                            .cloned()
+                            .unwrap_or(Value::Null))
+                    } else {
+                        Err(super::reader::redact_secrets(
+                            text("error").unwrap_or("the CLI refused the request"),
+                        ))
+                    },
+                });
+            }
             "control_cancel_request" => {
                 if let Some(request_id) = value.get("request_id").and_then(Value::as_str) {
                     out.push(EngineEvent::QuestionSettled {
@@ -979,6 +1120,30 @@ impl ClaudeEngine {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl ClaudeEngine {
+    /// Remember the command of each shell call: if it turns out to run in the
+    /// background, the list can show what runs, not only the model's label.
+    fn note_shell_commands(&self, events: &[EngineEvent]) {
+        for event in events {
+            let EngineEvent::Message {
+                args: Some(args),
+                tool_call_id: Some(id),
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let command = args
+                .get("command")
+                .and_then(Value::as_str)
+                .and_then(display_command);
+            if let (Some(command), Ok(mut background)) = (command, self.background.lock()) {
+                background.commands.insert(id.clone(), command);
+            }
         }
     }
 }
@@ -2760,6 +2925,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: vec![],
             native_compact: false,
+            goal: None,
             images: vec![],
             workspace: std::path::PathBuf::from("/tmp"),
             model: None,
@@ -2815,6 +2981,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: vec![],
             native_compact: false,
+            goal: None,
             images: vec![],
             workspace: std::path::PathBuf::from("/tmp"),
             model: None,
@@ -2859,6 +3026,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: vec![],
             native_compact: false,
+            goal: None,
             images: vec![],
             workspace: std::path::PathBuf::from("/tmp"),
             model: None,
@@ -2915,6 +3083,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: vec![],
             workspace: std::path::PathBuf::from("/tmp"),
             model: None,
@@ -3101,5 +3270,150 @@ mod tests {
             ),
             "{out:?}"
         );
+    }
+
+    fn background_list(out: &[EngineEvent]) -> Option<(Vec<BackgroundTask>, bool)> {
+        out.iter().rev().find_map(|event| match event {
+            EngineEvent::BackgroundTasks { tasks, followup_due } => {
+                Some((tasks.clone(), *followup_due))
+            }
+            _ => None,
+        })
+    }
+
+    /// Line order captured from Claude Code 2.1.358: the call streams, the
+    /// list gains the task, `task_started` ties the two together.
+    #[test]
+    fn a_background_command_is_listed_with_what_it_runs() {
+        let engine = ClaudeEngine::new();
+        let feed = |line: Value| {
+            let mut out = Vec::new();
+            engine.parse_line(&line.to_string(), &mut out);
+            out
+        };
+        for event in [
+            serde_json::json!({"type":"content_block_start","index":0,"content_block":{
+                "type":"tool_use","id":"toolu_1","name":"Bash"}}),
+            serde_json::json!({"type":"content_block_delta","index":0,"delta":{
+                "type":"input_json_delta",
+                "partial_json":"{\"command\":\"npm run dev\\n\",\"description\":\"dev server\",\"run_in_background\":true}"}}),
+            serde_json::json!({"type":"content_block_stop","index":0}),
+        ] {
+            feed(serde_json::json!({"type":"stream_event","event":event}));
+        }
+        let changed = serde_json::json!({
+            "type":"system","subtype":"background_tasks_changed",
+            "tasks":[
+                {"task_id":"b1","task_type":"local_bash","description":"dev server","start_time":1_798_511_611_323_i64},
+                {"task_id":"b2","task_type":"local_agent","description":"explore"}
+            ]});
+        let (tasks, _) = background_list(&feed(changed.clone())).unwrap();
+        assert_eq!(tasks[0].kind, BackgroundTaskKind::Command);
+        assert_eq!(tasks[0].started_at, 1_798_511_611_323);
+        assert_eq!(tasks[0].command, None, "not known yet");
+        assert_eq!(tasks[1].kind, BackgroundTaskKind::Agent);
+        let agent_since = tasks[1].started_at;
+        assert!(agent_since > 0, "an older CLI reports no start time");
+
+        let started = serde_json::json!({
+            "type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_1",
+            "description":"dev server","is_backgrounded":true,"task_type":"local_bash"});
+        let (tasks, _) = background_list(&feed(started)).unwrap();
+        assert_eq!(tasks[0].title, "dev server");
+        assert_eq!(tasks[0].command.as_deref(), Some("npm run dev"));
+
+        // Later lists keep the command and the agent's first-seen time.
+        let (tasks, _) = background_list(&feed(changed)).unwrap();
+        assert_eq!(tasks[0].command.as_deref(), Some("npm run dev"));
+        assert_eq!(tasks[1].started_at, agent_since);
+    }
+
+    /// A foreground call the CLI moves to the background later: its
+    /// `task_started` came first, and it must not pass for a background task
+    /// before it is one.
+    #[test]
+    fn a_foreground_command_is_listed_only_once_it_moves_to_the_background() {
+        let engine = ClaudeEngine::new();
+        let feed = |line: Value| {
+            let mut out = Vec::new();
+            engine.parse_line(&line.to_string(), &mut out);
+            out
+        };
+        feed(serde_json::json!({"type":"stream_event","event":{
+            "type":"content_block_start","index":0,"content_block":{
+                "type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"npm test"}}}}));
+        let started = feed(serde_json::json!({
+            "type":"system","subtype":"task_started","task_id":"f1","tool_use_id":"toolu_1",
+            "is_backgrounded":false,"task_type":"local_bash"}));
+        assert!(background_list(&started).is_none(), "{started:?}");
+        let (tasks, _) = background_list(&feed(serde_json::json!({
+            "type":"system","subtype":"background_tasks_changed",
+            "tasks":[{"task_id":"f1","task_type":"local_bash","description":"tests"}]})))
+        .unwrap();
+        assert_eq!(tasks[0].command.as_deref(), Some("npm test"));
+    }
+
+    /// Whether a turn follows decides if a parked run may be closed: a task
+    /// that ended by itself brings one, a stopped task and a foreground call
+    /// do not, and the turn's own result settles it.
+    #[test]
+    fn only_a_background_task_that_ended_by_itself_brings_a_followup() {
+        let changed = |ids: &[&str]| {
+            let tasks: Vec<Value> = ids
+                .iter()
+                .map(|id| serde_json::json!({"task_id":id,"task_type":"local_bash"}))
+                .collect();
+            serde_json::json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks})
+        };
+        let ended = |id: &str, status: &str| {
+            serde_json::json!({"type":"system","subtype":"task_notification","task_id":id,"status":status})
+        };
+        for (id, status, expected) in [
+            ("b1", "completed", true),
+            ("b1", "failed", true),
+            ("b1", "stopped", false),
+            ("foreground", "completed", false),
+        ] {
+            let engine = ClaudeEngine::new();
+            let feed = |line: Value| {
+                let mut out = Vec::new();
+                engine.parse_line(&line.to_string(), &mut out);
+                out
+            };
+            feed(changed(&["b1", "b2"]));
+            feed(ended(id, status));
+            let (tasks, due) = background_list(&feed(changed(&["b2"]))).unwrap();
+            assert_eq!((tasks.len(), due), (1, expected), "{id} {status}");
+
+            feed(serde_json::json!({"type":"result","subtype":"success","num_turns":1,"result":"ok"}));
+            feed(ended("b2", "stopped"));
+            let (tasks, due) = background_list(&feed(changed(&[]))).unwrap();
+            assert_eq!((tasks.len(), due), (0, false), "the follow-up turn is over");
+        }
+    }
+
+    #[test]
+    fn a_control_answer_carries_the_clis_verdict() {
+        let engine = ClaudeEngine::new();
+        let feed = |line: Value| {
+            let mut out = Vec::new();
+            engine.parse_line(&line.to_string(), &mut out);
+            out
+        };
+        let out = feed(serde_json::json!({"type":"control_response","response":{
+            "subtype":"success","request_id":"r-1","response":{}}}));
+        assert!(
+            matches!(out.as_slice(), [EngineEvent::ControlResponse { request_id, result: Ok(value) }]
+                if request_id == "r-1" && value == &serde_json::json!({})),
+            "{out:?}"
+        );
+        let out = feed(serde_json::json!({"type":"control_response","response":{
+            "subtype":"error","request_id":"r-2","error":"no such task"}}));
+        assert!(
+            matches!(out.as_slice(), [EngineEvent::ControlResponse { request_id, result: Err(error) }]
+                if request_id == "r-2" && error == "no such task"),
+            "{out:?}"
+        );
+        assert!(feed(serde_json::json!({"type":"control_response"})).is_empty());
     }
 }

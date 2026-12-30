@@ -109,6 +109,17 @@ describe("SlashCommandMenu", () => {
     expect(rows.find((text) => text?.includes("/compact"))).toContain("chat.slashKindApp");
   });
 
+  it("offers /goal in Codex conversations only", async () => {
+    for (const [engine, offered] of [["codex", 1], ["claude", 0]] as const) {
+      await act(async () =>
+        root.render(
+          <SlashCommandMenu root="/ws" engine={engine} query="goal" left={0} onSelect={vi.fn()} onClose={vi.fn()} />,
+        ),
+      );
+      expect(optionTexts(node).filter((text) => text?.includes("/goal"))).toHaveLength(offered);
+    }
+  });
+
   it("hides engine-advertised CLI rows in other engines' sessions", async () => {
     useSlashCommandStore.setState({
       byRoot: {

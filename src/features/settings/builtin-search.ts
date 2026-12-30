@@ -1,4 +1,5 @@
 import { IS_WINDOWS, isWeb } from "@/lib/platform";
+import { CAN_KEEP_AWAKE } from "./keep-awake";
 import { shortcutActions } from "@/features/shortcuts/actions";
 import { BETA_FEATURES } from "./beta-features";
 import { ENGINE_IDS, type EngineId } from "./providers";
@@ -152,6 +153,24 @@ const generalEntries: SettingsSearchEntry[] = [
     labelKey: "settings.stallAutoStop",
     sectionKey: "settings.behavior",
     keywords: ["无响应", "卡住", "没有数据", "网络", "超时", "自动停止", "stall", "timeout", "network", "unresponsive"],
+  },
+  ...(CAN_KEEP_AWAKE
+    ? [
+        {
+          page: "general",
+          anchor: "keepAwakeWhileRunning",
+          labelKey: "settings.keepAwakeWhileRunning",
+          sectionKey: "settings.behavior",
+          keywords: ["保持唤醒", "休眠", "待机", "防睡眠", "sleep", "awake", "caffeinate", "standby"],
+        } satisfies SettingsSearchEntry,
+      ]
+    : []),
+  {
+    page: "general",
+    anchor: "guessNextPrompt",
+    labelKey: "settings.guessNextPrompt",
+    sectionKey: "settings.behavior",
+    keywords: ["预测", "建议", "补全", "提示词", "tab", "suggestion", "predict", "autocomplete", "next prompt"],
   },
   {
     page: "general",

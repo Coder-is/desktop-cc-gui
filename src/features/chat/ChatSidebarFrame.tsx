@@ -39,6 +39,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   onDeleteWorktree,
   onNewSessionInWorkspace,
   onNewSession,
+  onNextAttention,
   onNewBrowser,
   onOpenPlugins,
   onOpenMission,
@@ -75,6 +76,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
   onDeleteWorktree: (workspaceId: string) => void;
   onNewSessionInWorkspace: (workspaceId: string) => void;
   onNewSession: () => void;
+  onNextAttention: () => void;
   /** 新建浏览器 nav entry (desktop only; omitted in web-access mode). */
   onNewBrowser?: () => void;
   /** 插件入口（原生插件中心中心页签）。 */
@@ -141,6 +143,7 @@ export const ChatSidebarFrame = memo(function ChatSidebarFrame({
         recents={recents}
         onNewSessionInWorkspace={onNewSessionInWorkspace}
         onNewSession={onNewSession}
+        onNextAttention={onNextAttention}
         onNewBrowser={onNewBrowser}
         onOpenPlugins={onOpenPlugins}
         onOpenMission={onOpenMission}

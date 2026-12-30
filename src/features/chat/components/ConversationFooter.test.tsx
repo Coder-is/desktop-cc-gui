@@ -10,6 +10,8 @@ import {
   setAutoCompactEnabled,
   setAutoCompactThreshold,
 } from "../auto-compact-context";
+import { useCodexGoals } from "../codex-goal";
+import { useNextPrompts } from "../next-prompt";
 import { ConversationFooter } from "./ConversationFooter";
 
 vi.mock("@/lib/ipc", () => ({
@@ -40,8 +42,12 @@ vi.mock("@/lib/events", () => ({
 // The footer's heavy children are irrelevant here; only its compaction
 // orchestration and the props handed to StatusBar are under test.
 const statusBarProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+const composerProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock("@/components/application/ai-chat/ai-chat-composer", () => ({
-  Composer: () => null,
+  Composer: (props: Record<string, unknown>) => {
+    composerProps.current = props;
+    return null;
+  },
   StatusBar: (props: Record<string, unknown>) => {
     statusBarProps.current = props;
     return null;
@@ -118,6 +124,7 @@ function footerProps() {
 
 beforeEach(async () => {
   localStorage.clear();
+  vi.mocked(ipc.sendMessage).mockClear();
   await i18n.changeLanguage("zh");
   useChatStore.setState({
     openTabs: [TAB_A, TAB_B],
@@ -177,6 +184,39 @@ describe("ConversationFooter 自动压缩续接", () => {
     expect(ipc.sendMessage).not.toHaveBeenCalledWith(
       expect.objectContaining({ prompt: i18n.t("chat.autoCompactResume") }),
     );
+  });
+});
+
+describe("自动压缩后要不要接着做", () => {
+  const resumed = expect.objectContaining({ prompt: i18n.t("chat.autoCompactResume", { lng: "zh" }) });
+  const compacted = async () => {
+    await act(async () => {
+      root.render(<ConversationFooter {...footerProps()} />);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+
+  it("普通对话接着做，有没做完的目标就由目标说了算", async () => {
+    const compactSpy = vi.fn(async () => {});
+    useChatStore.setState({ compactContext: compactSpy as never });
+    useCodexGoals.setState({
+      byKey: {
+        [KEY_A]: {
+          objective: "x", status: "paused", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, rounds: 1, createdAt: 1,
+        },
+      },
+    });
+    await compacted();
+    expect(compactSpy).toHaveBeenCalledWith(KEY_A, { trigger: "threshold" });
+    expect(ipc.sendMessage).not.toHaveBeenCalled();
+
+    // 同一个会话没有目标时照旧。
+    useCodexGoals.setState({ byKey: {} });
+    await act(async () => root.render(null));
+    await compacted();
+    expect(ipc.sendMessage).toHaveBeenCalledWith(resumed);
   });
 });
 
@@ -300,5 +340,32 @@ describe("ConversationFooter 状态栏文件夹显示", () => {
       (props.onFolderSelect as (index: number) => void)(1);
     });
     expect(startNewChat).toHaveBeenCalledWith("/tmp/two/app");
+  });
+});
+
+describe("猜到的下一句", () => {
+  const offered = async (props: Record<string, unknown> = {}) => {
+    await act(async () => {
+      root.render(<ConversationFooter {...footerProps()} sessionUsage={null} {...props} />);
+    });
+    return composerProps.current?.suggestion;
+  };
+
+  beforeEach(() => useNextPrompts.setState({ byKey: { [KEY_A]: { runId: "run-1", text: "再写一版" } } }));
+
+  it("只在它自己的对话里、确实轮到用户说话时显示", async () => {
+    expect(await offered()).toBe("再写一版");
+    expect(await offered({ active: TAB_B })).toBeUndefined();
+    expect(await offered({ streaming: true })).toBeUndefined();
+    expect(await offered({ images: ["/tmp/a.png"] })).toBeUndefined();
+    expect(await offered({ noEnabledEngines: true })).toBeUndefined();
+    expect(await offered({ active: null })).toBeUndefined();
+  });
+
+  it("按 Esc 之后不再出现", async () => {
+    await offered();
+    await act(async () => (composerProps.current!.onDismissSuggestion as () => void)());
+    expect(composerProps.current?.suggestion).toBeUndefined();
+    expect(useNextPrompts.getState().byKey).toEqual({});
   });
 });

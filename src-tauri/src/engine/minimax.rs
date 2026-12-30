@@ -224,6 +224,7 @@ mod tests {
             prompt: "run the tests".into(),
             prompt_contributions: Vec::new(),
             native_compact: false,
+            goal: None,
             images: vec![],
             model: Some("minimax/MiniMax-M2.7".into()),
             effort: Some("medium".into()),

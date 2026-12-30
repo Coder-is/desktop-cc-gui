@@ -32,7 +32,16 @@ export interface EngineEventPayload {
      *  arguments before their row's args land). Size only — data is
      *  `{ chars, nonAscii }`, counted in code points — and only the live
      *  speed / idle readout of the running turn consumes it. */
-    | "progress";
+    | "progress"
+    /** The run's background tasks changed: `{ tasks: BackgroundTask[] }`, the
+     *  complete list. Outlives the turn and never means the session runs. */
+    | "background_tasks"
+    /** The conversation's Codex goal: `{ goal: CodexGoal | null }`. Also sent
+     *  outside any run, with an empty runId, when the user changes an idle one. */
+    | "goal"
+    /** What the user may type next: `{ text: string }`, one line. Comes after
+     *  the `done` of its run, if at all. */
+    | "next_prompt";
   data: unknown;
   /** Emit-side timestamp (Unix ms), stamped in TurnState::push. Absent from
    *  payloads produced before SDK 0.3.8. */

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc";
-import { parseAppCommand, matchAppCommand } from "./app-commands";
+import { isAppCommandName, matchAppCommands, parseAppCommand, matchAppCommand } from "./app-commands";
 import { useChatStore } from "@/features/chat/store";
 import { handleEngineEvents, type EngineEventDeps } from "@/features/chat/store/engine-events";
 import { sessionKey } from "@/features/chat/store/persistence";
@@ -100,6 +100,21 @@ describe("parseAppCommand", () => {
       command: "cua",
       arg: "截图",
     });
+  });
+
+  it("knows /goal in Codex conversations only", () => {
+    const goal = (engine?: string) => parseAppCommand("/goal make it work", WS, engine);
+    expect(goal("codex")).toEqual({ command: "goal", arg: "make it work" });
+    expect(parseAppCommand("/goal", WS, "codex")).toEqual({ command: "goal", arg: "" });
+    // Claude Code has a /goal of its own.
+    expect(goal("claude")).toBeNull();
+    expect(goal()).toBeNull();
+    const listed = (engine?: string) => matchAppCommands(undefined, "", engine).map((entry) => entry.name);
+    expect(listed("codex")).toEqual(["new", "clear", "compact", "mcp", "goal"]);
+    expect(listed("claude")).toEqual(["new", "clear", "compact", "mcp"]);
+    // A CLI's own row of that name only makes way where the app's is offered.
+    expect(isAppCommandName("goal", "codex")).toBe(true);
+    expect(isAppCommandName("goal", "claude")).toBe(false);
   });
 
   it("keeps the bare form as an argument-less command", () => {

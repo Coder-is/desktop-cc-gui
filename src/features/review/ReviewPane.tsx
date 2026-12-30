@@ -5,11 +5,22 @@ import Check from "lucide-react/dist/esm/icons/check";
 import { Button } from "@/components/base/buttons/button";
 import { IconButton } from "@/components/base/buttons/icon-button";
 import { useChatStore } from "@/features/chat/store";
+import { joinPath, useFilesStore } from "@/features/files/store";
+import { reviewScopeLabel } from "@/features/git/review-scope-label";
 import { useGitStore } from "@/features/git/store";
 import { useDiffComments } from "@/features/git/diff-comments";
 import { cx } from "@/utils/cx";
 import { counted, type MergedFinding } from "./review-core";
-import { cancelReview, reviewEngines, startReview, useReviewStore, type ReviewRun } from "./review-runner";
+import {
+  cancelReview,
+  chosenScope,
+  DEFAULT_CHOICE,
+  reviewEngines,
+  startReview,
+  useReviewStore,
+  type ReviewRun,
+} from "./review-runner";
+import { ScopeBar } from "./ScopeBar";
 
 const VERDICT_TONE = {
   pass: "text-state-success-text",
@@ -24,6 +35,7 @@ const VERDICT_TONE = {
 export function ReviewPane({ workspacePath, onBack }: { workspacePath: string; onBack: () => void }) {
   const { t } = useTranslation();
   const run = useReviewStore((s) => s.runs[workspacePath]);
+  const scope = chosenScope(useReviewStore((s) => s.choices[workspacePath]) ?? DEFAULT_CHOICE);
   const engines = useChatStore((s) => s.engines);
   const usable = reviewEngines(engines);
   const busy = run !== undefined && !["done", "failed", "cancelled"].includes(run.phase);
@@ -41,18 +53,19 @@ export function ReviewPane({ workspacePath, onBack }: { workspacePath: string; o
           <Button
             size="xs"
             variant="primary"
-            disabled={usable.length === 0}
-            onClick={() => void startReview({ workspacePath, engines })}
+            disabled={usable.length === 0 || scope === null}
+            onClick={() => scope && void startReview({ workspacePath, engines, scope })}
           >
             {run ? t("review.rerun") : t("review.start")}
           </Button>
         )}
       </div>
+      <ScopeBar workspacePath={workspacePath} disabled={busy} />
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
         {!run ? (
           <Intro usable={usable.map((e) => e.id)} />
         ) : (
-          <RunView run={run} workspacePath={workspacePath} />
+          <RunView run={run} />
         )}
       </div>
     </div>
@@ -70,8 +83,9 @@ function Intro({ usable }: { usable: string[] }) {
   );
 }
 
-function RunView({ run, workspacePath }: { run: ReviewRun; workspacePath: string }) {
+function RunView({ run }: { run: ReviewRun }) {
   const { t } = useTranslation();
+  const { scope } = run;
   const live = run.findings.filter(counted);
   const rest = run.findings.filter((f) => !counted(f));
   return (
@@ -79,6 +93,7 @@ function RunView({ run, workspacePath }: { run: ReviewRun; workspacePath: string
       <section className="flex flex-col gap-1.5" aria-label={t("review.progress")}>
         <p className="text-caption-1-medium text-text-secondary">
           {t(`review.phase.${run.phase}`)}
+          {` · ${scope.kind === "uncommitted" ? t("review.scope.uncommitted") : reviewScopeLabel(t, scope)}`}
           {run.files.length > 0 && ` · ${t("review.fileCount", { count: run.files.length })} · ${t(`review.depth.${run.depth}`)}`}
         </p>
         <ul className="flex flex-wrap gap-2">
@@ -111,7 +126,9 @@ function RunView({ run, workspacePath }: { run: ReviewRun; workspacePath: string
       {run.verdict && (
         <section className="flex flex-col gap-1" aria-label={t("review.verdictLabel")}>
           <p className={cx("text-title-3-medium", VERDICT_TONE[run.verdict.verdict])}>
-            {t(`review.verdict.${run.verdict.verdict}`)}
+            {scope.kind === "uncommitted" || run.verdict.verdict === "failed"
+              ? t(`review.verdict.${run.verdict.verdict}`)
+              : t(`review.verdictFor.${scope.kind}.${run.verdict.verdict}`)}
           </p>
           <p className="text-caption-1-regular text-text-tertiary">
             {run.verdict.rules.map((rule) => t(`review.rule.${rule}`)).join(" · ")}
@@ -120,14 +137,15 @@ function RunView({ run, workspacePath }: { run: ReviewRun; workspacePath: string
       )}
 
       {run.phase === "done" && (
-        <Findings live={live} rest={rest} workspacePath={workspacePath} />
+        <Findings live={live} rest={rest} run={run} />
       )}
     </div>
   );
 }
 
-function Findings({ live, rest, workspacePath }: { live: MergedFinding[]; rest: MergedFinding[]; workspacePath: string }) {
+function Findings({ live, rest, run }: { live: MergedFinding[]; rest: MergedFinding[]; run: ReviewRun }) {
   const { t } = useTranslation();
+  const { workspacePath } = run;
   const add = useDiffComments((s) => s.add);
   const [picked, setPicked] = useState<Set<string>>(() => new Set(live.filter((f) => f.finalSeverity !== "nit").map((f) => f.id)));
   const [sent, setSent] = useState(false);
@@ -171,7 +189,7 @@ function Findings({ live, rest, workspacePath }: { live: MergedFinding[]; rest: 
             <FindingCard
               key={finding.id}
               finding={finding}
-              workspacePath={workspacePath}
+              run={run}
               checked={picked.has(finding.id)}
               onToggle={(on) =>
                 setPicked((current) => {
@@ -192,7 +210,7 @@ function Findings({ live, rest, workspacePath }: { live: MergedFinding[]; rest: 
           </summary>
           <div className="mt-2 flex flex-col gap-2">
             {rest.map((finding) => (
-              <FindingCard key={finding.id} finding={finding} workspacePath={workspacePath} />
+              <FindingCard key={finding.id} finding={finding} run={run} />
             ))}
           </div>
         </details>
@@ -210,18 +228,24 @@ function whyNotCounted(t: (key: string) => string, finding: MergedFinding): stri
 
 function FindingCard({
   finding,
-  workspacePath,
+  run,
   checked,
   onToggle,
 }: {
   finding: MergedFinding;
-  workspacePath: string;
+  run: ReviewRun;
   checked?: boolean;
   onToggle?: (on: boolean) => void;
 }) {
   const { t } = useTranslation();
   const reason = whyNotCounted(t, finding);
-  const openDiff = () => useGitStore.getState().openDiff(workspacePath, { file: finding.file, staged: false });
+  // Outside the change there is no diff to show: open the file itself.
+  const open = () => {
+    const target = run.targets[finding.file];
+    if (target) return useGitStore.getState().openDiff(run.workspacePath, target);
+    const range = finding.line > 0 ? { from: finding.line, to: finding.line } : undefined;
+    void useFilesStore.getState().openFile(joinPath(run.workspacePath, finding.file), range);
+  };
   return (
     <article className="flex gap-2 rounded-lg border border-separator-border px-3 py-2">
       {onToggle && (
@@ -252,7 +276,7 @@ function FindingCard({
         </div>
         <button
           type="button"
-          onClick={openDiff}
+          onClick={open}
           className="w-fit cursor-pointer font-mono text-caption-1-regular text-text-tertiary hover:text-text-primary hover:underline"
         >
           {finding.file}

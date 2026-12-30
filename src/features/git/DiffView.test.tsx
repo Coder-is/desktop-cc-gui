@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ipcMock = vi.hoisted(() => ({
   gitDiff: vi.fn(),
   gitDiffImages: vi.fn(),
+  gitScopeDiff: vi.fn(),
+  gitScopeImages: vi.fn(),
   gitRepoRoot: vi.fn(),
 }));
 const chat = vi.hoisted(() => ({
@@ -33,6 +35,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/components/base/image-lightbox", () => ({ ImageLightbox: () => null }));
 
 import { DiffView } from "./DiffView";
+import type { DiffTarget } from "./store";
 import { commentRange } from "./DiffReview";
 import { formatReviewMessage, useDiffComments, workspacePathOf } from "./diff-comments";
 
@@ -58,7 +61,7 @@ describe("DiffView image files", () => {
     vi.resetAllMocks();
   });
 
-  async function render(target: { file: string; staged: boolean }) {
+  async function render(target: DiffTarget) {
     ipcMock.gitRepoRoot.mockResolvedValue("/ws");
     act(() => {
       root.render(
@@ -100,6 +103,27 @@ describe("DiffView image files", () => {
     await render({ file: "src/app.ts", staged: false });
     expect(ipcMock.gitDiffImages).not.toHaveBeenCalled();
     expect(container.textContent).toContain("+new");
+  });
+
+  it("shows a file's change within a branch or one commit, and says which", async () => {
+    const branch = { kind: "branch", base: "origin/main" } as const;
+    const commit = { kind: "commit", sha: "0123456789abcdef", subject: "Fix" } as const;
+    ipcMock.gitScopeDiff.mockImplementation(async (_ws, scope: { kind: string }) => `@@ -1 +1 @@\n+from the ${scope.kind}`);
+    ipcMock.gitScopeImages.mockResolvedValue({ old: null, new: "data:image/png;base64,bmV3" });
+    await render({ file: "src/app.ts", staged: false, scope: branch });
+    expect(ipcMock.gitScopeDiff).toHaveBeenLastCalledWith("/ws", branch, "src/app.ts");
+    expect(container.textContent).toContain("+from the branch");
+    expect(container.textContent).toContain("review.scope.against");
+    // Same file, another scope: the diff has to change with it.
+    await render({ file: "src/app.ts", staged: false, scope: commit });
+    expect(container.textContent).toContain("+from the commit");
+    expect(container.textContent).toContain("review.scope.oneCommit");
+    expect(container.textContent).not.toContain("git.unstaged");
+    await render({ file: "logo.png", staged: false, scope: commit });
+    expect(ipcMock.gitScopeImages).toHaveBeenCalledWith("/ws", commit, "logo.png");
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(ipcMock.gitDiff).not.toHaveBeenCalled();
+    expect(ipcMock.gitDiffImages).not.toHaveBeenCalled();
   });
 });
 

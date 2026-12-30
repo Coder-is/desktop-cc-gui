@@ -813,10 +813,16 @@ fn parse_web_url(raw: &str) -> Result<tauri::Url, String> {
 /// action, its result stringified so both WebView2 and WKWebView hand back
 /// one JSON string. Arguments are serde-encoded JSON, never spliced text.
 fn page_script(action: &str, args: &Value) -> String {
+    call_script(AGENT_JS, action, args)
+}
+
+/// Call a page-side function expression with one action. Its arguments go in
+/// as JSON literals, never spliced as text.
+pub(crate) fn call_script(function: &str, action: &str, args: &Value) -> String {
     let action = serde_json::to_string(action).unwrap_or_else(|_| "\"\"".into());
     let args = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
     format!(
-        "(() => {{ try {{ return JSON.stringify(({AGENT_JS})({action}, {args})); }} \
+        "(() => {{ try {{ return JSON.stringify(({function})({action}, {args})); }} \
          catch (e) {{ return JSON.stringify({{ ok: false, error: String((e && e.message) || e) }}); }} }})()"
     )
 }
@@ -846,7 +852,7 @@ pub(crate) fn decode_eval_result(raw: &str) -> Result<Value, String> {
     }
 }
 
-async fn eval_raw(webview: &tauri::Webview, script: String, timeout: Duration) -> Result<String, String> {
+pub(crate) async fn eval_raw(webview: &tauri::Webview, script: String, timeout: Duration) -> Result<String, String> {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let slot = Mutex::new(Some(tx));
     webview

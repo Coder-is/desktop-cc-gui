@@ -93,6 +93,21 @@ describe("sendPrompt with a built-in agent pinned", () => {
     expect(sent.prompt).toContain("你是 UI 设计师。");
   });
 
+  it("goes along beside a goal, which has no text to append it to", async () => {
+    useChatStore.setState({ activeEngine: "codex" });
+    useChatStore.getState().startNewChat(WS);
+    await useChatStore.getState().send("/goal ship it", []);
+
+    const sent = vi.mocked(ipc.sendMessage).mock.calls[0]?.[0];
+    expect(sent).toMatchObject({
+      prompt: "/goal ship it",
+      goal: { action: "start", objective: "ship it" },
+      promptContributions: [
+        { id: "ccgui:bot", content: expect.stringContaining("你是 UI 设计师。"), visibility: "internal" },
+      ],
+    });
+  });
+
   it("a failed resolve clears the pin, flags the session error, and sends bare text", async () => {
     vi.mocked(ipc.resolveEnabledBuiltInAgent).mockRejectedValueOnce(
       new Error("agent disabled"),

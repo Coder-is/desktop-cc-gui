@@ -7,7 +7,8 @@
  */
 import { create } from "zustand";
 import i18n from "@/lib/i18n";
-import { ipc, type EngineInfo } from "@/lib/ipc";
+import { ipc, type EngineInfo, type GitReviewScope } from "@/lib/ipc";
+import { errorText } from "@/lib/errors";
 import { runBotTurn, type BotTurnHandle } from "@/features/bot-team/agent-run";
 import { CLI_DISPLAY_NAMES } from "@/components/foundations/icons/engine-brands";
 import {
@@ -24,9 +25,11 @@ import {
   type EvidenceSource,
   type MergedFinding,
   type RawFinding,
+  type ReviewScope,
   type VerdictResult,
 } from "./review-core";
 import { workspacePathOf } from "@/features/git/diff-comments";
+import type { DiffTarget } from "@/features/git/store";
 
 /** Engines that can run a read-only review turn. */
 export function reviewEngines(engines: EngineInfo[]): EngineInfo[] {
@@ -59,9 +62,12 @@ export type ReviewPhase = "collecting" | "reviewing" | "verifying" | "judging" |
 export interface ReviewRun {
   id: string;
   workspacePath: string;
+  scope: ReviewScope;
   phase: ReviewPhase;
   depth: Depth;
   files: string[];
+  /** Changed file → the diff that shows its change. */
+  targets: Record<string, DiffTarget>;
   reviewers: ReviewerState[];
   judge: { engine: string; status: ReviewerStatus; error?: string } | null;
   findings: MergedFinding[];
@@ -70,15 +76,42 @@ export interface ReviewRun {
   startedAt: number;
 }
 
+/** What the next review of a workspace covers. A branch or commit once
+ *  picked stays picked while the user looks at the other kinds. */
+export interface ScopeChoice {
+  kind: ReviewScope["kind"];
+  base: string | null;
+  commit: { sha: string; subject: string } | null;
+}
+
+export const DEFAULT_CHOICE: ScopeChoice = { kind: "uncommitted", base: null, commit: null };
+
+/** The chosen scope, or null while its branch or commit is still missing. */
+export function chosenScope({ kind, base, commit }: ScopeChoice): ReviewScope | null {
+  if (kind === "branch") return base === null ? null : { kind, base };
+  if (kind === "commit") return commit && { kind, ...commit };
+  return { kind };
+}
+
 interface ReviewStore {
   /** Latest run per workspace. */
   runs: Record<string, ReviewRun>;
+  choices: Record<string, ScopeChoice>;
+  choose: (workspacePath: string, patch: Partial<ScopeChoice>) => void;
   set: (run: ReviewRun) => void;
   patch: (workspacePath: string, id: string, patch: (run: ReviewRun) => Partial<ReviewRun>) => void;
 }
 
 export const useReviewStore = create<ReviewStore>((set) => ({
   runs: {},
+  choices: {},
+  choose: (workspacePath, patch) =>
+    set((state) => ({
+      choices: {
+        ...state.choices,
+        [workspacePath]: { ...(state.choices[workspacePath] ?? DEFAULT_CHOICE), ...patch },
+      },
+    })),
   set: (run) => set((state) => ({ runs: { ...state.runs, [run.workspacePath]: run } })),
   patch: (workspacePath, id, patch) =>
     set((state) => {
@@ -94,9 +127,47 @@ const MAX_READ_CHARS = 400_000;
 
 interface Collected {
   files: string[];
+  targets: Record<string, DiffTarget>;
   diff: string;
   omitted: string[];
   changedLines: number;
+}
+
+/** Takes patches while they fit into one prompt; the rest is only named. */
+function collector() {
+  const files: string[] = [];
+  const targets: Record<string, DiffTarget> = {};
+  const omitted: string[] = [];
+  const parts: string[] = [];
+  let size = 0;
+  let changedLines = 0;
+  return {
+    add(rel: string, target: DiffTarget, patch: string | null, lines: number) {
+      files.push(rel);
+      targets[rel] = { ...target, fromReview: true };
+      changedLines += lines;
+      // A workspace can be a folder of the repository: name files its way.
+      const piece = patch === null || rel === target.file ? patch : patch.split(target.file).join(rel);
+      if (piece === null || piece.length > MAX_FILE_DIFF_CHARS || size + piece.length > MAX_DIFF_CHARS) {
+        omitted.push(rel);
+        return;
+      }
+      parts.push(piece);
+      size += piece.length;
+    },
+    result: (): Collected => ({ files, targets, diff: parts.join("\n"), omitted, changedLines }),
+  };
+}
+
+/** What a branch or one commit changed inside the workspace. */
+async function collectScope(workspacePath: string, scope: GitReviewScope): Promise<Collected> {
+  const [changes, root] = await Promise.all([ipc.gitScopeChanges(workspacePath, scope), ipc.gitRepoRoot(workspacePath)]);
+  const collected = collector();
+  for (const { path, patch, changedLines } of changes) {
+    const rel = workspacePathOf(root, workspacePath, path);
+    if (rel) collected.add(rel, { file: path, staged: false, scope }, patch, changedLines);
+  }
+  return collected.result();
 }
 
 /** Uncommitted changes (staged + unstaged + untracked) inside the workspace. */
@@ -106,34 +177,34 @@ async function collectChanges(workspacePath: string): Promise<Collected> {
   for (const entry of status.staged) byPath.set(entry.path, { repoPath: entry.path, staged: true });
   // Unstaged edits on top of a staged file: the worktree version is what to review.
   for (const entry of [...status.unstaged, ...status.untracked]) byPath.set(entry.path, { repoPath: entry.path, staged: false });
-  const files: string[] = [];
-  const omitted: string[] = [];
-  const parts: string[] = [];
-  let size = 0;
-  let changedLines = 0;
+  const collected = collector();
   for (const { repoPath, staged } of byPath.values()) {
     const rel = workspacePathOf(root, workspacePath, repoPath);
     if (!rel) continue;
-    files.push(rel);
-    let text = "";
+    const target = { file: repoPath, staged };
+    let text: string | null = null;
     try {
       text = await ipc.gitDiff(workspacePath, repoPath, staged);
       // Staged-only files show nothing in the worktree diff and vice versa.
-      if (!text.trim() && !staged) text = await ipc.gitDiff(workspacePath, repoPath, true);
+      if (!text.trim() && !staged) {
+        text = await ipc.gitDiff(workspacePath, repoPath, true);
+        target.staged = true;
+      }
     } catch {
-      omitted.push(rel);
-      continue;
+      // Named without its diff; the reviewer reads the file itself.
     }
-    changedLines += text.split("\n").filter((l) => /^[+-](?![+-]{2})/.test(l)).length;
-    const piece = rel === repoPath ? text : text.split(repoPath).join(rel);
-    if (piece.length > MAX_FILE_DIFF_CHARS || size + piece.length > MAX_DIFF_CHARS) {
-      omitted.push(rel);
-      continue;
-    }
-    parts.push(piece);
-    size += piece.length;
+    const lines = text?.split("\n").filter((l) => /^[+-](?![+-]{2})/.test(l)).length ?? 0;
+    collected.add(rel, target, text, lines);
   }
-  return { files, diff: parts.join("\n"), omitted, changedLines };
+  return collected.result();
+}
+
+/** Reasons a scope cannot be compared (git_review.rs). */
+const SCOPE_ERRORS = ["NO_COMMITS", "UNKNOWN_BASE", "UNKNOWN_COMMIT", "NO_MERGE_BASE"];
+
+function reviewError(error: unknown): string {
+  const text = errorText(error).trim();
+  return SCOPE_ERRORS.includes(text) ? i18n.t(`review.scopeError.${text}`) : text;
 }
 
 function joinPath(root: string, rel: string): string {
@@ -184,13 +255,14 @@ function languageName(): string {
 export interface StartReviewOptions {
   workspacePath: string;
   engines: EngineInfo[];
+  scope: ReviewScope;
   /** Override the depth-chosen reviewer engines. */
   reviewers?: string[];
 }
 
 /** Start a review; the store holds progress and the result. */
 export async function startReview(options: StartReviewOptions): Promise<void> {
-  const { workspacePath } = options;
+  const { workspacePath, scope } = options;
   cancelReview(workspacePath);
   const store = useReviewStore.getState();
   const id = `rv${Date.now().toString(36)}`;
@@ -200,9 +272,11 @@ export async function startReview(options: StartReviewOptions): Promise<void> {
   store.set({
     id,
     workspacePath,
+    scope,
     phase: "collecting",
     depth: "standard",
     files: [],
+    targets: {},
     reviewers: [],
     judge: null,
     findings: [],
@@ -210,10 +284,12 @@ export async function startReview(options: StartReviewOptions): Promise<void> {
     startedAt: Date.now(),
   });
   try {
-    const collected = await collectChanges(workspacePath);
+    const collected =
+      scope.kind === "uncommitted" ? await collectChanges(workspacePath) : await collectScope(workspacePath, scope);
     if (cancelled()) return;
     if (collected.files.length === 0) {
-      live(() => ({ phase: "failed", error: i18n.t("review.noChanges") }));
+      const base = scope.kind === "branch" ? scope.base : undefined;
+      live(() => ({ phase: "failed", error: i18n.t(`review.noChanges.${scope.kind}`, { base }) }));
       return;
     }
     const { depth, reviewers: wanted } = chooseDepth(collected.files, collected.changedLines);
@@ -229,10 +305,11 @@ export async function startReview(options: StartReviewOptions): Promise<void> {
       phase: "reviewing",
       depth,
       files: collected.files,
+      targets: collected.targets,
       reviewers: engines.map((engine) => ({ engine, label: label(engine), status: "running", findings: 0 })),
       judge: judgeEngine ? { engine: judgeEngine, status: "queued" } : null,
     }));
-    const prompt = buildReviewerPrompt({ ...collected, language: languageName() });
+    const prompt = buildReviewerPrompt({ ...collected, scope, language: languageName() });
     const handles = engines.map((engine) => turn(engine, workspacePath, prompt));
     active.set(workspacePath, handles);
     const outputs = await Promise.all(
@@ -269,7 +346,7 @@ export async function startReview(options: StartReviewOptions): Promise<void> {
     const contested = findings.filter((f) => f.verified && !f.preExisting && f.severity !== "nit");
     if (judgeEngine && succeeded.length >= 2 && contested.length > 0) {
       live((run) => ({ phase: "judging", judge: run.judge && { ...run.judge, status: "running" } }));
-      const handle = turn(judgeEngine, workspacePath, buildJudgePrompt(contested, succeeded.length, languageName()));
+      const handle = turn(judgeEngine, workspacePath, buildJudgePrompt(contested, succeeded.length, languageName(), scope));
       active.set(workspacePath, [handle]);
       try {
         const decisions = parseJudgeOutput((await handle.promise).text);
@@ -292,7 +369,7 @@ export async function startReview(options: StartReviewOptions): Promise<void> {
     const verdict = decideVerdict(findings, succeeded.length);
     live(() => ({ phase: "done", findings: sortFindings(findings), verdict }));
   } catch (error) {
-    if (!cancelled()) live(() => ({ phase: "failed", error: String((error as Error)?.message ?? error) }));
+    if (!cancelled()) live(() => ({ phase: "failed", error: reviewError(error) }));
   } finally {
     if (current()?.id === id) active.delete(workspacePath);
   }
