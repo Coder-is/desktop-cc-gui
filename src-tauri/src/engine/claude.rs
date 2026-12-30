@@ -402,6 +402,14 @@ impl Engine for ClaudeEngine {
 
     fn build_command(&self, req: &SendRequest, bin: &str) -> Result<BuiltCommand, String> {
         let mut cmd = command_for_binary(bin);
+        // 隐私：内嵌 Claude Code 默认不外发非必要遥测——使用统计/调查
+        // (DISABLE_TELEMETRY)、错误上报(DISABLE_ERROR_REPORTING)、反馈类命令
+        // /feedback·/bug·/share(DISABLE_FEEDBACK_COMMAND，旧名 DISABLE_BUG_COMMAND)。
+        // 置任意非空值即生效；只关这三项，不动自动更新/模型调用。注意 DISABLE_TELEMETRY
+        // 同时会关掉特性开关拉取（远程控制、fast 模式可用性检查随之不可用），是 CC 自身的耦合。
+        cmd.env("DISABLE_TELEMETRY", "1");
+        cmd.env("DISABLE_ERROR_REPORTING", "1");
+        cmd.env("DISABLE_FEEDBACK_COMMAND", "1");
         cmd.arg("-p");
         cmd.arg("--input-format");
         cmd.arg("stream-json");
@@ -3043,6 +3051,51 @@ mod tests {
                 .and_then(|(_, v)| v),
             Some(std::ffi::OsStr::new("max"))
         );
+    }
+
+    /// 隐私默认：每次拉起 claude 都带上关掉非必要遥测的环境变量（使用统计/调查、
+    /// 错误上报、反馈类命令），与任何开关无关。
+    #[test]
+    fn build_command_disables_nonessential_telemetry() {
+        let engine = ClaudeEngine::new();
+        let request = SendRequest {
+            session_id: None,
+            prompt: "hi".into(),
+            prompt_contributions: vec![],
+            native_compact: false,
+            goal: None,
+            images: vec![],
+            workspace: std::path::PathBuf::from("/tmp"),
+            model: None,
+            effort: None,
+            service_tier: None,
+            permission: None,
+            additional_dirs: vec![],
+            provider_id: None,
+            computer_use: None,
+            memory_bot: None,
+            allowed_tools: None,
+            no_tools: false,
+            append_system_prompt: None,
+            browser: None,
+        };
+        let built = engine.build_command(&request, "claude").unwrap();
+        for key in [
+            "DISABLE_TELEMETRY",
+            "DISABLE_ERROR_REPORTING",
+            "DISABLE_FEEDBACK_COMMAND",
+        ] {
+            assert_eq!(
+                built
+                    .command
+                    .as_std()
+                    .get_envs()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, v)| v),
+                Some(std::ffi::OsStr::new("1")),
+                "{key} 应被设为 1",
+            );
+        }
     }
 
     /// 「帮我批准」走 CLI 自己的 auto 模式（分类器放行低风险调用）；原「自动」
