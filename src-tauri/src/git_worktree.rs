@@ -1154,6 +1154,8 @@ mod tests {
         std::fs::write(repo_dir.join(".env"), "KEY=1").unwrap();
         std::fs::write(repo_dir.join("apps/web/.env.local"), "X=2").unwrap();
         std::fs::write(repo_dir.join("secret.txt"), "no").unwrap();
+        // Edited but not committed, so a copy over the checkout would show.
+        std::fs::write(repo_dir.join("init.txt"), "edited").unwrap();
         std::fs::write(scratch.join("outside.txt"), "no").unwrap();
         let target = scratch.join("wt-copy");
         let mut args = create_args(&repo_dir, "feat-copy", &target);
@@ -1169,11 +1171,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target.join("apps/web/.env.local")).unwrap(), "X=2");
         assert!(!target.join("secret.txt").exists(), "only listed files");
         assert!(!target.join("outside.txt").exists() && !target.parent().unwrap().join("outside.txt").metadata().unwrap().is_dir());
-        // A tracked file already in the checkout is not overwritten.
-        assert_eq!(
-            std::fs::read_to_string(target.join("init.txt")).unwrap(),
-            std::fs::read_to_string(repo_dir.join("init.txt")).unwrap()
-        );
+        // A tracked file already in the checkout is not overwritten. Its line
+        // ending is git's choice: CRLF with autocrlf, the default on Windows.
+        assert_eq!(std::fs::read_to_string(target.join("init.txt")).unwrap().trim_end(), "one");
         assert!(copy_local_files(&repo_dir, &target, &["/etc/passwd".into(), "..".into()]).is_empty());
     }
 
