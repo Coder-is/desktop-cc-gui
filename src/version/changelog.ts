@@ -30,6 +30,100 @@ export function changelogEntryFor(version: string): ChangelogEntry | undefined {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    version: "1.2.9",
+    date: "2026-12-31",
+    content: {
+      zh: `✨ 新功能
+- **换引擎接着聊**：聊到一半换到别的引擎，当前窗口原地继续，前面的对话整段交给新引擎，不再另开标签页。
+- **每轮改了哪些文件**：一轮改过文件，回复下面会列出「已编辑 N 个文件」，点开逐个看差异，整轮可以撤销或恢复。
+- **没跑完的对话可以继续**：退出或崩溃时还在跑的对话，重开后点「继续」接着做，不会自己跑起来。
+- **后台任务单独停**：输入框上方列出还在后台跑的命令和子代理，可以一个个停，不用结束对话。
+- **Codex 目标**：输入 /goal 定一个目标，Codex 一轮接一轮做到完成，可以暂停、修改、清除。
+- **审批更省事**：Claude 的审批卡新增「始终允许」，记住的规则可在设置 → 工作区查看和撤销；权限菜单新增「帮我批准」，低风险的操作自动放行，Claude、Codex、Antigravity 都支持；Codex 手动模式在对话里逐次审批。
+- **等太久会说明原因**：超过 1 分钟没收到数据就提示，并检查到请求地址的网络；到设定的时长（默认 5 分钟）自动停止。输出时显示实时速度。
+- **看得见每次请求有多大**：Claude Code 对话图片多、内容长时，提示每次要传多少 MB，可以一键压缩；压缩时显示已用多久。
+- **侧栏重排**：分成「工作区」和「最近」两区，也可以切换成按时间排列；搜索按会话、文本、操作、文件分类；右键可以直接移除分组。
+- **一键下载安装 CLI**：没装或有新版时显示红点，点一下就下载，进度在右下角，不用守着。支持 Claude Code、Codex、Grok、Antigravity、Qoder、CodeBuddy。新增「全部 CLI」页，能看出重复安装，也能一次全部升级。
+- **账号渠道**：反重力分组改用 Antigravity 引擎，可选 Gemini 4 和 Claude Opus / Sonnet 5.5；Codex 里不再列 Gemini。
+- **渠道额度和余额**：渠道行直接显示余额或套餐剩余，剩 10% 以下标红。
+- **本机用量统计**：设置 → 账号可按引擎、模型、时间查看 token、花费和缓存命中率。模型价格已对照官网更新，打开这一页时，超过一天的价格表会自动更新。
+- **MCP**：「推荐 MCP」一键添加；「全部引擎」把各引擎的 MCP 合在一起看，可以同步到 Claude Code 和 Codex。
+- **全局记忆文件**：在设置 → 提示词里直接改 CLAUDE.md 和 AGENTS.md。
+- **导出对话**：右键可以复制恢复命令、复制整段对话、导出为 Markdown；归档的对话可以多选，批量取消归档或删除。
+- **网页标注**：在内置浏览器里点选元素或框一块区域写备注，发给 Agent。
+- **多模型审查可选范围**：整个分支，或某一次提交。
+- **输入框**：大段粘贴收成小卡片；选中对话里的一段可以引用；「猜你的下一句」按 Tab 填入（默认关）。
+- **找到等你处理的对话**：Ctrl/⌘+Shift+U 跳到下一个（Linux 是 Ctrl+Alt+U）。
+- **ccgui:// 链接**：网页上可以一键登录账号或导入渠道，导入前先弹确认框。
+- **更多小改进**：点对话里的图片在当前窗口预览；模型列表自动更新，新模型不用重启就能看到；Codex 历史对话显示工具的输入和输出；Markdown 预览能显示本机图片；会话页签右键可以「刷新渲染」。
+- **新设置（默认都关）**：始终显示回复明细、提交和 PR 不带 Claude 署名、对话运行时不让电脑睡眠。
+
+🐛 修复
+- **撤销更改不再误删文件夹**：独立的 Git 仓库、Worktree 不会再被整个删掉，撤销 [id].tsx 也不会连带还原 i.tsx。
+- **改名不再丢东西**：遇到同名文件时拒绝，不再直接盖掉；给正在编辑的文件改名，没保存的修改会留着。
+- Codex 压缩过的旧对话重新出现在侧栏，可以打开、搜索、分叉、删除。
+- 点链接不再让网页占满整个窗口、连 × 都点不动。
+- Claude 后台子代理还在跑时，已经结束的对话不再变回「运行中」。
+- Codex 在 Windows 的大文件夹里不再每轮都卡在第一条命令；Antigravity 的工具步骤不再一直转圈。
+- 压缩超过两分钟不再被当成卡死；工具结果晚到时，不再把正在输出的回复切成两段。
+- 对话运行中输入框有内容时，发送键不再变成停止键。
+- Claude 渠道选 Default 时不再报模型不存在；Codex「OpenAI 官方直连」填 API Key 就能用；Codex 的 Fast 开关对已有对话也生效。
+- 模型满载、推理档不支持、CLI 版本太旧时，报错改成看得懂的说明，并给出下一步的按钮。
+- 终端里连按同一个大写字母或空格不再漏字；命令面板和搜索框在输入法选字时不再误触回车、方向键和 Esc。
+- Git 操作后马上显示新状态；回复里的 file:/// 链接可以点开；重命名、新建文件等小弹窗打开就能直接打字。
+- Windows「跟随系统」的深浅色会随系统切换。
+
+🔧 其他
+- 内嵌的 Claude Code 默认不再外发使用统计、错误上报和反馈，它自带的远程控制也因此不可用。
+- 去掉「导入 cc-switch」，设置页不再读取它的配置。
+- 正式发布仍只有 Windows 与 Linux 安装包。`,
+      en: `✨ Features
+- **Switch engines mid-conversation**: pick another engine and keep going in the same window; the whole conversation so far is handed over instead of opening a new tab.
+- **Files changed per turn**: when a turn edits files, "Edited N files" appears under the reply; open it for per-file diffs, and undo or restore the whole turn.
+- **Pick up interrupted conversations**: a conversation still running when the app quit or crashed offers "Continue" after a restart; it never resumes by itself.
+- **Stop background tasks one by one**: commands and subagents still running in the background are listed above the composer, and each can be stopped without ending the conversation.
+- **Codex goals**: type /goal to set a goal and Codex works turn after turn until it is done; pause, edit or clear it any time.
+- **Fewer approval prompts**: Claude approval cards gain "Always allow", with the remembered rules listed and revocable in Settings → Workspaces; the permission menu gains "Approve for me", which lets low-risk actions through for Claude, Codex and Antigravity; Codex in manual mode asks for each action in the conversation.
+- **Long waits are explained**: after 1 minute without data the app says so and checks the network to the request address; at the limit you set (5 minutes by default) it stops the turn. Live output speed is shown while text arrives.
+- **See how big each request is**: Claude Code conversations with many images or a long history show how many MB each request sends, with one-click compaction; compaction shows how long it has been running.
+- **Sidebar rearranged**: "Workspaces" and "Recent" sections, or everything by time; search is split into sessions, text, actions and files; groups can be removed from their context menu.
+- **One-click CLI install**: a red dot marks a missing or outdated CLI; one click downloads it with progress in the bottom-right corner, so you need not wait on the page. Covers Claude Code, Codex, Grok, Antigravity, Qoder and CodeBuddy. The new "All CLIs" page shows duplicate installs and can upgrade everything at once.
+- **Account channels**: the Antigravity group now runs through the Antigravity engine with Gemini 4 and Claude Opus / Sonnet 5.5; Codex no longer lists Gemini.
+- **Channel quota and balance**: channel rows show the balance or plan usage left, in red at 10% or less.
+- **Local usage statistics**: Settings → Account breaks tokens, cost and cache hit rate down by engine, model and time. Model prices were checked against the official pages, and a price table older than a day updates itself when you open the page.
+- **MCP**: "Recommended MCP" adds a server in one click; "All engines" shows every engine's servers together and can sync them to Claude Code and Codex.
+- **Global memory files**: edit CLAUDE.md and AGENTS.md in Settings → Prompts.
+- **Export conversations**: copy the resume command, copy the whole conversation or export it as Markdown from the context menu; archived conversations can be selected in bulk to unarchive or delete.
+- **Annotate web pages**: pick an element or draw a box in the built-in browser, add a note and send it to the agent.
+- **Choose what multi-model review covers**: the whole branch or a single commit.
+- **Composer**: long pastes collapse into a small card; quote a selection from the conversation; "Suggest your next message" fills in with Tab (off by default).
+- **Jump to what needs you**: Ctrl/⌘+Shift+U goes to the next conversation waiting for you (Ctrl+Alt+U on Linux).
+- **ccgui:// links**: web pages can sign you in or import a channel in one click, after a confirmation dialog.
+- **More improvements**: images in a conversation preview in the current window; the model list refreshes itself, so new models show up without a restart; Codex history shows tool input and output; Markdown preview shows local images; "Refresh rendering" is in the tab context menu.
+- **New settings (all off by default)**: always show reply details, leave the Claude attribution out of commits and PRs, keep the computer awake while a conversation runs.
+
+🐛 Fixes
+- **Discarding changes no longer deletes folders**: nested Git repositories and worktrees are left alone, and discarding [id].tsx no longer reverts i.tsx as well.
+- **Renaming no longer loses work**: an existing name is refused instead of overwritten, and renaming a file you are editing keeps the unsaved changes.
+- Old conversations that Codex has compressed are back in the sidebar and can be opened, searched, forked and deleted.
+- A clicked link can no longer take over the whole window and leave the close button dead.
+- A finished conversation no longer turns back to "running" while a Claude background subagent is still working.
+- Codex no longer gets stuck on the first command of every turn in large folders on Windows; Antigravity tool steps no longer spin forever.
+- Compaction that takes over two minutes is no longer treated as a hang; a late tool result no longer splits the reply being written.
+- The send button no longer turns into stop while the composer has content during a run.
+- Claude channels set to Default no longer fail with an unknown model; the Codex "OpenAI official" preset works with just an API key; the Codex Fast switch also applies to existing conversations.
+- Errors for a model at capacity, an unsupported effort level or an outdated CLI now explain the problem and offer the next step.
+- The terminal no longer drops repeated capital letters or spaces; Enter, arrow keys and Esc no longer misfire in the command palette and search boxes while an input method is composing.
+- Git actions show the new state right away; file:/// links in replies open; rename and new-file dialogs are ready to type in as soon as they open.
+- "Follow system" on Windows switches between light and dark with the system.
+
+🔧 Other
+- The embedded Claude Code no longer sends usage statistics, error reports or feedback by default; its own remote control is unavailable as a result.
+- "Import from cc-switch" is gone, and the settings page no longer reads its configuration.
+- Official releases still ship Windows and Linux installers only.`,
+    },
+  },
+  {
     version: "1.2.8",
     date: "2026-12-08",
     content: {
