@@ -326,6 +326,13 @@ impl Played {
     }
 }
 
+/// All a run asks before its first turn: the handshake, on Windows whether the
+/// sandbox is set up (see `sandbox_preflight`), then `rest`.
+fn opens_with<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+    let sandbox = cfg!(windows).then_some("windowsSandbox/readiness");
+    ["initialize"].into_iter().chain(sandbox).chain(rest.iter().copied()).collect()
+}
+
 async fn nobody() {}
 
 /// The kill flag of the run, set once the peer has noted `line`.
@@ -345,13 +352,12 @@ async fn one_run_covers_every_turn_until_the_goal_is_met() {
     let played = stage.play(script, req, nobody()).await;
     assert_eq!(
         played.opening(),
-        [
-            "initialize",
+        opens_with(&[
             "thread/start",
             "thread/settings/update default test-model",
             "thread/inject_items user \"\\n\\n[CCGUI internal request-tail]\\nmind the style\"",
             "thread/goal/set user active \"make it green\"",
-        ]
+        ])
     );
     assert_eq!(
         played.turns(),
@@ -382,13 +388,12 @@ async fn an_ordinary_message_does_not_restart_the_goal() {
     let played = stage.play(script, request(Some("thread-123"), None), nobody()).await;
     assert_eq!(
         played.opening(),
-        [
-            "initialize",
+        opens_with(&[
             "thread/goal/get",
             "thread/goal/set automatic paused",
             "thread/resume",
             "turn/start \"how far are we?\"",
-        ]
+        ])
     );
     assert_eq!(played.turns(), ["(turn 1 asked for)"]);
     assert_eq!(played.states(), ["paused by message"]);
@@ -410,14 +415,13 @@ async fn a_goal_that_was_cut_off_goes_on_from_where_it_was() {
     let played = stage.play(script, req, nobody()).await;
     assert_eq!(
         played.opening(),
-        [
-            "initialize",
+        opens_with(&[
             "thread/goal/get",
             "thread/goal/set automatic paused",
             "thread/resume",
             "thread/settings/update default test-model priority",
             "thread/goal/set user active",
-        ]
+        ])
     );
     // The pause on the way is no news.
     assert_eq!(played.states(), ["active", "complete"]);
@@ -434,14 +438,13 @@ async fn a_new_goal_inherits_nothing_from_the_old_one() {
     let played = stage.play(script, request(Some("thread-123"), start("next one")), nobody()).await;
     assert_eq!(
         played.opening(),
-        [
-            "initialize",
+        opens_with(&[
             "thread/goal/get",
             "thread/goal/clear automatic",
             "thread/resume",
             "thread/settings/update default test-model",
             "thread/goal/set user active \"next one\"",
-        ]
+        ])
     );
     let kept = stage.remembered().unwrap();
     assert_eq!((kept.objective.as_str(), kept.rounds, kept.tokens_used), ("next one", 1, 100));
