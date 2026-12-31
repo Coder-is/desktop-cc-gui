@@ -1510,7 +1510,7 @@ fn is_codex_subagent_head(head: &serde_json::Value) -> bool {
 }
 
 pub(super) fn is_codex_subagent_file(path: &Path) -> bool {
-    peek_head_json_lines(path, false, 8)
+    peek_head_json_lines(path, crate::engine::codex_usage::compressed_rollout(path), 8)
         .iter()
         .any(is_codex_subagent_head)
 }
@@ -1549,7 +1549,9 @@ pub(super) fn identify_head(engine: &str, path: &Path) -> Option<(String, String
     };
     // Scan the first few head lines: newer pi-family files prepend a
     // `title` line before the `session` line.
-    for head in peek_head_json_lines(path, engine == "dsh", 8) {
+    let compressed = engine == "dsh"
+        || (engine == "codex" && crate::engine::codex_usage::compressed_rollout(path));
+    for head in peek_head_json_lines(path, compressed, 8) {
         if head.get("type").and_then(|v| v.as_str()) != Some(expected) {
             continue;
         }
@@ -1595,8 +1597,8 @@ pub(super) fn codex_candidates() -> Vec<PathBuf> {
                     } else if path
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .map(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-                        .unwrap_or(false)
+                        .and_then(crate::engine::codex_usage::rollout_stem)
+                        .is_some()
                     {
                         out.push(path);
                     }
@@ -1604,6 +1606,7 @@ pub(super) fn codex_candidates() -> Vec<PathBuf> {
             }
         }
     }
+    crate::engine::codex_usage::prefer_plain_rollouts(&mut out, |path| path);
     out
 }
 

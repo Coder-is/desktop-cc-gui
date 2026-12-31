@@ -25,11 +25,12 @@ pub fn parse_session_file(
         return Ok(parse_opencode_session(path, accepted_internal_frames));
     }
     let reader = open_line_reader(engine, path)?;
-    Ok(collect_session(
+    try_collect_session(
         reader,
         &extractor_for(engine, ImageMode::Collect),
         accepted_internal_frames,
-    ))
+    )
+    .map_err(|e| format!("read {}: {e}", path.display()))
 }
 
 /// Everything the sidebar needs from a scan: title/preview/timestamps/count.
@@ -72,7 +73,8 @@ pub fn scan_summary_file(
         }
         extract(value)
     });
-    walk_lines(reader, &observing, accepted_internal_frames, |_, row| acc.accept(row));
+    walk_lines(reader, &observing, accepted_internal_frames, |_, row| acc.accept(row))
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
     drop(observing);
     let mut summary = acc.finish();
     if engine == "claude" {
@@ -88,7 +90,8 @@ pub fn scan_summary_file(
     Ok(summary)
 }
 
-/// dsh session files are zstd-compressed NDJSON; everything else is plain.
+/// dsh session files are zstd-compressed NDJSON, and Codex compresses rollouts
+/// it has not used for a while; everything else is plain.
 ///
 /// dsh 的压缩不是可选项：`Decoder` 默认**跨帧拼接到 EOF**（`single_frame()` 才是
 /// 只读第一帧），而真实转录本的第 1 帧通常只有 header 一行（实测：7.4 MB / 3 887
@@ -96,7 +99,7 @@ pub fn scan_summary_file(
 /// 可见性暴露出去——两处各包一层 zstd 解码必然漂移。
 pub(crate) fn open_line_reader(engine: &str, path: &Path) -> Result<Box<dyn BufRead>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    if engine == "dsh" {
+    if engine == "dsh" || (engine == "codex" && crate::engine::codex_usage::compressed_rollout(path)) {
         let decoder = zstd::stream::read::Decoder::new(std::io::BufReader::new(file))
             .map_err(|e| format!("zstd {}: {e}", path.display()))?;
         Ok(Box::new(std::io::BufReader::new(decoder)))
@@ -256,9 +259,13 @@ fn walk_lines(
     extract: &LineExtractor<'_>,
     accepted_internal_frames: &HashSet<String>,
     mut consume: impl FnMut(usize, LineRow),
-) {
-    for (line, text) in reader.lines().enumerate() {
-        let Ok(text) = text else { continue };
+) -> std::io::Result<()> {
+    // A line that is not UTF-8 or not JSON is one bad record. A read error is
+    // the end of what can be trusted: a cut-off zstd stream reports the same
+    // error on every further read, so skipping it would never finish.
+    for (line, bytes) in reader.split(b'\n').enumerate() {
+        let bytes = bytes?;
+        let Ok(text) = std::str::from_utf8(&bytes) else { continue };
         let trimmed = text.trim();
         if trimmed.is_empty() || !trimmed.contains("\"type\"") {
             continue;
@@ -273,6 +280,7 @@ fn walk_lines(
             consume(line, row);
         }
     }
+    Ok(())
 }
 
 /// 分叉切点用的**用户消息源行号**，按出现顺序排列；最后一个元素是 `usize::MAX`
@@ -295,7 +303,7 @@ pub(crate) fn user_row_lines(
     accepted_internal_frames: &HashSet<String>,
 ) -> Vec<usize> {
     let mut lines = Vec::new();
-    walk_lines(
+    let read = walk_lines(
         reader,
         &extractor_for(engine, ImageMode::Collect),
         accepted_internal_frames,
@@ -308,21 +316,34 @@ pub(crate) fn user_row_lines(
             }
         },
     );
+    // 没读完整的转录本定不出可靠的切点：返回空表，调用方按"定位不到该轮"报错。
+    if read.is_err() {
+        return Vec::new();
+    }
     // 末尾哨兵：锚点轮是最后一轮时，切点取它（= 整份文件），分支仍**包含**该轮。
     lines.push(usize::MAX);
     lines
 }
 
+fn try_collect_session(
+    reader: impl BufRead,
+    extract: &LineExtractor<'_>,
+    accepted_internal_frames: &HashSet<String>,
+) -> std::io::Result<ParsedSession> {
+    let mut rows = Vec::new();
+    walk_lines(reader, extract, accepted_internal_frames, |_, row| {
+        rows.push(row)
+    })?;
+    Ok(fold_rows(rows))
+}
+
+#[cfg(test)]
 fn collect_session(
     reader: impl BufRead,
     extract: &LineExtractor<'_>,
     accepted_internal_frames: &HashSet<String>,
 ) -> ParsedSession {
-    let mut rows = Vec::new();
-    walk_lines(reader, extract, accepted_internal_frames, |_, row| {
-        rows.push(row)
-    });
-    fold_rows(rows)
+    try_collect_session(reader, extract, accepted_internal_frames).unwrap()
 }
 
 /// Shared fold over extracted rows (usage markers, tool-result pairing,
@@ -3470,7 +3491,8 @@ mod tests {
             &extractor_for("claude", ImageMode::SkipDataUrls),
             &HashSet::new(),
             |_, row| acc.accept(row),
-        );
+        )
+        .unwrap();
         assert_eq!(acc.finish().title, "review下本地代码");
     }
 

@@ -807,16 +807,48 @@ pub async fn rename_item(
     db: tauri::State<'_, Arc<crate::db::Db>>,
     from: String,
     to: String,
+    replace: Option<bool>,
 ) -> Result<(), String> {
     let db = Arc::clone(db.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let src = ensure_allowed(&from, &db)?;
-        let dst = ensure_allowed(&to, &db)?;
-        std::fs::rename(&src, &dst)
-            .map_err(|e| format!("rename {} -> {}: {e}", src.display(), dst.display()))
+        rename_item_in(&db, &from, &to, replace.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// A taken name is refused (`RENAME_TARGET_EXISTS`): the file behind it would
+/// be gone without a trace. `replace` is for a caller whose user already
+/// agreed to overwrite that file, in a save dialog.
+fn rename_item_in(db: &crate::db::Db, from: &str, to: &str, replace: bool) -> Result<(), String> {
+    // Resolving the last component would follow a symlink (and rename what it
+    // points at) and restore an existing name's old spelling (so changing only
+    // the case did nothing). Authorize the full path, then work on the
+    // requested entry itself under its resolved parent.
+    let entry = |path: &str| {
+        ensure_allowed(path, db)?;
+        let requested = Path::new(path);
+        let name = requested.file_name().ok_or("invalid rename path")?;
+        let parent = requested
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or("invalid rename path")?;
+        Ok::<_, String>(ensure_allowed(parent, db)?.join(name))
+    };
+    let src = entry(from)?;
+    let dst = entry(to)?;
+    let renamed = if replace {
+        std::fs::rename(&src, &dst)
+    } else {
+        rename_no_replace(&src, &dst)
+    };
+    renamed.map_err(|e| {
+        if !replace && e.kind() == std::io::ErrorKind::AlreadyExists {
+            "RENAME_TARGET_EXISTS".to_string()
+        } else {
+            format!("rename {} -> {}: {e}", src.display(), dst.display())
+        }
+    })
 }
 
 /// Move `path` to the OS trash in-process. On macOS the trash crate defaults
@@ -946,27 +978,27 @@ fn copy_item_into_dir_with(
     if let Err(error) = copy_result {
         return Err(remove_partial_copy(&temporary, is_dir, error));
     }
-    if let Err(error) = publish_copy(&temporary, &destination) {
+    // Never replace a destination that appeared while it was being copied. All
+    // staging paths are its siblings, so the rename stays on one filesystem.
+    if let Err(error) = rename_no_replace(&temporary, &destination) {
         let error = format!("rename {}: {error}", destination.display());
         return Err(remove_partial_copy(&temporary, is_dir, error));
     }
     Ok(destination)
 }
 
-/// Publish a complete staged item without replacing a destination that
-/// appeared while it was being copied. All staging paths are siblings of the
-/// destination, so the rename stays on one filesystem.
-fn publish_copy(from: &Path, to: &Path) -> std::io::Result<()> {
-    publish_copy_with(from, to, rename_exclusive)
+/// Rename that fails with `AlreadyExists` instead of replacing `to`.
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_no_replace_with(from, to, rename_exclusive)
 }
 
 /// Some filesystems have no exclusive rename: exFAT on macOS answers
 /// `RENAME_EXCL` with ENOTSUP, and network or FUSE mounts on Linux may reject
-/// `RENAME_NOREPLACE` with EINVAL. Duplicate and paste must keep working
+/// `RENAME_NOREPLACE` with EINVAL. Rename, duplicate and paste must keep working
 /// there, so the fallback checks the destination and then renames; a
 /// destination created in that narrow window can still be replaced, which is
 /// the best such a filesystem offers.
-fn publish_copy_with(
+fn rename_no_replace_with(
     from: &Path,
     to: &Path,
     exclusive: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
@@ -1800,6 +1832,74 @@ mod tests {
         assert_eq!(dir, want);
     }
 
+    /// A workspace holding one file per entry of `names` (content = its name).
+    fn rename_fixture(names: &[&str]) -> (Scratch, crate::db::Db) {
+        let scratch = Scratch::new();
+        let db = crate::db::Db::open_at(&scratch.0.join("test.db")).unwrap();
+        db.add_granted_root(&scratch.0.to_string_lossy()).unwrap();
+        for name in names {
+            std::fs::write(scratch.0.join(name), name).unwrap();
+        }
+        (scratch, db)
+    }
+
+    #[test]
+    fn rename_never_overwrites_a_file_or_directory() {
+        let (scratch, db) = rename_fixture(&["old.txt", "new.txt"]);
+        for dir in ["old-dir", "new-dir"] {
+            std::fs::create_dir(scratch.0.join(dir)).unwrap();
+        }
+        let path = |name: &str| scratch.0.join(name).to_string_lossy().into_owned();
+        let rename = |from: &str, to: &str, replace| rename_item_in(&db, &path(from), &path(to), replace);
+        for (from, to) in [("old.txt", "new.txt"), ("old-dir", "new-dir"), ("old.txt", "new-dir"), ("old-dir", "new.txt")] {
+            assert_eq!(rename(from, to, false).unwrap_err(), "RENAME_TARGET_EXISTS", "{from} -> {to}");
+        }
+        for name in ["old.txt", "new.txt"] {
+            assert_eq!(std::fs::read_to_string(scratch.0.join(name)).unwrap(), name);
+        }
+        assert!(scratch.0.join("old-dir").is_dir() && scratch.0.join("new-dir").is_dir());
+        // "Save as" onto a file its dialog was told to replace.
+        rename("old.txt", "new.txt", true).unwrap();
+        assert_eq!(std::fs::read_to_string(scratch.0.join("new.txt")).unwrap(), "old.txt");
+        assert!(!scratch.0.join("old.txt").exists());
+    }
+
+    #[test]
+    fn rename_keeps_the_requested_case_and_checks_both_paths() {
+        let (scratch, db) = rename_fixture(&["note.txt"]);
+        let (other, _) = rename_fixture(&["outside.txt"]);
+        let (from, to) = (scratch.0.join("note.txt"), scratch.0.join("Note.txt"));
+        let outside = other.0.join("outside.txt");
+        let rename = |src: &Path, dst: &Path| {
+            rename_item_in(&db, &src.to_string_lossy(), &dst.to_string_lossy(), false)
+        };
+        for result in [rename(&from, &outside), rename(&outside, &to)] {
+            assert!(result.unwrap_err().starts_with("path is outside"));
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside.txt");
+        rename(&from, &to).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&scratch.0).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(names.iter().any(|name| name == "Note.txt") && !names.iter().any(|name| name == "note.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renaming_a_link_leaves_what_it_points_at() {
+        let (scratch, db) = rename_fixture(&["target.txt"]);
+        std::os::unix::fs::symlink(scratch.0.join("target.txt"), scratch.0.join("link")).unwrap();
+        let path = |name: &str| scratch.0.join(name).to_string_lossy().into_owned();
+        rename_item_in(&db, &path("link"), &path("renamed"), false).unwrap();
+        assert!(scratch.0.join("target.txt").is_file());
+        assert!(scratch.0.join("renamed").symlink_metadata().unwrap().file_type().is_symlink());
+        // A link occupies its name, whether or not it leads anywhere.
+        std::fs::write(scratch.0.join("a"), "a").unwrap();
+        assert_eq!(rename_item_in(&db, &path("a"), &path("renamed"), false).unwrap_err(), "RENAME_TARGET_EXISTS");
+        std::fs::remove_file(scratch.0.join("target.txt")).unwrap();
+        assert!(rename_item_in(&db, &path("a"), &path("renamed"), false).is_err());
+        assert!(scratch.0.join("a").is_file());
+        assert!(scratch.0.join("renamed").symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
     /// A trailing space is a real part of the filename on Unix; the
     /// authorization entry points must resolve it verbatim instead of
     /// trimming it into the sibling file without the space.
@@ -2018,12 +2118,12 @@ mod tests {
         let destination = scratch.0.join("notes.md");
         std::fs::write(&staged, b"copy").unwrap();
 
-        publish_copy_with(&staged, &destination, unsupported).unwrap();
+        rename_no_replace_with(&staged, &destination, unsupported).unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), b"copy");
         assert!(!staged.exists());
 
         std::fs::write(&staged, b"second").unwrap();
-        let error = publish_copy_with(&staged, &destination, unsupported).unwrap_err();
+        let error = rename_no_replace_with(&staged, &destination, unsupported).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&destination).unwrap(), b"copy");
         assert_eq!(std::fs::read(&staged).unwrap(), b"second");
@@ -2037,7 +2137,7 @@ mod tests {
         let destination = scratch.0.join("notes.md");
         std::fs::write(&staged, b"copy").unwrap();
 
-        let error = publish_copy_with(&staged, &destination, |_, _| {
+        let error = rename_no_replace_with(&staged, &destination, |_, _| {
             Err(std::io::Error::from_raw_os_error(libc::EACCES))
         })
         .unwrap_err();

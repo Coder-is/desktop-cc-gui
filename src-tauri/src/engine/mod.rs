@@ -18,7 +18,7 @@ mod codex_app;
 mod codex_approval;
 mod codex_provider_env;
 mod codex_read_only;
-mod codex_usage;
+pub(crate) mod codex_usage;
 pub mod background_tasks;
 pub mod codex_goal;
 pub mod dsh;

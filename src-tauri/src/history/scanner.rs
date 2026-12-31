@@ -663,6 +663,19 @@ fn is_remote_path(path: &str) -> bool {
     path.starts_with("\\\\")
 }
 
+/// The other form of a Codex rollout: Codex packs a closed one into
+/// `.jsonl.zst` and unpacks it again on resume, both in place.
+pub(super) fn alternate_rollout(engine: &str, path: &Path) -> Option<PathBuf> {
+    if engine != "codex" {
+        return None;
+    }
+    if crate::engine::codex_usage::compressed_rollout(path) {
+        Some(path.with_extension(""))
+    } else {
+        (path.extension()? == "jsonl").then(|| path.with_extension("jsonl.zst"))
+    }
+}
+
 /// Phase B follow-up: drop rows whose transcript file is definitely gone.
 /// Files deleted outside the app (CLI-side cleanup, engine-home migration,
 /// leftovers from older versions) used to stay in `sessions` forever, listed
@@ -716,7 +729,10 @@ fn prune_missing_file_sessions(
     let mut dead: Vec<(String, String)> = Vec::new();
     for (engine, session_id, file_path, workspace_path) in rows {
         let path = PathBuf::from(&file_path);
+        // A rollout that only changed form keeps its row, and with it the pin
+        // and the custom name, even while the new file is not readable yet.
         if live.contains(&path)
+            || alternate_rollout(&engine, &path).is_some_and(|other| live.contains(&other))
             || is_remote_path(&file_path)
             || super::split_opencode_db_path(&path).is_some()
         {
@@ -888,7 +904,12 @@ fn scan_inner(
             });
         }
         let path_str = cand.path.to_string_lossy().to_string();
-        let stale = stale_paths.contains(&path_str);
+        // A rollout indexed under its other form counts as stale too: if it
+        // cannot be read yet, the next scan has to come back to it.
+        let stale = stale_paths.contains(&path_str)
+            || (!stat_keys.contains_key(&path_str)
+                && alternate_rollout(cand.engine, &cand.path)
+                    .is_some_and(|other| stat_keys.contains_key(other.to_string_lossy().as_ref())));
         let Some(sig) = sig else {
             if stale {
                 retitle_complete = false;
@@ -2413,6 +2434,35 @@ pub(super) mod tests {
             + "\n";
         std::fs::write(&path, text).map_err(|e| e.to_string())?;
         Ok(path)
+    }
+
+    #[test]
+    fn a_packed_rollout_that_is_not_readable_yet_keeps_its_row_and_is_retried() -> Result<(), String> {
+        let home = scratch_dir(&format!("codex-zst-retry-{}", uuid::Uuid::new_v4()));
+        let codex = home.join(".codex");
+        let (_guard, _env, workspace, db) = codex_gc_fixture(&home, &codex)?;
+        let path = write_codex_rollout(&codex, &workspace, "compressed")?;
+        let bytes = zstd::encode_all(std::fs::File::open(&path).unwrap(), 0).unwrap();
+        assert_eq!(scan_with(&db, || {})?.reparsed, 1);
+        db.0.lock().execute("UPDATE sessions SET pinned=1, custom_title='keep'", []).unwrap();
+        let compressed = path.with_extension("jsonl.zst");
+        std::fs::write(&compressed, vec![0; bytes.len()]).unwrap();
+        let modified = compressed.metadata().unwrap().modified().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(scan_with(&db, || {})?.reparsed, 0);
+        let meta = || super::super::reader::session_meta_by_id(&db, "codex", "compressed").unwrap().unwrap();
+        assert!(meta().pinned);
+        assert_eq!(meta().custom_title.as_deref(), Some("keep"));
+        std::fs::write(&compressed, &bytes).unwrap();
+        std::fs::File::options().write(true).open(&compressed).unwrap().set_modified(modified).unwrap();
+        assert_eq!(scan_with(&db, || {})?.reparsed, 1);
+        assert_eq!(Path::new(&meta().file_path), compressed);
+        assert_eq!(meta().custom_title.as_deref(), Some("keep"));
+        assert!(meta().pinned);
+        assert_eq!(scan_with(&db, || {})?.reparsed, 0);
+        drop(db);
+        std::fs::remove_dir_all(home).ok();
+        Ok(())
     }
 
     #[test]

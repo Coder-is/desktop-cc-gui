@@ -151,6 +151,21 @@ describe("attachInputBridge", () => {
     }
   });
 
+  it("keeps a character pressed again while the first is still remembered", () => {
+    const ctx = setup();
+    try {
+      for (let press = 0; press < 3; press++) {
+        ctx.textarea.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true }));
+        ctx.textarea.dispatchEvent(new KeyboardEvent("keypress", { bubbles: true, charCode: 65 }));
+        ctx.emit("A");
+        ctx.type("A");
+      }
+      expect(ctx.sent).toEqual(["A", "A", "A"]);
+    } finally {
+      ctx.dispose();
+    }
+  });
+
   it("ignores a keypress record cleared by the next keydown", () => {
     const ctx = setup({ deliver: () => false });
     try {

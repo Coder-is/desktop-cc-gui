@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sessionMenuRegistry, workspaceMenuRegistry } from "@ccgui/plugin-sdk";
 import { useChatStore } from "@/features/chat/store";
+import type { SessionMeta } from "@/lib/ipc";
 import { AiChatSidebar } from "./ai-chat-sidebar";
 import type { AiChatRepo } from "./ai-chat-sidebar";
 
@@ -281,6 +282,28 @@ it("keeps hover actions to pin / rename / delete (archive is context-menu only)"
   const menu = openMenu();
   await act(async () => menuItem(menu, "chat.archiveSession").click());
   expect(onThreadAction).toHaveBeenCalledWith("claude/hover-1", "archive");
+});
+
+it.each([
+  ["codex", "/sessions/rollout-one.jsonl.zst", true],
+  ["codex", "/sessions/rollout-one.jsonl", false],
+  ["dsh", "/sessions/one/session.v3.jsonl.zstd", false],
+])("editing a %s session kept in %s: disabled=%s", async (engine, filePath, disabled) => {
+  const onThreadAction = vi.fn();
+  useChatStore.setState({ sessions: [{ engine, sessionId: "one", filePath } as SessionMeta] });
+  await act(async () => root.render(
+    <AiChatSidebar
+      repos={[{ id: "a", label: "a", defaultOpen: true, threads: [{ id: `${engine}/one`, label: "one session", time: "1m" }] }]}
+      onThreadAction={onThreadAction}
+    />,
+  ));
+  await rightClick(threadRow("one session"));
+  const entry = menuItem(openMenu(), "chat.editSession") as HTMLButtonElement;
+  expect(entry.disabled).toBe(disabled);
+  expect(entry.title).toBe(disabled ? "chat.sessionEditCompressed" : "");
+  await act(async () => entry.click());
+  expect(onThreadAction).toHaveBeenCalledTimes(disabled ? 0 : 1);
+  useChatStore.setState({ sessions: [] });
 });
 
 it("hides agy editing but keeps Refresh rendering actionable", async () => {

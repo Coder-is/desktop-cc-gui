@@ -220,7 +220,8 @@ export function FileLinkContextMenu({
             const dir = target.replace(/[/\\][^/\\]*$/, "") || target;
             const res = await ipc.pasteItem(path, dir).catch(() => null);
             const copied = (res as { path?: string } | null)?.path;
-            if (copied && copied !== target) await ipc.renameItem(copied, target).catch(() => {});
+            // 目标已存在时，系统保存框已经问过要不要替换。
+            if (copied && copied !== target) await ipc.renameItem(copied, target, true).catch(() => {});
           })();
         }),
     },

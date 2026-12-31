@@ -495,7 +495,7 @@ export function migratePendingStream(fromKey: string, toKey: string) {
 /** Append a live tool-call row. Buffered stream chunks are folded in first
  * so an interleaved "thinking → text → tool → text" turn keeps chronological
  * order, and the rows they grew settle — the next delta starts a fresh row
- * below the tool call. */
+ * below the tool call. A patch opens no row and settles nothing. */
 export function appendToolMessage<T extends BySessionSlice>(
   set: SetFn<T>,
   key: string,
@@ -578,7 +578,10 @@ export function appendToolMessages<T extends BySessionSlice>(
     let messages = pending
       ? applyStreamParts(prev.messages, pending.parts, pending.model ?? model)
       : prev.messages;
-    messages = settleLiveRows(messages);
+    // Only a new call ends the reply above it. A result or a progress report of
+    // an earlier call can arrive in the middle of one: ending it there would
+    // cut a code block or a table in two.
+    if (tools.some((tool) => !tool.patch)) messages = settleLiveRows(messages);
     const emptyTools = new Map<string, { indices: number[]; cursor: number }>();
     const indicesBySeq = new Map<number, number[]>();
     const toolIndices: number[] = [];

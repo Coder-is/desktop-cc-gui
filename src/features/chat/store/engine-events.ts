@@ -892,15 +892,32 @@ function onMessage(
   // Snapshots are a stream boundary: feed them through the same run-scoped
   // capture parser as deltas, then flush any unmatched/incomplete text so it
   // remains visible instead of leaking into a later event.
-  const text =
+  let text =
     filterInternalFrameDelta(event.runId, data.text) +
     flushInternalFrameDelta(event.runId);
+  if (text && !data.text) {
+    // An empty snapshot only ends the streamed message, so what the parser
+    // still held is the last of that message.
+    bufferStreamPart(
+      key,
+      "delta",
+      text,
+      stampedModel(deps, event.engine, key),
+      stampedEffort(deps, event.engine, key),
+    );
+    text = "";
+  }
   // Full-snapshot assistant lines (kimi/codex non-delta) append as settled
   // messages; any live row above is finished growing even when the snapshot
   // contained only an accepted internal frame.
+  const pending = drainPending(key);
   deps.set((s) => {
     const prev = s.bySession[key] ?? EMPTY_SESSION;
-    const settled = settleLiveRows(prev.messages);
+    const settled = settleLiveRows(
+      pending
+        ? applyStreamParts(prev.messages, pending.parts, pending.model, pending.effort)
+        : prev.messages,
+    );
     if (!text) {
       return {
         bySession: {

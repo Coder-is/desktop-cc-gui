@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  forwardRef,
   useContext,
   useMemo,
   useState,
@@ -124,8 +125,6 @@ export interface InputBaseProps extends Omit<AriaInputProps, "size" | "className
   leadingAddon?: ReactNode;
   /** Class for the field shell. */
   fieldClassName?: string;
-  /** Ref to the <input> element. */
-  ref?: Ref<HTMLInputElement>;
   /** Ref to the field shell wrapper. */
   groupRef?: Ref<HTMLDivElement>;
 }
@@ -166,17 +165,18 @@ const inputStyles = sortCx({
   icon: "size-5 shrink-0",
 });
 
-export function InputBase({
+/** `ref` lands on the <input>. `forwardRef` is load-bearing here and on
+ *  `Input`: React 18 never passes `ref` to a plain function component. */
+export const InputBase = forwardRef<HTMLInputElement, InputBaseProps>(function InputBase({
   size: sizeProp,
   leadingIcon: Leading,
   trailingIcon: Trailing,
   leadingAddon,
   fieldClassName,
   className,
-  ref,
   groupRef,
   ...inputProps
-}: InputBaseProps) {
+}, ref) {
   const ctx = useContext(TextFieldContext);
   const { t } = useTranslation();
   const size: InputSize = sizeProp ?? ctx.size ?? "medium";
@@ -256,7 +256,7 @@ export function InputBase({
       </div>
     </AriaGroup>
   );
-}
+});
 
 InputBase.displayName = "InputBase";
 
@@ -274,7 +274,6 @@ export interface InputProps
       | "list"
       | "fieldClassName"
       | "groupRef"
-      | "ref"
     > {
   label?: ReactNode;
   hint?: ReactNode;
@@ -283,7 +282,7 @@ export interface InputProps
   placeholder?: string;
 }
 
-export function Input({
+export const Input = forwardRef<HTMLInputElement, InputProps>(function Input({
   label,
   hint,
   tooltip,
@@ -293,11 +292,10 @@ export function Input({
   leadingAddon,
   list,
   fieldClassName,
-  ref,
   groupRef,
   className,
   ...textFieldProps
-}: InputProps) {
+}, ref) {
   return (
     <TextField
       {...textFieldProps}
@@ -339,6 +337,6 @@ export function Input({
       )}
     </TextField>
   );
-}
+});
 
 Input.displayName = "Input";

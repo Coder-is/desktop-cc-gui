@@ -168,7 +168,7 @@ pub(super) fn settle(core: &TurnCore, state: &mut TurnState, view: &mut TurnView
 type Projection<'a> = (&'a TurnCore, &'a mut TurnState, &'a mut TurnView);
 
 /// One request with a prompt answer.
-async fn call(
+pub(super) async fn call(
     server: &mut AppServer,
     method: &str,
     params: Value,

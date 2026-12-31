@@ -371,8 +371,9 @@ impl Engine for CodexEngine {
         // (plus a sleep item) instead of a client request.
         cmd.arg("--enable");
         cmd.arg("default_mode_request_user_input");
-        // Fast mode is Codex's service_tier=priority; the driver's thread/start
-        // carries model and sandbox, but not the tier.
+        // Fast mode is Codex's service_tier=priority. This reaches a new
+        // conversation only: a saved one keeps its own tier until the driver
+        // names another (codex_app).
         if let Some(tier) = req.service_tier.as_deref() {
             if !matches!(tier, "default" | "priority") {
                 return Err("Invalid Codex service tier".to_string());
@@ -536,6 +537,13 @@ impl Engine for CodexEngine {
             }
             cmd.arg("-c");
             cmd.arg(format!("service_tier=\"{tier}\""));
+            // `exec resume` prefers the tier the conversation was saved with
+            // and has no argument that changes it (0.180); turning the feature
+            // off for this process does opt out.
+            if req.session_id.is_some() && tier == "default" {
+                cmd.arg("-c");
+                cmd.arg("features.fast_mode=false");
+            }
         }
         for raw in &req.images {
             if let Some(path) = images::absolutize_image_path(raw, &req.workspace) {
@@ -1108,6 +1116,25 @@ mod tests {
         let args = argv(&req);
         assert!(args.iter().any(|a| a == "model_reasoning_effort=\"ultra\""));
         assert!(args.iter().any(|a| a == "service_tier=\"priority\""));
+    }
+
+    #[test]
+    fn resuming_with_fast_off_disables_it_for_the_process() {
+        for (session, tier, disabled) in [
+            (Some("thread-1"), Some("default"), true),
+            (Some("thread-1"), Some("priority"), false),
+            (Some("thread-1"), None, false),
+            (None, Some("default"), false),
+        ] {
+            let mut req = base_req();
+            req.session_id = session.map(str::to_string);
+            req.service_tier = tier.map(str::to_string);
+            assert_eq!(
+                argv(&req).iter().any(|a| a == "features.fast_mode=false"),
+                disabled,
+                "{session:?} {tier:?}"
+            );
+        }
     }
 
     #[test]

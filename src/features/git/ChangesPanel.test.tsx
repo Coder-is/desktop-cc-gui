@@ -49,7 +49,9 @@ vi.mock("@/components/base/tooltip/tooltip", () => ({
   TooltipContent: () => null,
 }));
 vi.mock("@/components/dialogs", () => ({
-  ConfirmDialog: ({ onConfirm }: { onConfirm: () => void }) => <button onClick={onConfirm}>confirm</button>,
+  ConfirmDialog: ({ message, children, onConfirm }: { message: string; children?: ReactNode; onConfirm: () => void }) => (
+    <div role="alertdialog">{message}{children}<button onClick={onConfirm}>confirm</button></div>
+  ),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -153,6 +155,65 @@ describe("ChangesPanel virtual rows", () => {
     expect(useGitStore.getState().discard).toHaveBeenCalledWith("/repo", ["file-0.ts"]);
     await act(async () => Array.from(section.querySelectorAll("button")).find((button) => button.textContent === "git.stageAll")!.click());
     expect(vi.mocked(useGitStore.getState().stage).mock.lastCall?.[1]).toHaveLength(2000);
+  });
+
+  it("never offers to discard a nested repository, and leaves it out of folder and group discards", async () => {
+    act(() => useGitStore.setState(({ statusByWorkspace }) => ({
+      statusByWorkspace: {
+        "/repo": {
+          ...statusByWorkspace["/repo"]!,
+          untracked: [
+            { path: ".claude/worktrees/task-a/", status: "added", discardable: false },
+            // A status from an older server marks a directory only by its slash.
+            { path: "src/embedded/", status: "added" },
+            { path: "src/submodule", status: "added", discardable: false },
+            { path: "src/one.ts", status: "added", discardable: true },
+            { path: "src/two.ts", status: "added", discardable: true },
+          ],
+        },
+      },
+    })));
+    const section = container.querySelectorAll("section")[2];
+    const discardIn = (text: string) =>
+      [...section.querySelectorAll("li")]
+        .find((row) => row.textContent?.includes(text))!
+        .querySelector<HTMLButtonElement>('[aria-label="git.discard"]');
+    expect(discardIn("task-a")).toBeNull();
+    expect(discardIn(".claude/worktrees(1)")).toBeNull();
+    expect(discardIn("embedded")).toBeNull();
+    expect(discardIn("submodule")).toBeNull();
+    expect(discardIn("one.ts")).not.toBeNull();
+
+    const dialog = () => container.querySelector('[role="alertdialog"]');
+    const confirm = () => dialog()!.querySelector("button")!.click();
+    act(() => discardIn("src(4)")!.click());
+    expect(dialog()!.textContent).toContain("git.discardAllConfirm");
+    expect(dialog()!.textContent).toContain("git.discardKept");
+    await act(async () => confirm());
+    expect(useGitStore.getState().discard).toHaveBeenLastCalledWith("/repo", ["src/one.ts", "src/two.ts"]);
+
+    act(() => [...section.querySelectorAll("button")].find((button) => button.textContent === "git.discardAll")!.click());
+    expect(dialog()!.textContent).toContain("git.discardKept");
+    await act(async () => confirm());
+    expect(useGitStore.getState().discard).toHaveBeenLastCalledWith("/repo", ["src/one.ts", "src/two.ts"]);
+
+    act(() => discardIn("one.ts")!.click());
+    expect(dialog()!.textContent).toContain("git.discardConfirm");
+    expect(dialog()!.textContent).not.toContain("git.discardKept");
+  });
+
+  it("offers no group discard when nothing in the group can be discarded", () => {
+    act(() => useGitStore.setState(({ statusByWorkspace }) => ({
+      statusByWorkspace: {
+        "/repo": {
+          ...statusByWorkspace["/repo"]!,
+          untracked: [{ path: "other-repo/", status: "added", discardable: false }],
+        },
+      },
+    })));
+    const section = container.querySelectorAll("section")[2];
+    expect(section.textContent).toContain("git.stageAll");
+    expect(section.textContent).not.toContain("git.discardAll");
   });
 
   it("unmounts a collapsed group's rows and restores them on expand", () => {

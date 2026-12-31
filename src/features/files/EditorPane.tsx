@@ -81,13 +81,20 @@ function useIsDark(): boolean {
 export function EditorPane({ path }: { path: string }) {
   const entry = useFilesStore((s) => s.fileStates[path]);
   const [wordWrap, setWordWrap] = useState(false);
-  const [viewMode, setViewMode] = useState<EditorViewMode | null>(null);
+  const [viewMode, setViewMode] = useState<{ mode: EditorViewMode; html: boolean } | null>(null);
   const name = entry?.name ?? fileName(path);
-  const defaultViewMode = canPreviewFile(name, !isWeb) && opensInPreview(name) ? "preview" : "edit";
+  const html = isHtmlFile(name);
+  const canPreview = canPreviewFile(name, !isWeb);
+  const defaultViewMode = canPreview && opensInPreview(name) ? "preview" : "edit";
 
   useEffect(() => {
-    if (entry?.content) setViewMode((current) => current ?? defaultViewMode);
-  }, [entry?.content, defaultViewMode]);
+    if (entry?.content) setViewMode((current) => current ?? { mode: defaultViewMode, html });
+  }, [entry?.content, defaultViewMode, html]);
+  const changeViewMode = useCallback((mode: EditorViewMode) => setViewMode({ mode, html }), [html]);
+  // The mode outlives a rename, except that a Markdown preview never becomes
+  // an HTML one: that runs the page's scripts and takes a click of its own.
+  const chosen = viewMode ?? { mode: defaultViewMode, html };
+  const mode = canPreview && chosen.html === html ? chosen.mode : "edit";
 
   if (!entry || entry.loading) {
     return <CenteredSpinner />;
@@ -101,11 +108,11 @@ export function EditorPane({ path }: { path: string }) {
   // Remount the editor draft on reload while keeping the view mode above it.
   return (
     <FileEditor
-      key={`${path}:${entry.loadNonce}`}
+      key={`${entry.editorId ?? path}:${entry.loadNonce}`}
       path={path}
       content={entry.content}
-      viewMode={viewMode ?? defaultViewMode}
-      onViewModeChange={setViewMode}
+      viewMode={mode}
+      onViewModeChange={changeViewMode}
       wordWrap={wordWrap}
       onToggleWordWrap={() => setWordWrap((wrap) => !wrap)}
     />
@@ -452,13 +459,19 @@ function FileEditor({ path, content, viewMode, onViewModeChange, wordWrap, onTog
   }, [name]);
 
   const save = useCallback(async () => {
+    // Renamed while the write was under way: it went to the old name and says
+    // nothing about the file under the new one, so the draft stays unsaved.
+    const editorAt = () => useFilesStore.getState().fileStates[path]?.editorId;
+    const editorId = editorAt();
     setSaving(true);
     setSaveError(null);
     try {
       const committed = await saveFile(path, draft);
+      if (editorAt() !== editorId) return;
       setSavedText(committed);
       setDraft((current) => current === draft ? committed : current);
     } catch (e) {
+      if (editorAt() !== editorId) return;
       const message = errorText(e);
       setSaveError(
         (() => {

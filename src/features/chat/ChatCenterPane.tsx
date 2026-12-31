@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { centerTabRegistry, pluginIdFromRegistryKey, useRegistry } from "@ccgui/plugin-sdk";
 import { PluginBoundary } from "@/features/plugins/boundary/PluginBoundary";
 import type { ComposerInputHandle } from "@/components/application/ai-chat/ai-chat-composer";
@@ -7,6 +8,7 @@ import { BrowserPane, useBrowserNavSync } from "@/features/browser/BrowserPane";
 import type { BrowserTab } from "@/features/browser/store";
 import { DiffView } from "@/features/git/DiffView";
 import { useGitStore, type DiffTarget } from "@/features/git/store";
+import { useFilesStore } from "@/features/files/store";
 import type { EngineInfo, GitStatus, Workspace } from "@/lib/ipc";
 import { cx } from "@/utils/cx";
 import { creatorChatWorkspace, startCreatorChat } from "@/features/plugins/hub/creator-chat";
@@ -222,6 +224,10 @@ export function ChatCenterPane({
     // 浏览器忽略，交给等待可见的助手（详见 focus-composer.ts）。
     focusComposerWhenVisible(composerInputRef);
   }, [active, workspaces, composerInputRef]);
+  // Not the path: a rename would remount the editor and drop its draft.
+  const editorKeys = useFilesStore(
+    useShallow((s) => openFiles.map((path) => s.fileStates[path]?.editorId ?? path)),
+  );
   const surfaces = centerSurfaces({
     activeFilePath,
     activeBrowserId,
@@ -246,8 +252,8 @@ export function ChatCenterPane({
       {openFiles.length > 0 && (
         <Surface visible={surfaces.editor}>
           <Suspense fallback={<CenteredSpinner />}>
-            {openFiles.map((path) => (
-              <SurfaceItem key={path} active={path === activeFilePath}>
+            {openFiles.map((path, index) => (
+              <SurfaceItem key={editorKeys[index]} active={path === activeFilePath}>
                 <EditorPane path={path} />
               </SurfaceItem>
             ))}

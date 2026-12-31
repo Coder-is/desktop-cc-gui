@@ -45,8 +45,10 @@ interface GitStore {
   /** Dismiss the surfaced refresh error for one workspace. */
   clearError: (workspacePath: string) => void;
 
-  /** Refreshes status; skipped when fetched < 30s ago unless `force`. */
-  refresh: (workspacePath: string, force?: boolean) => Promise<void>;
+  /** Refreshes status; skipped when fetched < 30s ago unless `force`, and
+   *  joined to a read that is already running unless "replace": what that one
+   *  reports predates the change the caller just made. */
+  refresh: (workspacePath: string, force?: boolean | "replace") => Promise<void>;
   loadBranches: (workspacePath: string) => Promise<void>;
 
   // Mutating actions — each force-refreshes status afterwards. Errors are
@@ -87,7 +89,7 @@ export const useGitStore = create<GitStore>((set, get) => {
         fetchedAtByWorkspace: { ...s.fetchedAtByWorkspace, [workspacePath]: 0 },
       }));
       get()
-        .refresh(workspacePath, true)
+        .refresh(workspacePath, "replace")
         .catch(() => undefined);
       // The file tree's git badges/colors are stale after any mutation
       // (commit/stage/checkout); refreshTree re-walks every loaded level.
@@ -120,11 +122,15 @@ export const useGitStore = create<GitStore>((set, get) => {
       const last = get().fetchedAtByWorkspace[workspacePath];
       if (!force && last && Date.now() - last < TTL_MS) return Promise.resolve();
       const pending = inflight.get(workspacePath);
-      if (pending) return pending;
+      if (pending && force !== "replace") return pending;
 
-      const task = ipc
+      // A replaced read publishes nothing, and whoever waits for it waits for
+      // the one that took its place.
+      const replaced = () => inflight.get(workspacePath) !== task;
+      const task: Promise<void> = ipc
         .gitStatus(workspacePath)
         .then((status) => {
+          if (replaced()) return inflight.get(workspacePath);
           set((s) => ({
             statusByWorkspace: { ...s.statusByWorkspace, [workspacePath]: status },
             notRepoByWorkspace: { ...s.notRepoByWorkspace, [workspacePath]: false },
@@ -136,6 +142,7 @@ export const useGitStore = create<GitStore>((set, get) => {
           }));
         })
         .catch((err: unknown) => {
+          if (replaced()) return inflight.get(workspacePath);
           set((s) => ({
             statusByWorkspace: { ...s.statusByWorkspace, [workspacePath]: undefined },
             notRepoByWorkspace: {
@@ -153,7 +160,7 @@ export const useGitStore = create<GitStore>((set, get) => {
           }));
         })
         .finally(() => {
-          inflight.delete(workspacePath);
+          if (!replaced()) inflight.delete(workspacePath);
         });
       inflight.set(workspacePath, task);
       return task;
@@ -208,11 +215,6 @@ export const useGitStore = create<GitStore>((set, get) => {
       // runMutation's refresh is fire-and-forget; join it (the in-flight map
       // dedups) so the caller stays busy until the panel leaves NOT_A_REPO.
       await get().refresh(workspacePath, true);
-      // The dedup can hand back a request sent before the repository existed
-      // (focus / turn-end refresh); its NOT_A_REPO is stale, so ask once more.
-      if (get().notRepoByWorkspace[workspacePath]) {
-        await get().refresh(workspacePath, true);
-      }
     },
   };
 });

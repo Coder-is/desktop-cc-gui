@@ -228,7 +228,7 @@ describe("ordered tool batches", () => {
     flushPendingStreams(deps.set);
     const session = store.getState().bySession[KEY];
     expect(session.messages.map(({ role, text }) => [role, text])).toEqual([
-      ["thinking", "reason"], ["assistant", "before"], ["tool", "Read"], ["assistant", "between"], ["assistant", "after"],
+      ["thinking", "reason"], ["assistant", "before"], ["tool", "Read"], ["assistant", "betweenafter"],
     ]);
     expect(session.messages.every((message) => !message.live)).toBe(true);
     expect(session.messages[2]).toMatchObject({ args: { path: "file" }, result: "ok" });
@@ -310,10 +310,52 @@ describe("ordered tool batches", () => {
     expect(runRouting.get("new-run")).toBe(KEY);
   });
 
-  it("still drains pending text and settles live rows for an unmatched patch", () => {
+  it("still drains pending text for an unmatched patch, and the reply goes on", () => {
     const { store, deps } = setup();
     handleEngineEvents([event("delta", "visible"), tool("Missing", { patch: true, args: {} })], deps);
-    expect(store.getState().bySession[KEY].messages).toMatchObject([{ role: "assistant", text: "visible", live: false }]);
+    expect(store.getState().bySession[KEY].messages).toMatchObject([{ role: "assistant", text: "visible", live: true }]);
     expect(drainPending(KEY)).toBeNull();
+    handleEngineEvents([event("delta", " on"), event("done", { usage: null })], deps);
+    expect(store.getState().bySession[KEY].messages).toMatchObject([{ role: "assistant", text: "visible on", live: false }]);
+  });
+
+  it("keeps a code block and the heading after it in one reply while a sub-agent reports", () => {
+    const { store, deps } = setup();
+    const report = tool("spawn_agent", { patch: true, toolCallId: "agent", result: "running" });
+    const start = "看代码：\n```ts\nconst a";
+    const end = " = 1;\n```\n# 结果";
+    handleEngineEvents([tool("spawn_agent", { toolCallId: "agent" }), event("delta", start), report], deps);
+    handleEngineEvents([report, event("delta", end), report], deps);
+    handleEngineEvents([report, tool("Read")], deps);
+    expect(store.getState().bySession[KEY].messages).toMatchObject([
+      { role: "tool", text: "spawn_agent", result: "running" },
+      { role: "assistant", text: start + end, live: false },
+      { role: "tool", text: "Read" },
+    ]);
+  });
+
+  // An empty snapshot is how an engine says that its next text is another message.
+  it.each([false, true])("keeps two messages apart when nothing but their boundary is between them (report=%s)", (report) => {
+    const { store, deps } = setup();
+    handleEngineEvents([
+      tool("spawn_agent", { toolCallId: "agent" }),
+      event("delta", "等结果。"),
+      ...(report ? [tool("spawn_agent", { patch: true, toolCallId: "agent", result: "done" })] : []),
+      event("message", { role: "assistant", text: "" }),
+      event("delta", "# 结果"),
+      event("done", { usage: null }),
+    ], deps);
+    const rows = store.getState().bySession[KEY].messages;
+    expect(rows.map(({ role, text }) => [role, text])).toEqual([
+      ["tool", "spawn_agent"], ["assistant", "等结果。"], ["assistant", "# 结果"],
+    ]);
+    expect(rows.every((row) => !row.live)).toBe(true);
+  });
+
+  it("puts a whole message after the text that was still buffered", () => {
+    const { store, deps } = setup();
+    handleEngineEvents([event("delta", "first"), event("message", { role: "assistant", text: "second" })], deps);
+    flushPendingStreams(deps.set);
+    expect(store.getState().bySession[KEY].messages.map((row) => row.text)).toEqual(["first", "second"]);
   });
 });

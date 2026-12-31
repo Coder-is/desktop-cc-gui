@@ -39,6 +39,8 @@ export function errorText(err: unknown): string {
     }
     const git = gitErrorText(text);
     if (git !== null) return git;
+    if (text === "GIT_DISCARD_UNSAFE") return i18n.t("git.discardUnsafe") || text;
+    if (text === "RENAME_TARGET_EXISTS") return i18n.t("files.renameTargetExists") || text;
     const prefix = "CCGUI_PROVIDER_MIGRATION_CONFLICT:";
     if (text.startsWith(prefix)) {
       try {

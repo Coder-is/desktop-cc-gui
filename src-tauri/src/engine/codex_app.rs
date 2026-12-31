@@ -577,6 +577,12 @@ fn handle_notification(
                     // skipped by the de-dup below, because a `message` row is a
                     // settled snapshot the UI appends on top of the live one.
                     if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                        // Two messages can follow each other with no tool call
+                        // between them, and the UI would run them together. An
+                        // empty snapshot ends the first and shows nothing.
+                        if view.streamed_message.as_deref().is_some_and(|id| id != item_id) {
+                            core.dispatch_event(state, assistant_message(String::new()));
+                        }
                         view.streamed_message = Some(item_id.to_string());
                     }
                     core.dispatch_event(state, EngineEvent::Delta(delta.to_string()));
@@ -2633,6 +2639,10 @@ async fn handshake_and_start(
             },
         );
     }
+    // A resumed thread keeps the tier it last ran in, whatever the process was
+    // started with, so the Fast switch has to be restated. A turn takes it along;
+    // the thread commands below do not, and change the thread's settings first.
+    let resumed_tier = req.session_id.as_ref().and(req.service_tier.as_deref());
     // Host-initiated compaction is a thread command, not a turn: the CLI
     // summarizes the existing context itself and never receives "/compact" as
     // a chat message (#1623). The reply is an empty ack (schema:
@@ -2643,6 +2653,16 @@ async fn handshake_and_start(
     // directly instead of asking `turn/interrupt` first, the same contract as
     // a kill during the open handshake.
     if req.native_compact && req.images.is_empty() {
+        let kept = result.get("serviceTier").and_then(Value::as_str);
+        if let Some(tier) = resumed_tier.filter(|tier| kept != Some(*tier)) {
+            let change = json!({ "threadId": thread_id, "serviceTier": tier });
+            let projection = (core, &mut *state, &mut *view);
+            match goal::call(server, "thread/settings/update", change, killed, projection).await {
+                // Compacting in the old tier beats not compacting.
+                Err(error) if !error.starts_with("rpc:") => return Err(error),
+                _ => {}
+            }
+        }
         let key = server
             .request("thread/compact/start", json!({ "threadId": thread_id }))
             .await?;
@@ -2683,6 +2703,9 @@ async fn handshake_and_start(
                 req.effort.as_deref().or(reported_effort.as_deref()),
             );
         }
+        if let Some(tier) = resumed_tier {
+            settings["serviceTier"] = json!(tier);
+        }
         let projection = (core, state, view);
         return goal::begin(server, req, run, &thread_id, settings, killed, projection).await;
     }
@@ -2694,6 +2717,9 @@ async fn handshake_and_start(
         verify_plan_item(server, core, state, view, &thread_id, check, killed).await?;
     }
     let mut turn_params = json!({ "threadId": thread_id, "input": turn_input(req) });
+    if let Some(tier) = resumed_tier {
+        turn_params["serviceTier"] = json!(tier);
+    }
     // Without a summary request the model returns reasoning only as encrypted
     // content (summary: []), so the timeline has no 思考 rows. Ask for the
     // readable summary — unless the user set model_reasoning_summary
@@ -4120,6 +4146,7 @@ mod tests {
 const assert = require('node:assert/strict');
 const mode = process.argv[1];
 const expectedSummary = process.argv[2] === '-' ? undefined : process.argv[2];
+const tier = process.argv[3];
 const resumed = mode === 'resume' || mode === 'decision';
 // Reopening a conversation asks for its goal first: an active one would start
 // turns by itself (codex_app::goal).
@@ -4142,6 +4169,8 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     assert.equal(params.excludeTurns, resumed ? true : undefined);
     assert.equal(params.threadId, resumed ? 'thread-123' : undefined);
     assert.equal(params.history, undefined);
+    // Codex saves what a resume changes, and the turn may still be refused.
+    assert.equal(params.serviceTier, undefined);
     result = {thread: {id: 'thread-123', turns: []}, model: 'test-model', reasoningEffort: 'high'};
   } else if (method === 'thread/goal/get') {
     assert.equal(params.threadId, 'thread-123');
@@ -4157,6 +4186,8 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     // Readable reasoning summary is requested on every turn shape unless the
     // user's config.toml sets model_reasoning_summary.
     assert.equal(params.summary, expectedSummary);
+    // A new conversation has the tier from the command line already.
+    assert.equal(params.serviceTier, resumed && tier ? tier : undefined);
     if (resumed) {
       // A plain resumed turn restates Default too: an earlier planning turn
       // left Plan Mode instructions in the thread that only a mode change ends.
@@ -4178,9 +4209,16 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
         } else {
             DEFAULT_REASONING_SUMMARY
         };
-        for mode in ["new", "plugin", "resume", "decision"] {
+        for (mode, tier) in [
+            ("new", Some("priority")),
+            ("plugin", None),
+            ("resume", None),
+            ("resume", Some("default")),
+            ("resume", Some("priority")),
+            ("decision", Some("default")),
+        ] {
             let mut child = Command::new("node")
-                .args(["-e", peer, mode, expected_summary])
+                .args(["-e", peer, mode, expected_summary, tier.unwrap_or_default()])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
@@ -4198,7 +4236,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
                 images: Vec::new(),
                 model: None,
                 effort: None,
-                service_tier: None,
+                service_tier: tier.map(str::to_string),
                 permission: Some("auto".into()),
                 additional_dirs: Vec::new(),
                 provider_id: None,
@@ -4275,7 +4313,10 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
         // the reported bug.
         let peer = r#"
 const assert = require('node:assert/strict');
+const [tier, kept, refuse] = process.argv.slice(1);
 const methods = ['initialize', 'thread/goal/get', 'thread/resume', 'thread/compact/start'];
+// Compaction runs in the thread's own tier, so a different one is set first.
+if (tier && tier !== kept) methods.splice(3, 0, 'thread/settings/update');
 let step = 0;
 require('node:readline').createInterface({input: process.stdin}).on('line', line => {
   const {id, method, params} = JSON.parse(line);
@@ -4285,7 +4326,10 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     result = {goal: null};
   } else if (method === 'thread/resume') {
     assert.equal(params.threadId, 'thread-123');
-    result = {thread: {id: 'thread-123'}, model: 'test-model'};
+    result = {thread: {id: 'thread-123'}, model: 'test-model', serviceTier: kept || null};
+  } else if (method === 'thread/settings/update') {
+    assert.deepEqual(params, {threadId: 'thread-123', serviceTier: tier});
+    if (refuse) return process.stdout.write(JSON.stringify({id, error: {code: -32600, message: 'no'}}) + '\n');
   } else if (method === 'thread/compact/start') {
     // The command names the thread and carries no prompt of its own.
     assert.equal(params.threadId, 'thread-123');
@@ -4296,38 +4340,49 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   });
 });
 "#;
-        let mut child = Command::new("node")
-            .args(["-e", peer])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("protocol test requires the project's Node runtime");
-        let stdin = Arc::new(TokioMutex::new(child.stdin.take()));
-        let mut server = AppServer::new(stdin, child.stdout.take().unwrap());
-        let req = compact_request();
-        let (core, _registry, _emitter) = test_core();
-        let result = handshake_and_start(
-            &mut server,
-            &core,
-            &mut TurnState::new(req.session_id.clone()),
-            &mut TurnView::default(),
-            &req,
-            &Arc::new(AtomicBool::new(false)),
-            None,
-            Some(Duration::from_secs(5)),
-        )
-        .await;
-        let status = timeout(Duration::from_secs(5), child.wait())
-            .await
-            .expect("protocol peer must exit")
-            .unwrap();
-        assert!(status.success(), "peer rejected the compaction handshake");
-        let started = result.expect("compaction handshake").expect("the thread must open");
-        assert_eq!(started.thread_id, "thread-123");
-        // The ack carries no turn id: the CLI's own summarization turn is
-        // identified by its `turn/started` frame.
-        assert_eq!(started.turn_id, None);
+        for (tier, kept, refuse) in [
+            ("", "", ""),
+            ("", "priority", ""),
+            ("priority", "", ""),
+            ("priority", "priority", ""),
+            ("default", "priority", ""),
+            ("default", "priority", "refuse"),
+        ] {
+            let case = format!("asks {tier:?}, has {kept:?} {refuse}");
+            let mut child = Command::new("node")
+                .args(["-e", peer, tier, kept, refuse])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("protocol test requires the project's Node runtime");
+            let stdin = Arc::new(TokioMutex::new(child.stdin.take()));
+            let mut server = AppServer::new(stdin, child.stdout.take().unwrap());
+            let mut req = compact_request();
+            req.service_tier = (!tier.is_empty()).then(|| tier.to_string());
+            let (core, _registry, _emitter) = test_core();
+            let result = handshake_and_start(
+                &mut server,
+                &core,
+                &mut TurnState::new(req.session_id.clone()),
+                &mut TurnView::default(),
+                &req,
+                &Arc::new(AtomicBool::new(false)),
+                None,
+                Some(Duration::from_secs(5)),
+            )
+            .await;
+            let status = timeout(Duration::from_secs(5), child.wait())
+                .await
+                .expect("protocol peer must exit")
+                .unwrap();
+            assert!(status.success(), "{case}: peer rejected the compaction handshake");
+            let started = result.expect(&case).expect("the thread must open");
+            assert_eq!(started.thread_id, "thread-123");
+            // The ack carries no turn id: the CLI's own summarization turn is
+            // identified by its `turn/started` frame.
+            assert_eq!(started.turn_id, None);
+        }
     }
 
     #[tokio::test]
@@ -4647,6 +4702,33 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
             ["delta"]
         );
         assert_eq!(events[0].1, json!("Hel"));
+    }
+
+    #[tokio::test]
+    async fn the_next_message_does_not_continue_the_last_one() {
+        let (core, _registry, emitter) = test_core();
+        let mut state = TurnState::new(None);
+        let mut view = TurnView::default();
+        for (item, delta) in [("m1", "Wai"), ("m1", "ting."), ("m2", "# Res"), ("m2", "ults")] {
+            route(
+                &core,
+                &mut state,
+                &mut view,
+                &json!({
+                    "method": "item/agentMessage/delta",
+                    "params": { "itemId": item, "delta": delta },
+                }),
+            );
+        }
+        let ended = json!({ "role": "assistant", "text": "" });
+        let events = flushed(&core, &emitter);
+        assert_eq!(events.iter().filter(|(kind, _)| kind == "message").count(), 1);
+        let at = events.iter().position(|(_, data)| *data == ended).expect("m1 must end");
+        let text = |events: &[(String, Value)]| -> String {
+            events.iter().filter_map(|(_, data)| data.as_str()).collect()
+        };
+        assert_eq!(text(&events[..at]), "Waiting.");
+        assert_eq!(text(&events[at..]), "# Results");
     }
 
     #[tokio::test]

@@ -1292,6 +1292,9 @@ export interface GitFileEntry {
   status: string;
   additions?: number;
   deletions?: number;
+  /** False for whole directories (a nested repository or a linked worktree),
+   *  submodules and staged rows: discarding never touches those. */
+  discardable?: boolean;
 }
 
 export interface GitStatus {
@@ -2246,8 +2249,10 @@ export const ipc = {
   createDir: (path: string) => withGrantRetry(() => invoke<void>("create_dir", { path })),
   /** Fails when the file already exists (unlike write_file, which overwrites). */
   createFile: (path: string) => withGrantRetry(() => invoke<void>("create_file", { path })),
-  renameItem: (from: string, to: string) =>
-    withGrantRetry(() => invoke<void>("rename_item", { from, to })),
+  /** Fails with RENAME_TARGET_EXISTS when the name is taken, unless `replace`:
+   *  only for a target the user agreed to overwrite in a save dialog. */
+  renameItem: (from: string, to: string, replace = false) =>
+    withGrantRetry(() => invoke<void>("rename_item", { from, to, replace })),
   trashItem: (path: string) => withGrantRetry(() => invoke<void>("trash_item", { path })),
   duplicateItem: (path: string) =>
     withGrantRetry(() => invoke<FileOpResult>("duplicate_item", { path })),

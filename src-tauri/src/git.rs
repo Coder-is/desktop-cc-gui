@@ -13,6 +13,9 @@ pub struct GitFileEntry {
     pub additions: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletions: Option<usize>,
+    /// Whether discarding may touch this entry. False for whole directories
+    /// (a nested repository or a linked worktree) and for submodules.
+    pub discardable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -561,12 +564,22 @@ fn collect_status_entries(
                 | git2::Status::WT_TYPECHANGE
                 | git2::Status::WT_RENAMED,
         ) && is_skip_worktree(Some(index), &path);
+        // A nested repository or a linked worktree is listed as one untracked
+        // directory ("dir/"); a submodule carries the commit mode.
+        let discardable = !path.ends_with('/')
+            && entry.index_to_workdir().is_some_and(|delta| {
+                !matches!(
+                    delta.new_file().mode(),
+                    git2::FileMode::Tree | git2::FileMode::Commit
+                ) && delta.old_file().mode() != git2::FileMode::Commit
+            });
         if status.contains(git2::Status::WT_NEW) && !status.intersects(git2::Status::INDEX_NEW) {
             untracked.push(GitFileEntry {
                 path,
                 status: "added".to_string(),
                 additions: None,
                 deletions: None,
+                discardable,
             });
             continue;
         }
@@ -582,6 +595,7 @@ fn collect_status_entries(
                 status: status_label(status).to_string(),
                 additions: None,
                 deletions: None,
+                discardable: false,
             });
         }
         if !skip_worktree
@@ -597,10 +611,22 @@ fn collect_status_entries(
                 status: status_label(status).to_string(),
                 additions: None,
                 deletions: None,
+                discardable,
             });
         }
     }
     (staged, unstaged, untracked)
+}
+
+/// Staged / unstaged / untracked lists without line stats.
+fn repository_status(
+    repo: &Repository,
+) -> Result<(Vec<GitFileEntry>, Vec<GitFileEntry>, Vec<GitFileEntry>), String> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(true);
+    let index = repo.index().map_err(|e| e.to_string())?;
+    let statuses = repo.statuses(Some(&mut opts)).map_err(|e| e.to_string())?;
+    Ok(collect_status_entries(&index, &statuses))
 }
 
 /// Fill per-file (+/-) stats from one staged + one unstaged diff, and line
@@ -627,6 +653,15 @@ fn fill_line_stats(
         }
     }
     for entry in unstaged.iter_mut() {
+        // A tracked file whose name a directory took over is reported as
+        // deleted; restoring it would have to remove that directory.
+        if entry.status == "deleted"
+            && repo
+                .workdir()
+                .is_some_and(|root| root.join(&entry.path).is_dir())
+        {
+            entry.discardable = false;
+        }
         if let Some(&(a, d)) = unstaged_counts.get(&entry.path) {
             entry.additions = Some(a);
             entry.deletions = Some(d);
@@ -674,11 +709,7 @@ fn head_branch_label(repo: &Repository) -> String {
 fn git_status_blocking(path: &str) -> Result<GitStatus, String> {
     let repo = open_repo(path)?;
     let branch = head_branch_label(&repo);
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true).recurse_untracked_dirs(true);
-    let index = repo.index().map_err(|e| e.to_string())?;
-    let statuses = repo.statuses(Some(&mut opts)).map_err(|e| e.to_string())?;
-    let (mut staged, mut unstaged, mut untracked) = collect_status_entries(&index, &statuses);
+    let (mut staged, mut unstaged, mut untracked) = repository_status(&repo)?;
     fill_line_stats(&repo, &mut staged, &mut unstaged, &mut untracked);
     let (ahead, behind) = ahead_behind(&repo).unzip();
     Ok(GitStatus {
@@ -732,7 +763,8 @@ pub(crate) const DIFF_TRUNCATED_MARKER: &str = "[... diff truncated: file too la
 fn git_diff_blocking(path: &str, file: &str, staged: bool) -> Result<String, String> {
     let repo = open_repo(path)?;
     let mut opts = git2::DiffOptions::new();
-    opts.pathspec(file);
+    // `file` is a name, not a pattern: `[id].tsx` must not also match `i.tsx`.
+    opts.pathspec(file).disable_pathspec_match(true);
     if !staged {
         // Worktree diffs exclude untracked files by default. Include their
         // content so a newly created file produces a real patch for preview.
@@ -1001,11 +1033,45 @@ pub async fn git_unstage(path: String, files: Vec<String>) -> Result<(), String>
         .map_err(|e| e.to_string())?
 }
 
+/// The UI turns this into "changed or cannot be discarded safely".
+const DISCARD_UNSAFE: &str = "GIT_DISCARD_UNSAFE";
+
+/// Discarding may replace or delete one file (or a link itself), never a
+/// directory: a directory in the list is a nested repository or a linked
+/// worktree — `.claude/worktrees/*` shows up like that — holding work this
+/// repository knows nothing about. Links are not followed on the way either.
+/// `Ok(false)` means there is nothing on disk at that path.
+fn discard_target_exists(workdir: &Path, file: &Path, tracked: bool) -> Result<bool, String> {
+    let mut path = workdir.to_owned();
+    let mut components = file.components().peekable();
+    while let Some(component) = components.next() {
+        path.push(component);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.to_string()),
+        };
+        let expected = if components.peek().is_none() {
+            meta.is_file() || meta.file_type().is_symlink()
+        } else {
+            // An untracked file inside another repository is that repository's.
+            meta.is_dir() && (tracked || matches!(path.join(".git").try_exists(), Ok(false)))
+        };
+        if !expected {
+            return Err(DISCARD_UNSAFE.into());
+        }
+    }
+    Ok(true)
+}
+
 /// Discard worktree changes (the panel's 撤销更改), matching
 /// `git restore --worktree` + `git clean -f`: a path present in the index
 /// restores from the index — so hunks already staged survive — while an
-/// untracked path is deleted from disk. Staged deletions (in HEAD, removed
-/// from the index) are not offered discard in the UI; here they are a no-op.
+/// untracked file is deleted from disk. Staged deletions (in HEAD, removed
+/// from the index) are not offered discard in the UI.
+///
+/// The whole batch is checked before anything is touched, so one entry that
+/// cannot be discarded safely never leaves the others half done.
 pub(crate) fn git_discard_blocking(path: &str, files: &[String]) -> Result<(), String> {
     let gate = repo_write_gate(path);
     let _queued = gate.lock();
@@ -1014,20 +1080,66 @@ pub(crate) fn git_discard_blocking(path: &str, files: &[String]) -> Result<(), S
         .workdir()
         .ok_or_else(|| "bare repository".to_string())?;
     let mut index = repo.index().map_err(|e| e.to_string())?;
+    let mut restore = Vec::new();
+    let mut remove = Vec::new();
     for file in files {
         let file_path = Path::new(file);
-        if index.get_path(file_path, 0).is_some() {
-            let mut checkout = git2::build::CheckoutBuilder::new();
-            checkout.path(file).force();
-            repo.checkout_index(Some(&mut index), Some(&mut checkout))
-                .map_err(|e| e.to_string())?;
-        } else {
-            let abs = workdir.join(file_path);
-            if abs.is_dir() {
-                std::fs::remove_dir_all(&abs).map_err(|e| e.to_string())?;
-            } else if abs.exists() {
-                std::fs::remove_file(&abs).map_err(|e| e.to_string())?;
+        // Checked before git2 sees it: `Index::get_path` panics on `..`.
+        let inside = |c| matches!(c, std::path::Component::Normal(_));
+        if file.is_empty() || !file_path.components().all(inside) {
+            return Err(DISCARD_UNSAFE.into());
+        }
+        let entry = index.get_path(file_path, 0);
+        let exists = discard_target_exists(workdir, file_path, entry.is_some())?;
+        match entry {
+            Some(entry) => {
+                if entry.mode == u32::from(git2::FileMode::Commit)
+                    || is_skip_worktree(Some(&index), file)
+                {
+                    return Err(DISCARD_UNSAFE.into());
+                }
+                restore.push(file);
             }
+            // Already gone (a temporary file the agent cleaned up): done.
+            None if !exists => {}
+            None => remove.push(file),
+        }
+    }
+    if !remove.is_empty() {
+        // Only delete what this repository still lists as an untracked file.
+        let (_, _, untracked) = repository_status(&repo)?;
+        let listed: std::collections::HashSet<&str> = untracked
+            .iter()
+            .filter(|entry| entry.discardable)
+            .map(|entry| entry.path.as_str())
+            .collect();
+        if remove.iter().any(|file| !listed.contains(file.as_str())) {
+            return Err(DISCARD_UNSAFE.into());
+        }
+    }
+    if !restore.is_empty() {
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        // Names, not patterns: `[id].tsx` must not also restore `i.tsx`.
+        checkout.disable_pathspec_match(true).force();
+        for file in restore {
+            checkout.path(file.as_str());
+        }
+        repo.checkout_index(Some(&mut index), Some(&mut checkout))
+            .map_err(|e| e.to_string())?;
+    }
+    for file in remove {
+        let target = workdir.join(file);
+        match std::fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Windows deletes a link to a folder with the directory call,
+            // which takes the link and leaves the folder it points to.
+            Err(e) => match std::fs::symlink_metadata(&target) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    std::fs::remove_dir(&target).map_err(|e| e.to_string())?
+                }
+                _ => return Err(e.to_string()),
+            },
         }
     }
     Ok(())
@@ -2909,6 +3021,163 @@ mod tests {
             "a\n"
         );
     }
+    /// Next.js style route files: `[id]` is a character class to pathspecs.
+    #[test]
+    fn discard_and_diff_treat_route_filenames_as_literal() {
+        let scratch = Scratch::new();
+        let path = scratch.0.to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        for file in ["[id].tsx", "i.tsx", "d.tsx"] {
+            commit_file(&repo, file, "base");
+            std::fs::write(scratch.0.join(file), format!("edited {file}")).unwrap();
+        }
+        let diff = git_diff_blocking(path, "[id].tsx", false).unwrap();
+        assert!(diff.contains("edited [id].tsx"), "{diff}");
+        assert!(!diff.contains("edited i.tsx") && !diff.contains("edited d.tsx"), "{diff}");
+
+        git_discard_blocking(path, &["[id].tsx".into()]).unwrap();
+
+        let read = |file: &str| std::fs::read_to_string(scratch.0.join(file)).unwrap();
+        assert_eq!(read("[id].tsx"), "base");
+        assert_eq!(read("i.tsx"), "edited i.tsx");
+        assert_eq!(read("d.tsx"), "edited d.tsx");
+    }
+
+    #[test]
+    fn discard_never_recurses_into_directories_or_nested_repositories() {
+        let scratch = Scratch::new();
+        let path = scratch.0.to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        commit_file(&repo, "tracked", "base");
+        std::fs::remove_file(scratch.0.join("tracked")).unwrap();
+        for dir in ["embedded", "tracked"] {
+            let child = scratch.0.join(dir);
+            Repository::init(&child).unwrap();
+            std::fs::write(child.join("notes"), "private").unwrap();
+            for file in [dir.to_owned(), format!("{dir}/"), format!("{dir}/notes")] {
+                assert_eq!(
+                    git_discard_blocking(path, &[file.clone()]).unwrap_err(),
+                    "GIT_DISCARD_UNSAFE",
+                    "{file}"
+                );
+                assert!(child.join(".git").is_dir());
+                assert_eq!(std::fs::read_to_string(child.join("notes")).unwrap(), "private");
+            }
+        }
+        for outside in ["../x", "a/../../x", "/etc/hosts", ".", ""] {
+            assert_eq!(
+                git_discard_blocking(path, &[outside.into()]).unwrap_err(),
+                "GIT_DISCARD_UNSAFE",
+                "{outside}"
+            );
+        }
+    }
+
+    /// Claude Code keeps its own worktrees under `.claude/worktrees`; the main
+    /// checkout lists each one as a single untracked directory.
+    #[test]
+    fn discard_keeps_linked_worktrees_and_refuses_the_whole_batch() {
+        let scratch = Scratch::new();
+        let path = scratch.0.to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        commit_file(&repo, "tracked.txt", "base");
+        std::fs::write(scratch.0.join("tracked.txt"), "edited").unwrap();
+        std::fs::write(scratch.0.join("new.txt"), "new").unwrap();
+        let worktree = scratch.0.join(".claude/worktrees/task-a");
+        std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+        repo.worktree("task-a", &worktree, None).unwrap();
+        std::fs::write(worktree.join("draft.txt"), "uncommitted work").unwrap();
+
+        let status = git_status_blocking(path).unwrap();
+        let entry = |name: &str| status.untracked.iter().find(|f| f.path == name).unwrap();
+        assert!(!entry(".claude/worktrees/task-a/").discardable);
+        assert!(entry("new.txt").discardable);
+        assert!(status.unstaged.iter().all(|f| f.path == "tracked.txt" && f.discardable));
+
+        let mut everything: Vec<String> = status.unstaged.iter().map(|f| f.path.clone()).collect();
+        everything.extend(status.untracked.iter().map(|f| f.path.clone()));
+        assert_eq!(git_discard_blocking(path, &everything).unwrap_err(), "GIT_DISCARD_UNSAFE");
+        // Nothing was touched, not even the entries that are safe on their own.
+        let read = |file: std::path::PathBuf| std::fs::read_to_string(file).unwrap();
+        assert_eq!(read(scratch.0.join("tracked.txt")), "edited");
+        assert_eq!(read(scratch.0.join("new.txt")), "new");
+        assert_eq!(read(worktree.join("draft.txt")), "uncommitted work");
+
+        git_discard_blocking(path, &["tracked.txt".into(), "new.txt".into()]).unwrap();
+        assert_eq!(read(scratch.0.join("tracked.txt")), "base");
+        assert!(!scratch.0.join("new.txt").exists());
+        assert_eq!(read(worktree.join("draft.txt")), "uncommitted work");
+    }
+
+    /// The list is a snapshot: a file that is gone by the time of the click is
+    /// already discarded, one that stopped being untracked is not ours to delete.
+    #[test]
+    fn discard_rechecks_untracked_files_against_the_repository() {
+        let scratch = Scratch::new();
+        let path = scratch.0.to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        commit_file(&repo, "a.txt", "a\n");
+        std::fs::write(scratch.0.join("new.txt"), "x\n").unwrap();
+        git_discard_blocking(path, &["gone.tmp".into(), "gone/too.tmp".into(), "new.txt".into()]).unwrap();
+        assert!(!scratch.0.join("new.txt").exists());
+
+        std::fs::write(scratch.0.join("local.env"), "KEY=1\n").unwrap();
+        commit_file(&repo, ".gitignore", "local.env\n");
+        assert_eq!(
+            git_discard_blocking(path, &["local.env".into()]).unwrap_err(),
+            "GIT_DISCARD_UNSAFE"
+        );
+        assert!(scratch.0.join("local.env").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_removes_a_link_but_never_reaches_through_one() {
+        let scratch = Scratch::new();
+        let outside = Scratch::new();
+        std::fs::write(outside.0.join("keep.txt"), "outside").unwrap();
+        let path = scratch.0.to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        std::fs::create_dir(scratch.0.join("dir")).unwrap();
+        commit_file(&repo, "dir/keep.txt", "base");
+        std::os::unix::fs::symlink(&outside.0, scratch.0.join("link")).unwrap();
+        git_discard_blocking(path, &["link".into()]).unwrap();
+        assert!(std::fs::symlink_metadata(scratch.0.join("link")).is_err());
+
+        // The tracked file's folder was replaced by a link to somewhere else.
+        std::fs::remove_dir_all(scratch.0.join("dir")).unwrap();
+        std::os::unix::fs::symlink(&outside.0, scratch.0.join("dir")).unwrap();
+        for file in ["dir/keep.txt", "dir/other.txt"] {
+            assert_eq!(git_discard_blocking(path, &[file.into()]).unwrap_err(), "GIT_DISCARD_UNSAFE");
+        }
+        assert_eq!(std::fs::read_to_string(outside.0.join("keep.txt")).unwrap(), "outside");
+    }
+
+    #[test]
+    fn nested_repositories_are_not_discardable() {
+        let scratch = Scratch::new();
+        let repo = Repository::init(&scratch.0).unwrap();
+        commit_file(&repo, "tracked", "base");
+        std::fs::remove_file(scratch.0.join("tracked")).unwrap();
+        for dir in ["embedded", "tracked"] {
+            let child = scratch.0.join(dir);
+            Repository::init(&child).unwrap();
+            std::fs::write(child.join("notes"), "keep").unwrap();
+        }
+        std::fs::write(scratch.0.join("ordinary"), "new").unwrap();
+        let status = git_status_blocking(scratch.0.to_str().unwrap()).unwrap();
+        assert!(status.untracked.iter().any(|f| f.path == "ordinary" && f.discardable));
+        assert!(status.untracked.iter().any(|f| f.path.starts_with("embedded")));
+        for f in status
+            .untracked
+            .iter()
+            .chain(&status.unstaged)
+            .filter(|f| f.path != "ordinary")
+        {
+            assert!(!f.discardable, "unexpected discard action for {f:?}");
+        }
+    }
+
     #[test]
     fn open_repo_error_mapping_keeps_real_causes() {
         assert_eq!(

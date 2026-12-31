@@ -114,7 +114,7 @@ pub(crate) fn session_meta_by_id(
     session_id: &str,
 ) -> Result<Option<SessionMeta>, String> {
     let conn = db.read();
-    conn.query_row(
+    let meta = conn.query_row(
         "SELECT s.engine, s.session_id, s.workspace_path, s.file_path, s.file_size, s.file_mtime_ms,
                 s.title, s.preview, s.created_at, s.updated_at, s.message_count, s.pinned, s.custom_title,
                 m.model, e.effort, p.provider_id
@@ -148,7 +148,23 @@ pub(crate) fn session_meta_by_id(
         },
     )
     .optional()
-    .map_err(|e| format!("lookup session {engine}/{session_id}: {e}"))
+    .map_err(|e| format!("lookup session {engine}/{session_id}: {e}"))?;
+    drop(conn);
+    Ok(meta.map(|mut meta| {
+        let path = rollout_on_disk(&meta.engine, PathBuf::from(&meta.file_path));
+        meta.file_path = path.to_string_lossy().into_owned();
+        meta
+    }))
+}
+
+/// Codex packs and unpacks rollouts on its own schedule, so until the next
+/// scan a row can name the form that is no longer there. Call it without the
+/// shared read connection: the file can sit on a slow share.
+fn rollout_on_disk(engine: &str, path: PathBuf) -> PathBuf {
+    match super::scanner::alternate_rollout(engine, &path) {
+        Some(other) if !path.exists() && other.is_file() => other,
+        _ => path,
+    }
 }
 
 fn list_archived_sessions_from(db: &crate::db::Db) -> Result<Vec<SessionMeta>, String> {
@@ -359,14 +375,16 @@ pub(super) fn find_session_file_path(
     session_id: &str,
 ) -> Result<Option<PathBuf>, String> {
     let conn = db.read();
-    conn.query_row(
-        "SELECT file_path FROM sessions WHERE engine=?1 AND session_id=?2",
-        rusqlite::params![engine, session_id],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .map(|path| path.map(PathBuf::from))
-    .map_err(|e| format!("lookup session {engine}/{session_id}: {e}"))
+    let path = conn
+        .query_row(
+            "SELECT file_path FROM sessions WHERE engine=?1 AND session_id=?2",
+            rusqlite::params![engine, session_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("lookup session {engine}/{session_id}: {e}"))?;
+    drop(conn);
+    Ok(path.map(|path| rollout_on_disk(engine, PathBuf::from(path))))
 }
 
 /// One cache entry: the parse plus the subagent fold over all its messages,
@@ -978,11 +996,16 @@ fn delete_session_disk(engine: &str, path: &Path) -> Result<(), String> {
             if engine == "claude" {
                 return super::claude_sessions::delete(path);
             }
-            match std::fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("remove {}: {e}", path.display())),
+            // The other form of a Codex rollout would bring the session back.
+            let other = super::scanner::alternate_rollout(engine, path);
+            for path in std::iter::once(path).chain(other.as_deref()) {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("remove {}: {e}", path.display())),
+                }
             }
+            Ok(())
         }
         // codebuddy: a session id can exist under more than one project dir
         // (resume/move). The scan keeps the newest copy, so removing only the
@@ -1211,7 +1234,13 @@ fn delete_session_backups(engine: &str, path: &Path) -> Result<(), String> {
     if !gone {
         return Ok(());
     }
-    for backup in super::edit::session_backup_files(engine, path) {
+    let mut backups = super::edit::session_backup_files(engine, path);
+    // An edit made before Codex packed the rollout left its backup beside the
+    // plain name.
+    if let Some(other) = super::scanner::alternate_rollout(engine, path) {
+        backups.extend(super::edit::session_backup_files(engine, &other));
+    }
+    for backup in backups {
         match std::fs::remove_file(&backup) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -4341,6 +4370,80 @@ mod tests {
             let fresh = serde_json::to_value(subagent_history(&messages[..start])).unwrap();
             assert_eq!(cut, fresh, "start={start}");
         }
+    }
+
+    /// Codex packs an idle rollout in place and unpacks it on resume. The
+    /// session stays listed and readable through both, including before the
+    /// next scan notices, and deleting it leaves neither form behind.
+    #[test]
+    fn a_codex_session_survives_being_packed_and_unpacked() {
+        use crate::history::scanner::{scan_with, tests::{write_zstd_jsonl, HomeGuard}};
+        let scratch = Scratch::new();
+        let _guard = HomeGuard::set(&scratch.0);
+        let workspace = scratch.0.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let db = crate::db::Db::open_at(&scratch.0.join("app.db")).unwrap();
+        db.0.lock().execute(
+            "INSERT INTO workspaces(id,path,name) VALUES('w',?1,'ws')",
+            [workspace.to_string_lossy().as_ref()],
+        ).unwrap();
+        let dir = scratch.0.join(".codex/sessions/2026/12/22");
+        let plain = dir.join("rollout-abc.jsonl");
+        let packed = dir.join("rollout-abc.jsonl.zst");
+        let head = json!({"type":"session_meta","payload":{"id":"abc","cwd":workspace}}).to_string();
+        let prompt = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"查一下历史 🔎"}]}}"#;
+        // Mid-swap: both files exist, the plain one counts.
+        write_zstd_jsonl(&packed, &[&head, prompt]);
+        std::fs::write(&plain, format!("{head}\n{prompt}\n")).unwrap();
+        let child = json!({"type":"session_meta","payload":{"id":"sub","cwd":workspace,"source":{"subagent":true}}});
+        write_zstd_jsonl(&dir.join("rollout-sub.jsonl.zst"), &[&child.to_string(), prompt]);
+        assert_eq!(scan_with(&db, || {}).unwrap().reparsed, 1);
+        db.0.lock().execute("UPDATE sessions SET pinned=1, custom_title='自己起的名'", []).unwrap();
+        let path = || session_file_path(&db, "codex", "abc").unwrap();
+        let text = || load_session_page_blocking(&db, "codex", "abc", None, None, false).unwrap().messages[0].text.clone();
+        assert_eq!(path(), plain);
+
+        std::fs::remove_file(&plain).unwrap();
+        // Not scanned yet: the row still names the plain file.
+        assert_eq!((path(), text().as_str()), (packed.clone(), "查一下历史 🔎"));
+        assert_eq!(scan_with(&db, || {}).unwrap().reparsed, 1);
+        let meta = session_meta_by_id(&db, "codex", "abc").unwrap().unwrap();
+        assert_eq!(Path::new(&meta.file_path), packed);
+        assert_eq!((meta.title.as_str(), meta.pinned), ("查一下历史 🔎", true));
+        assert_eq!(meta.custom_title.as_deref(), Some("自己起的名"));
+        assert_eq!(text(), "查一下历史 🔎");
+        assert_eq!(scan_with(&db, || {}).unwrap().reparsed, 0);
+
+        // Resumed: Codex unpacks it, again before the next scan.
+        std::fs::write(&plain, format!("{head}\n{prompt}\n")).unwrap();
+        std::fs::remove_file(&packed).unwrap();
+        assert_eq!((path(), text().as_str()), (plain.clone(), "查一下历史 🔎"));
+
+        write_zstd_jsonl(&packed, &[&head, prompt]);
+        let backup = dir.join("rollout-abc.jsonl.ccgui-backup");
+        let unrelated = dir.join("rollout-abcd.jsonl.zst");
+        std::fs::write(&backup, "old").unwrap();
+        std::fs::write(&unrelated, "other").unwrap();
+        delete_session_blocking(&db, "codex", "abc").unwrap();
+        assert!(!plain.exists() && !packed.exists() && !backup.exists() && unrelated.exists());
+        std::fs::remove_file(unrelated).unwrap();
+        scan_with(&db, || {}).unwrap();
+        assert!(session_meta_by_id(&db, "codex", "abc").unwrap().is_none());
+    }
+
+    /// A cut-off frame is an error, never a shorter conversation (and never an
+    /// endless loop: the decoder repeats the error on every further read).
+    #[test]
+    fn a_cut_off_packed_rollout_is_an_error() {
+        let scratch = Scratch::new();
+        let body = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#;
+        let bytes = zstd::encode_all(body.as_bytes(), 0).unwrap();
+        let path = scratch.0.join("rollout-abc.jsonl.zst");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(parse_session_file("codex", &path, &HashSet::new()).unwrap().messages.len(), 1);
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(parse_session_file("codex", &path, &HashSet::new()).is_err());
+        assert!(super::super::scan_summary_file("codex", &path, &HashSet::new()).is_err());
     }
 
     #[test]

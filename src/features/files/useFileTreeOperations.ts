@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { copyText } from "@/lib/clipboard";
 import { ipc, type ClipboardFileSnapshot } from "@/lib/ipc";
 import { errorText } from "@/lib/errors";
-import { joinPath, parentPath, useFilesStore, type TreeClipboard } from "./store";
+import { fileName, isAtOrUnder, joinPath, parentPath, useFilesStore, type TreeClipboard } from "./store";
 import { choosePasteSource, type PasteSource } from "./paste-source";
 import type { FileTreeMenuState } from "./FileTreeContextMenu";
 import type { VisibleNode } from "./FileTreeRow";
@@ -172,6 +172,14 @@ export function useFileTreeOperations(): FileTreeOperations {
           const parent = parentPath(p.path);
           const to = joinPath(parent, name);
           if (to !== p.path) {
+            // A tab can outlive its file (removed by a checkout or a CLI), so
+            // the disk check alone would let two tabs meet on one path and
+            // drop the draft of one of them.
+            const open = useFilesStore.getState().openFiles.find((path) => isAtOrUnder(path, to));
+            if (open !== undefined) {
+              setNotice(t("files.renameTargetOpen", { name: fileName(open) }));
+              return;
+            }
             await ipc.renameItem(p.path, to);
             useFilesStore.getState().remapTreePath(p.path, to);
             await invalidateDir(parent);

@@ -563,6 +563,7 @@ struct WriteFileArgs {
 struct RenameItemArgs {
     from: String,
     to: String,
+    replace: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1320,7 +1321,7 @@ pub(super) async fn dispatch(
         }
         "rename_item" => {
             let a: RenameItemArgs = parse_args(&raw)?;
-            ser(crate::files::rename_item(app.state(), a.from, a.to).await)
+            ser(crate::files::rename_item(app.state(), a.from, a.to, a.replace).await)
         }
         "trash_item" => {
             let a: PathArgs = parse_args(&raw)?;

@@ -71,6 +71,19 @@ function useGitViewMode() {
   return { viewMode, toggleViewMode };
 }
 
+/** Files a discard confirmation covers, and how many entries of the same
+ *  group or folder stay untouched because discarding them is not safe. */
+interface DiscardTarget {
+  files: string[];
+  kept: number;
+}
+
+/** A nested repository or a linked worktree is listed as one directory
+ *  ("dir/"); discarding it would delete work this repository cannot restore. */
+function canDiscard(entry: GitFileEntry) {
+  return entry.discardable !== false && !entry.path.endsWith("/");
+}
+
 /** Which files the commit footer's checkbox selection holds. Staged files
  *  start selected; a status refresh drops vanished paths and adopts files that
  *  became staged outside the panel (CLI, another window). The refresh adjust
@@ -151,8 +164,8 @@ function useChangesActions(
   const [actionError, setActionError] = useState<string | null>(null);
   const [pending, setPending] = useState<Record<string, true>>({});
   const [commitMsg, setCommitMsg] = useState("");
-  /** Paths awaiting discard confirmation (one row or a whole group). */
-  const [discardTarget, setDiscardTarget] = useState<string[] | null>(null);
+  /** Awaiting discard confirmation (one row, a folder or a whole group). */
+  const [discardTarget, setDiscardTarget] = useState<DiscardTarget | null>(null);
   /** Commit waiting on confirmation because it would unstage files the user
    *  staged but left unchecked — that reshuffles the index (e.g. hunks
    *  placed with `git add -p`), so it never happens silently. */
@@ -214,10 +227,14 @@ function useChangesActions(
   const stageOne = useCallback((file: string) => stage([file]), [stage]);
   const unstageOne = useCallback((file: string) => unstage([file]), [unstage]);
 
-  const discardRow = useCallback((file: string) => setDiscardTarget([file]), []);
+  const discardRow = useCallback((file: string) => setDiscardTarget({ files: [file], kept: 0 }), []);
+  const discardGroup = useCallback(
+    (files: string[], kept: number) => setDiscardTarget({ files, kept }),
+    [],
+  );
   const confirmDiscard = useCallback(() => {
     if (discardTarget === null) return;
-    run("discard", () => useGitStore.getState().discard(gitWorkspacePath, discardTarget));
+    run("discard", () => useGitStore.getState().discard(gitWorkspacePath, discardTarget.files));
     setDiscardTarget(null);
   }, [run, gitWorkspacePath, discardTarget]);
 
@@ -304,6 +321,7 @@ function useChangesActions(
     stageOne,
     unstageOne,
     discardRow,
+    discardGroup,
     confirmDiscard,
     runCommitPlan,
     confirmCommitPlan,
@@ -373,6 +391,7 @@ export function ChangesPanel({
     stageOne,
     unstageOne,
     discardRow,
+    discardGroup,
     confirmDiscard,
     confirmCommitPlan,
     handleCommitSelected,
@@ -473,7 +492,7 @@ export function ChangesPanel({
               stageOne={stageOne}
               unstageOne={unstageOne}
               discardRow={discardRow}
-              setDiscardTarget={setDiscardTarget}
+              discardGroup={discardGroup}
               openStagedDiff={openStagedDiff}
               openUnstagedDiff={openUnstagedDiff}
               onRowContextMenu={fileMenu.openMenu}
@@ -521,7 +540,7 @@ function ChangesConfirmDialogs({
   onCancelPlan,
 }: {
   visible: boolean;
-  discardTarget: string[] | null;
+  discardTarget: DiscardTarget | null;
   pendingCommitPlan: { message: string; toStage: string[]; toUnstage: string[] } | null;
   onConfirmDiscard: () => void;
   onCancelDiscard: () => void;
@@ -536,13 +555,19 @@ function ChangesConfirmDialogs({
         <ConfirmDialog
           danger
           message={
-            discardTarget.length === 1
-              ? t("git.discardConfirm", { path: discardTarget[0] })
-              : t("git.discardAllConfirm", { count: discardTarget.length })
+            discardTarget.files.length === 1
+              ? t("git.discardConfirm", { path: discardTarget.files[0] })
+              : t("git.discardAllConfirm", { count: discardTarget.files.length })
           }
           onConfirm={onConfirmDiscard}
           onCancel={onCancelDiscard}
-        />
+        >
+          {discardTarget.kept > 0 && (
+            <p className="mt-2 text-body-2-regular text-text-secondary">
+              {t("git.discardKept", { count: discardTarget.kept })}
+            </p>
+          )}
+        </ConfirmDialog>
       )}
       {pendingCommitPlan !== null && (
         <ConfirmDialog
@@ -576,7 +601,7 @@ function ChangesBody({
   stageOne,
   unstageOne,
   discardRow,
-  setDiscardTarget,
+  discardGroup,
   openStagedDiff,
   openUnstagedDiff,
   onRowContextMenu,
@@ -596,7 +621,7 @@ function ChangesBody({
   stageOne: (file: string) => void;
   unstageOne: (file: string) => void;
   discardRow: (file: string) => void;
-  setDiscardTarget: (target: string[] | null) => void;
+  discardGroup: (files: string[], kept: number) => void;
   openStagedDiff: (file: string) => void;
   openUnstagedDiff: (file: string) => void;
   onRowContextMenu: ChangesFileMenuOpener;
@@ -647,7 +672,7 @@ function ChangesBody({
         rowDiscardLabel={t("git.discard")}
         onRowDiscard={discardRow}
         groupDiscardLabel={t("git.discardAll")}
-        onGroupDiscard={setDiscardTarget}
+        onGroupDiscard={discardGroup}
         onOpen={openUnstagedDiff}
         onRowContextMenu={onRowContextMenu}
         actionBusy={pending.stage === true}
@@ -671,7 +696,7 @@ function ChangesBody({
         rowDiscardLabel={t("git.discard")}
         onRowDiscard={discardRow}
         groupDiscardLabel={t("git.discardAll")}
-        onGroupDiscard={setDiscardTarget}
+        onGroupDiscard={discardGroup}
         onOpen={openUnstagedDiff}
         onRowContextMenu={onRowContextMenu}
         actionBusy={pending.stage === true}
@@ -739,9 +764,10 @@ interface GroupSectionProps {
    *  (unstaged/untracked); staged rows get no discard button. */
   rowDiscardLabel?: string;
   onRowDiscard?: (file: string) => void;
-  /** Red group-level discard next to the stage-all action, same groups. */
+  /** Red group-level discard next to the stage-all action, same groups.
+   *  `kept` counts the entries left out because discarding is not safe. */
   groupDiscardLabel?: string;
-  onGroupDiscard?: (files: string[]) => void;
+  onGroupDiscard?: (files: string[], kept: number) => void;
   onOpen: (file: string) => void;
   onRowContextMenu: ChangesFileMenuOpener;
   actionBusy: boolean;
@@ -792,6 +818,19 @@ const GroupSection = memo(function GroupSection({
   }, []);
 
   const allGroupPaths = useMemo(() => entries.map((e) => e.path), [entries]);
+  const keptPaths = useMemo(
+    () => new Set(entries.filter((e) => !canDiscard(e)).map((e) => e.path)),
+    [entries],
+  );
+  const discardPaths = useCallback(
+    (paths: string[]) => {
+      const files = paths.filter((p) => !keptPaths.has(p));
+      onGroupDiscard?.(files, paths.length - files.length);
+    },
+    [keptPaths, onGroupDiscard],
+  );
+  const canDiscardAny = (paths: string[]) =>
+    onGroupDiscard !== undefined && (keptPaths.size === 0 || paths.some((p) => !keptPaths.has(p)));
   const selectedCountInGroup = useMemo(
     () => allGroupPaths.filter((p) => selectedFiles.has(p)).length,
     [allGroupPaths, selectedFiles],
@@ -909,11 +948,11 @@ const GroupSection = memo(function GroupSection({
           <span className="text-xs text-text-tertiary">{entries.length}</span>
         </button>
 
-        {groupDiscardLabel !== undefined && onGroupDiscard !== undefined && (
+        {groupDiscardLabel !== undefined && canDiscardAny(allGroupPaths) && (
           <button
             type="button"
             disabled={actionBusy}
-            onClick={() => onGroupDiscard(entries.map((f) => f.path))}
+            onClick={() => discardPaths(allGroupPaths)}
             className={cx(
               "shrink-0 rounded px-1.5 py-0.5 text-xs text-text-error-primary",
               "hover:bg-background-tertiary-hover disabled:text-text-disabled",
@@ -970,7 +1009,7 @@ const GroupSection = memo(function GroupSection({
                     actionKind={rowActionKind}
                     onAction={onGroupAction}
                     discardLabel={rowDiscardLabel}
-                    onDiscard={onGroupDiscard}
+                    onDiscard={canDiscardAny(item.allPaths) ? discardPaths : undefined}
                     actionBusy={actionBusy}
                   />
                 );
@@ -988,7 +1027,7 @@ const GroupSection = memo(function GroupSection({
                   actionKind={rowActionKind}
                   onAction={onRowAction}
                   discardLabel={rowDiscardLabel}
-                  onDiscard={onRowDiscard}
+                  onDiscard={keptPaths.has(item.path) ? undefined : onRowDiscard}
                   onOpen={onOpen}
                   onContextMenu={onRowContextMenu}
                   actionBusy={actionBusy}
@@ -1010,7 +1049,7 @@ const GroupSection = memo(function GroupSection({
                 actionKind={rowActionKind}
                 onAction={onRowAction}
                 discardLabel={rowDiscardLabel}
-                onDiscard={onRowDiscard}
+                onDiscard={keptPaths.has(entry.path) ? undefined : onRowDiscard}
                 onOpen={onOpen}
                 onContextMenu={onRowContextMenu}
                 actionBusy={actionBusy}

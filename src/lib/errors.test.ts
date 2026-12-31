@@ -33,6 +33,20 @@ it("distinguishes git ownership failures from a missing repository", async () =>
   expect(errorText("GIT_OPEN_FAILED:x")).toContain("Could not open the git repository");
 });
 
+it("explains a refused discard instead of showing the code", async () => {
+  await i18n.changeLanguage("zh");
+  expect(errorText("GIT_DISCARD_UNSAFE")).toContain("这次什么都没改");
+  await i18n.changeLanguage("en");
+  expect(errorText(new Error("GIT_DISCARD_UNSAFE"))).toContain("nothing was touched");
+});
+
+it("says a file name is taken instead of showing the code", async () => {
+  await i18n.changeLanguage("zh");
+  expect(errorText("RENAME_TARGET_EXISTS")).toContain("已有同名");
+  await i18n.changeLanguage("en");
+  expect(errorText(new Error("RENAME_TARGET_EXISTS"))).toContain("already exists");
+});
+
 it("localizes a rename that did not update any session", async () => {
   await i18n.changeLanguage("zh");
   expect(errorText("CCGUI_SESSION_NOT_FOUND")).toContain("未能保存名称");

@@ -22,6 +22,38 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+/// `<date>-<uuid>` of a rollout file name, packed or not. Codex compresses
+/// rollouts that have been closed for a while in place (`.jsonl.zst`) and
+/// unpacks one again when its thread is resumed. The live tail below still
+/// needs the plain file, which is the form a running thread writes.
+pub(crate) fn rollout_stem(name: &str) -> Option<&str> {
+    let name = name.strip_prefix("rollout-")?;
+    name.strip_suffix(".jsonl")
+        .or_else(|| name.strip_suffix(".jsonl.zst"))
+        .filter(|stem| !stem.is_empty())
+}
+
+pub(crate) fn compressed_rollout(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".jsonl.zst"))
+}
+
+/// While Codex packs a rollout both files can be visible. Only suppress the
+/// compressed sibling of a discovered plain log in the exact same directory.
+pub(crate) fn prefer_plain_rollouts<T>(files: &mut Vec<T>, path: impl Fn(&T) -> &Path) {
+    if !files.iter().any(|f| compressed_rollout(path(f))) {
+        return;
+    }
+    let plain: std::collections::HashSet<_> = files
+        .iter()
+        .map(&path)
+        .filter(|p| !compressed_rollout(p))
+        .map(Path::to_owned)
+        .collect();
+    files.retain(|f| !compressed_rollout(path(f)) || !plain.contains(&path(f).with_extension("")));
+}
+
 /// One run's rollout tail: the byte offset already read plus the newest
 /// context window seen (records do not carry one themselves).
 #[derive(Debug)]

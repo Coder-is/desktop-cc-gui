@@ -143,10 +143,16 @@ function buildHostSections({
       });
     }
     if (parseThreadTarget(threadId)?.engine !== "agy") {
+      // Codex compresses conversations it has not used for a while and unpacks
+      // one again when it is resumed; the editor only writes the plain form.
+      const file = session?.remote ? session.remotePath : session?.filePath;
+      const compressed = session?.engine === "codex" && !!file?.endsWith(".jsonl.zst");
       actions.push({
         id: "edit-session",
         label: t("chat.editSession"),
         icon: <FilePenLine className="size-4" aria-hidden />,
+        disabled: compressed,
+        title: compressed ? t("chat.sessionEditCompressed") : undefined,
         onSelect: () => onThreadAction(threadId, "edit"),
       });
     }

@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "@/lib/ipc";
 import { FileLinkContextMenu, type FileLinkMenuState } from "./FileLinkContextMenu";
 
-const platform = vi.hoisted(() => ({ isWeb: false }));
+const platform = vi.hoisted(() => ({ isWeb: false, savePath: null as string | null }));
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/platform")>(),
   get isWeb() {
     return platform.isWeb;
   },
+  pickSavePath: async () => platform.savePath,
 }));
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
@@ -64,6 +65,19 @@ describe("FileLinkContextMenu open in browser", () => {
     const all = labels();
     const index = all.indexOf("files.openInBrowser");
     expect(index).toBe(all.indexOf("files.openFile") + 1);
+  });
+
+  it("save as replaces the file its save dialog already asked about", async () => {
+    platform.savePath = "/out/report.md";
+    const paste = vi.spyOn(ipc, "pasteItem").mockResolvedValue({ path: "/out/a copy.md", isDir: false });
+    const rename = vi.spyOn(ipc, "renameItem").mockResolvedValue(undefined);
+    render({ path: "/repo/a.md", resolvedPath: "/repo/a.md", workspacePath: "/repo" });
+    await clickItem("files.saveAs");
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledTimes(1));
+    expect(paste).toHaveBeenCalledWith("/repo/a.md", "/out");
+    expect(rename).toHaveBeenCalledWith("/out/a copy.md", "/out/report.md", true);
+    paste.mockRestore();
+    rename.mockRestore();
   });
 
   it("opens the path resolved on disk, not the link text", async () => {

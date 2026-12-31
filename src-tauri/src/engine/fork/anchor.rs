@@ -265,9 +265,9 @@ pub(super) fn fork_keep_count_codex(
     // 它的可见口径就是解析器口径，与下面第 1 步的行号同源。
     let anchor_user_ordinal = anchor_turn(parsed, anchor)?;
 
-    let file = std::fs::File::open(path).ok()?;
-    let user_lines =
-        crate::history::user_row_lines("codex", std::io::BufReader::new(file), accepted_frames);
+    // 旧会话可能已被 Codex 压缩：行号一律按解压后的行数。
+    let reader = crate::history::open_line_reader("codex", path).ok()?;
+    let user_lines = crate::history::user_row_lines("codex", reader, accepted_frames);
     // 锚点那条消息的源行号。哨兵 `usize::MAX` 只有在锚点序号超出可见 user 条数时才
     // 会被取到，而 `anchor_turn` 的序号一定落在范围内，所以这里不会拿到它。
     let anchor_line = *user_lines.get(anchor_user_ordinal)?;
@@ -276,18 +276,20 @@ pub(super) fn fork_keep_count_codex(
     }
 
     // 第二轮只找轮次结束标记：从锚点那行开始扫（锚点之前的标记属于更早的轮）。
-    let file = std::fs::File::open(path).ok()?;
+    let reader = crate::history::open_line_reader("codex", path).ok()?;
     use std::io::BufRead;
     let mut last_end = None;
-    for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
+    for (index, line) in reader.split(b'\n').enumerate() {
+        // 读到一半出错（比如压缩文件不完整）就定不了切点，按定位失败报。
+        let bytes = line.ok()?;
         if index < anchor_line {
             continue;
         }
         if last_end.is_some() && user_lines.contains(&index) {
             break;
         }
-        let Ok(line) = line else { continue };
-        let Some(value) = parse_json_line(&line) else {
+        let Ok(line) = std::str::from_utf8(&bytes) else { continue };
+        let Some(value) = parse_json_line(line) else {
             continue;
         };
         if codex_line_ends_turn(&value) {
@@ -413,6 +415,36 @@ mod codex_cut_tests {
             branch_messages(&lines, "Q2"),
             ["user:Q1", "assistant:A1", "user:Q2", "assistant:A2"]
         );
+    }
+
+    /// 压缩过的会话：切点按解压后的行数算，写出的分支是普通 .jsonl，原文件不动。
+    #[test]
+    fn a_packed_rollout_is_cut_by_its_unpacked_lines() {
+        let dir = std::env::temp_dir().join(format!("ccgui-zst-cut-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("rollout-src.jsonl.zst");
+        let body = [
+            META, START, &msg("user", "input_text", "Q1"), DONE,
+            START, &msg("user", "input_text", "Q2"), DONE,
+        ]
+        .join("\n");
+        let bytes = zstd::encode_all(body.as_bytes(), 0).unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        let parsed = crate::history::parse_session_file("codex", &source, &HashSet::new()).unwrap();
+        let anchor = ForkAnchor {
+            user_text_sha256: text_sha256_hex("Q1"),
+            seq_hint: None,
+            tail_occurrence: None,
+        };
+        let keep = fork_keep_count_codex(&source, &anchor, &parsed.messages, &HashSet::new()).unwrap();
+        assert_eq!(keep, 4);
+        let branch = codex_copy_prefix(&source, "new", keep).unwrap();
+        let text = std::fs::read_to_string(&branch).unwrap();
+        let head = parse_json_line(text.lines().next().unwrap()).unwrap();
+        assert_eq!(head["payload"]["id"], "new");
+        assert_eq!(text.lines().count(), keep);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 目标让 Codex 自己开的轮次没有用户消息，界面上都在设目标那一条下面：从那里

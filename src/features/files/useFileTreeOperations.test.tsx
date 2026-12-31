@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   setClipboardFilePaths: vi.fn(),
   pasteClipboardItems: vi.fn(),
   pasteItem: vi.fn(),
+  renameItem: vi.fn(),
   listDir: vi.fn(async () => []),
   gitTreeStatus: vi.fn(async () => ({ repositories: [], fileColors: {} })),
   gitRepositorySummaries: vi.fn(async () => []),
@@ -27,8 +28,10 @@ vi.mock("@/features/chat/store", () => ({
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof ReactI18next>(),
   useTranslation: () => ({
-    t: (key: string, opts?: { message?: string }) =>
-      opts?.message ? `${key}: ${opts.message}` : key,
+    t: (key: string, opts?: { message?: string; name?: string }) => {
+      const detail = opts?.message ?? opts?.name;
+      return detail ? `${key}: ${detail}` : key;
+    },
   }),
 }));
 
@@ -112,6 +115,8 @@ describe("file tree clipboard sync", () => {
       clipboard: null,
       selectedPath: null,
       selectedIsDir: false,
+      openFiles: [],
+      dirtyPaths: {},
     });
   });
 
@@ -298,6 +303,40 @@ describe("file tree clipboard sync", () => {
 
     expect(mocks.pasteItem).not.toHaveBeenCalled();
     expect(hook.result.current.notice).toBe("files.pasteUnavailable");
+  });
+
+  async function renameFromMenu(from: string, name: string) {
+    const hook = renderHook(() => useFileTreeOperations());
+    unmount = hook.unmount;
+    act(() => hook.result.current.openContextMenu(contextMenuEvent(), node(from)));
+    act(() => hook.result.current.startRename());
+    await act(async () => {
+      void hook.result.current.submitPrompt(name);
+      await flush();
+    });
+    return hook.result;
+  }
+
+  it("a rename onto a taken name keeps the tree on the old file and says why", async () => {
+    mocks.renameItem.mockRejectedValueOnce("RENAME_TARGET_EXISTS");
+    const result = await renameFromMenu("/repo/b.md", "a.md");
+    // No third argument: only a save dialog may ask to replace.
+    expect(mocks.renameItem).toHaveBeenCalledExactlyOnceWith("/repo/b.md", "/repo/a.md");
+    expect(result.current.notice).toContain("files.opFailed: ");
+    expect(result.current.notice).not.toContain("RENAME_TARGET_EXISTS");
+    expect(useFilesStore.getState().selectedPath).toBe("/repo/b.md");
+  });
+
+  it.each([
+    ["/repo/a.md", "a.md"],
+    ["/repo/a.md/notes.md", "notes.md"],
+  ])("refuses a rename onto %s while its tab is open, even with no such file on disk", async (open, name) => {
+    useFilesStore.setState({ openFiles: ["/repo/b.md", open], dirtyPaths: { [open]: true } });
+    const result = await renameFromMenu("/repo/b.md", "a.md");
+    expect(mocks.renameItem).not.toHaveBeenCalled();
+    expect(result.current.notice).toBe(`files.renameTargetOpen: ${name}`);
+    expect(useFilesStore.getState().openFiles).toEqual(["/repo/b.md", open]);
+    expect(useFilesStore.getState().dirtyPaths).toEqual({ [open]: true });
   });
 
   it("Paste pastes the renamed tree item, not the old path still on the OS clipboard", async () => {

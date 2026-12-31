@@ -97,7 +97,7 @@ export const useTurnChangesStore = create<TurnChangesStore>((set, get) => ({
     }));
     // Status badges and the changes panel follow the files.
     void import("@/features/git/store")
-      .then((m) => m.useGitStore.getState().refresh(workspacePath, true))
+      .then((m) => m.useGitStore.getState().refresh(workspacePath, "replace"))
       .catch(() => undefined);
   },
 }));

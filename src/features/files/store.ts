@@ -123,6 +123,21 @@ export function parentPath(path: string): string {
   return idx >= 0 ? path.slice(0, idx) : path;
 }
 
+/** One spelling for comparing Windows paths: the tree joins with "/", a path
+ *  a CLI printed keeps its "\" and may write the drive in lower case. Same
+ *  length as `path`; other systems' paths come back untouched. */
+function pathKey(path: string): string {
+  if (!/^(?:[a-z]:[\\/]|\\\\)/i.test(path)) return path;
+  return path.replace(/\\/g, "/").replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+}
+
+/** Whether `path` is `target` or lies inside it. */
+export function isAtOrUnder(path: string, target: string): boolean {
+  const key = pathKey(path);
+  const base = pathKey(target);
+  return key === base || key.startsWith(base + "/");
+}
+
 /** In-app copy/paste clipboard for tree items (path-based; paste copies). */
 export interface TreeClipboard {
   path: string;
@@ -137,6 +152,9 @@ export interface TreeClipboard {
 
 export interface OpenFileState {
   path: string;
+  /** Names the tab for as long as it is open. A rename changes `path` only,
+   *  so the editor (draft, undo history, caret) stays mounted. */
+  editorId?: number;
   /** null while the first read is in flight. */
   content: FileContent | null;
   loading: boolean;
@@ -245,7 +263,7 @@ interface FilesStore {
   closeFile: (path: string) => void;
   /** Move an open file tab to a new position (drag-reorder in the tab strip). */
   moveOpenFile: (path: string, toIndex: number) => void;
-  /** Re-point open tabs after a rename/move (content unchanged on disk). */
+  /** Re-point open tabs after a rename (same folder, content unchanged). */
   remapOpenFiles: (from: string, to: string) => void;
   /** Stage a tree item for Paste. */
   setClipboard: (item: TreeClipboard | null) => void;
@@ -302,6 +320,8 @@ function refreshTargets(
   visit(s.root, !!s.expanded[s.root]);
   return dirs;
 }
+
+let lastEditorId = 0;
 
 export const useFilesStore = create<FilesStore>((set, get) => ({
   root: localStorage.getItem(FILES_ROOT_KEY) ?? "",
@@ -569,7 +589,7 @@ export const useFilesStore = create<FilesStore>((set, get) => ({
       openFiles: [...s.openFiles, path],
       fileStates: {
         ...s.fileStates,
-        [path]: { path, content: null, loading: true, error: null, loadNonce: 0 },
+        [path]: { path, editorId: ++lastEditorId, content: null, loading: true, error: null, loadNonce: 0 },
       },
       activeFilePath: path,
       lineLocation,
@@ -780,8 +800,11 @@ export const useFilesStore = create<FilesStore>((set, get) => ({
 
   remapOpenFiles: (from, to) =>
     set((s) => {
+      // Only the renamed segment changes. The folders above keep the tab's own
+      // spelling, so two tabs that spell one file differently never merge.
+      const start = from.length - fileName(from).length;
       const mapPath = (p: string) =>
-        p === from ? to : p.startsWith(from + "/") ? to + p.slice(from.length) : p;
+        isAtOrUnder(p, from) ? p.slice(0, start) + to.slice(start) + p.slice(from.length) : p;
       if (!s.openFiles.some((p) => mapPath(p) !== p)) return s;
       const fileStates: Record<string, OpenFileState> = {};
       for (const [p, st] of Object.entries(s.fileStates)) {

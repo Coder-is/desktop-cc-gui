@@ -467,11 +467,24 @@ describe("Markdown images", () => {
   });
 
   it("still blanks scheme-bearing link and image targets", async () => {
-    await renderMarkdown("[a](javascript:alert(1)) [b](file:///etc/passwd) ![c](file:///etc/c.png)");
+    await renderMarkdown("[a](javascript:alert(1)) [b](file://server/share/b.md) ![c](file:///etc/c.png)");
     await act(async () => {});
 
     expect(container.querySelector("a")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
+    expect(fileCalls()).toEqual([]);
+  });
+
+  it("turns a file:/// link into a file link and reads nothing until it is clicked", async () => {
+    await renderMarkdown("见 [报告](file:///D:/work/日报/报告.md#L3) 和 <file:///D:/work/a.ts>");
+    await act(async () => {});
+
+    const links = [...container.querySelectorAll("a")];
+    expect(links.map((link) => [link.className, link.textContent, link.title])).toEqual([
+      ["md-file-link", "报告", "D:/work/日报/报告.md"],
+      ["md-file-link", "file:///D:/work/a.ts", "D:/work/a.ts"],
+    ]);
+    expect(links.every((link) => link.getAttribute("href")?.startsWith("ccgui-file:"))).toBe(true);
     expect(fileCalls()).toEqual([]);
   });
 

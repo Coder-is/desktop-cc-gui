@@ -124,8 +124,12 @@ export function attachInputBridge(term: Terminal, send: (data: string) => void):
       }
       return;
     }
-    if (keypress && !insertion && data === keypress.text) {
+    // The same character pressed again is not an echo of the first one. Only
+    // data without a key press of its own can be.
+    if (keypress && !keypress.handled && !insertion && data === keypress.text) {
       keypress.handled = true;
+      send(data);
+      return;
     }
     // A deferred keyCode-229 textarea diff repeating text the browser already
     // inserted and the bridge already delivered.

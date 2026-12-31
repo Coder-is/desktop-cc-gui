@@ -60,7 +60,7 @@ const finish = (status) => {
 const brief = {
   'thread/goal/set': (p) => [p.origin, p.status, p.objective && JSON.stringify(p.objective), 'tokenBudget' in p && `budget=${p.tokenBudget}`],
   'thread/goal/clear': (p) => [p.origin],
-  'thread/settings/update': (p) => [p.collaborationMode?.mode, p.collaborationMode?.settings.model],
+  'thread/settings/update': (p) => [p.collaborationMode?.mode, p.collaborationMode?.settings.model, p.serviceTier],
   'thread/inject_items': (p) => [p.items[0].role, JSON.stringify(p.items[0].content[0].text)],
   'turn/start': (p) => [JSON.stringify(p.input[0].text)],
   'turn/interrupt': (p) => [p.turnId],
@@ -404,7 +404,10 @@ async fn a_goal_that_was_cut_off_goes_on_from_where_it_was() {
     let known = Goal { rounds: 4, ..Goal::from_codex(&goal("active")).unwrap() };
     codex_goal::store(&stage.db, "thread-123", Some(&known)).unwrap();
     let script = json!({ "goal": goal("active"), "turns": [{ "tool": "ls" }, { "leaves": "complete" }] });
-    let played = stage.play(script, request(Some("thread-123"), Some(GoalRun::Resume)), nobody()).await;
+    let mut req = request(Some("thread-123"), Some(GoalRun::Resume));
+    // Its turns start by themselves: the settings are where the tier can go.
+    req.service_tier = Some("priority".into());
+    let played = stage.play(script, req, nobody()).await;
     assert_eq!(
         played.opening(),
         [
@@ -412,7 +415,7 @@ async fn a_goal_that_was_cut_off_goes_on_from_where_it_was() {
             "thread/goal/get",
             "thread/goal/set automatic paused",
             "thread/resume",
-            "thread/settings/update default test-model",
+            "thread/settings/update default test-model priority",
             "thread/goal/set user active",
         ]
     );

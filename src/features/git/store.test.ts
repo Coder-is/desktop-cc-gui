@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ipcMock = vi.hoisted(() => ({
   gitInit: vi.fn(),
+  gitStage: vi.fn(),
   gitStatus: vi.fn(),
   gitPush: vi.fn(),
   gitPullRequestTarget: vi.fn(),
@@ -59,7 +60,7 @@ describe("git store init", () => {
     expect(state.statusByWorkspace["/plain"]).toEqual(freshStatus);
   });
 
-  it("asks again when a refresh from before init answers NOT_A_REPO", async () => {
+  it("does not trust a refresh from before init that answers NOT_A_REPO", async () => {
     let rejectStale!: (error: unknown) => void;
     ipcMock.gitInit.mockResolvedValue(undefined);
     ipcMock.gitStatus
@@ -69,8 +70,7 @@ describe("git store init", () => {
     // e.g. a window-focus refresh already in flight when the user clicks.
     const stale = useGitStore.getState().refresh("/plain", true);
     const pending = useGitStore.getState().init("/plain");
-    // Let init reach its refresh while the stale request is still in flight,
-    // so the in-flight dedup hands that request back.
+    // Let init reach its refresh while the stale request is still in flight.
     await new Promise((done) => setTimeout(done, 0));
     rejectStale("NOT_A_REPO");
     await stale;
@@ -89,6 +89,65 @@ describe("git store init", () => {
 
     await vi.waitFor(() => expect(ipcMock.gitStatus).toHaveBeenCalled());
     expect(useGitStore.getState().notRepoByWorkspace["/plain"]).toBe(true);
+  });
+});
+
+describe("git store status after an action", () => {
+  const before = { ...freshStatus, unstaged: [{ path: "a.ts", status: "modified" }] };
+  const after = { ...freshStatus, staged: [{ path: "a.ts", status: "modified" }] };
+
+  beforeEach(() => {
+    useGitStore.setState({ statusByWorkspace: {}, notRepoByWorkspace: {}, errorByWorkspace: {}, fetchedAtByWorkspace: {} });
+    ipcMock.gitStage.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it.each(["answers", "fails"])("shows what a new read found when one from before the action %s late", async (how) => {
+    const ws = `/late-${how}`;
+    const old = Promise.withResolvers<typeof before>();
+    const current = Promise.withResolvers<typeof after>();
+    ipcMock.gitStatus.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const { refresh, stage } = useGitStore.getState();
+
+    // e.g. the turn-end refresh of a large repository is still running.
+    const stale = refresh(ws, true);
+    await stage(ws, ["a.ts"]);
+    expect(ipcMock.gitStatus).toHaveBeenCalledTimes(2);
+    const waiting = vi.fn();
+    void stale.then(waiting);
+    if (how === "answers") old.resolve(before);
+    else old.reject("NOT_A_REPO");
+    await new Promise((done) => setTimeout(done, 0));
+
+    // Nothing of the old read shows, and it does not end the new one.
+    expect(useGitStore.getState().statusByWorkspace[ws]).toBeUndefined();
+    expect(useGitStore.getState().notRepoByWorkspace[ws]).toBeFalsy();
+    expect(waiting).not.toHaveBeenCalled();
+    void refresh(ws, true);
+    expect(ipcMock.gitStatus).toHaveBeenCalledTimes(2);
+
+    current.resolve(after);
+    await stale;
+    expect(useGitStore.getState().statusByWorkspace[ws]).toEqual(after);
+    // Fresh for the next 30 seconds, and finished: a later refresh asks again.
+    await refresh(ws);
+    expect(ipcMock.gitStatus).toHaveBeenCalledTimes(2);
+    ipcMock.gitStatus.mockResolvedValue(freshStatus);
+    await refresh(ws, true);
+    expect(useGitStore.getState().statusByWorkspace[ws]).toEqual(freshStatus);
+  });
+
+  it("keeps the new result when the old read answers last", async () => {
+    const old = Promise.withResolvers<typeof before>();
+    ipcMock.gitStatus.mockReturnValueOnce(old.promise).mockResolvedValue(after);
+    const stale = useGitStore.getState().refresh("/last", true);
+    await useGitStore.getState().stage("/last", ["a.ts"]);
+    await vi.waitFor(() => expect(useGitStore.getState().statusByWorkspace["/last"]).toEqual(after));
+    old.resolve(before);
+    await stale;
+    expect(useGitStore.getState().statusByWorkspace["/last"]).toEqual(after);
   });
 });
 
