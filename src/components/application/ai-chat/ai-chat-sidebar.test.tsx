@@ -16,6 +16,15 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   },
 }));
 
+// Nothing answers in jsdom. The real transport would open a WebSocket on every
+// render and, when it drops at some later moment, set a reconnect timer that a
+// test counting timers picks up.
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  invoke: vi.fn(() => Promise.reject(new Error("no host in tests"))),
+  listen: vi.fn(async () => () => {}),
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
   // The palette's content-hit rows format relative time via the real i18n
